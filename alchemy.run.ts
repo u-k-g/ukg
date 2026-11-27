@@ -67,7 +67,8 @@ const uboFilters = await Website("ubo-filters", {
     directory: "./apps/ubo-filters",
     html_handling: "none",
     not_found_handling: "none",
-    _redirects: "/ /filters.txt 200",
+    _redirects: `/ /filters.txt 200
+/filters.txt/ /filters.txt 200`,
     _headers: `/*
   X-Content-Type-Options: nosniff
   Cache-Control: public, max-age=0, must-revalidate, no-transform`,
