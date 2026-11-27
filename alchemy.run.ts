@@ -61,4 +61,22 @@ const printer = await Website("stake-printer", {
 
 console.log(`Deployed TTP-247 printer: ${printer.url}`);
 
+const uboFilters = await Website("ubo-filters", {
+  name: "ukg-ubo-filters",
+  assets: {
+    directory: "./apps/ubo-filters",
+    html_handling: "none",
+    not_found_handling: "none",
+    _redirects: "/ /filters.txt 200",
+    _headers: `/*
+  X-Content-Type-Options: nosniff
+  Cache-Control: public, max-age=0, must-revalidate, no-transform`,
+  },
+  domains: [{ domainName: "ubofilters.ukg.one", adopt: true }],
+  previewSubdomains: true,
+  url: true,
+});
+
+console.log(`Deployed uBlock Origin filters: ${uboFilters.url}`);
+
 await app.finalize();

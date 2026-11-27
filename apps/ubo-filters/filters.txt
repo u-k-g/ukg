@@ -1,0 +1,9 @@
+! Title: UKG uBlock Origin filters
+! Homepage: https://ubofilters.ukg.one/
+! Expires: 1 day
+*$removeparam=/^utm_/
+*$removeparam=fbclid
+*$removeparam=gclid
+*$removeparam=mc_cid
+*$removeparam=mc_eid
+||ads.tiktok.com^

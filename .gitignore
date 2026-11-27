@@ -43,3 +43,5 @@
 !/apps/stake-printer/printer-core/src/lib.rs
 !/scripts/build-resume.nu
 !/scripts/serve.cjs
+!/apps/ubo-filters/
+!/apps/ubo-filters/filters.txt
