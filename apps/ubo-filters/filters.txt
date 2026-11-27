@@ -1,6 +1,6 @@
-! Title: UKG uBlock Origin filters
+! Title: ukgs ubo filters.
 ! Homepage: https://ubofilters.ukg.one/
-! Expires: 1 day
+! Expires: 12 hours
 *$removeparam=/^utm_/
 *$removeparam=fbclid
 *$removeparam=gclid
