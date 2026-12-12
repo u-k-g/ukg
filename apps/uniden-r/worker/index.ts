@@ -6,8 +6,8 @@ interface Env {
   ASSETS: AssetsFetcher;
 }
 
-const ALLOWED_SLUGS = new Set(["R1", "R3", "R4", "R4W", "R7", "R8", "R8w"]);
-const FILE_RE = /^(R1|R3|R4|R4W|R7|R8|R8w)_(\d{8})\.zip$/;
+const ALLOWED_SLUGS = new Set(["R1", "R3", "R4", "R4W", "R7", "R8", "R8W"]);
+const FILE_RE = /^(R1|R3|R4|R4W|R7|R8|R8W)_(\d{8})\.zip$/;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -20,7 +20,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 async function handleLatest(url: URL): Promise<Response> {
-  const model = url.searchParams.get("model") ?? "";
+  const model = (url.searchParams.get("model") ?? "").toUpperCase();
   if (!ALLOWED_SLUGS.has(model)) {
     return jsonResponse({ error: `Unsupported model slug: ${model}` }, 400);
   }

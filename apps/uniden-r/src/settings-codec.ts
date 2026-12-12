@@ -136,8 +136,17 @@ export function getActiveOptions(
 ): OptionList {
   // Unit-dependent speed (a=1) or distance (a=2)
   if ((menu.a === 1 || menu.a === 2) && menu.mp && menu.mp.length > 0) {
-    const unitMenu = schema.menus.find((m) => m.n === "Unit");
-    const isMetric = unitMenu ? values[unitMenu.i] === 1 : false;
+    const unitMenu = schema.menus.find((m) => m.n === "Speed Unit" || m.n === "Unit");
+    let isMetric = false;
+    if (unitMenu) {
+      const unitOpts = resolveOptPool(unitMenu.p);
+      const valIdx = unitOpts.values.indexOf(values[unitMenu.i]);
+      const label = valIdx >= 0 ? unitOpts.labels[valIdx].toLowerCase() : "";
+      isMetric = label.includes("km");
+    }
+    if (menu.mp.length >= 2) {
+      return resolveOptPool(isMetric ? menu.mp[1] : menu.mp[0]);
+    }
     if (isMetric) {
       return resolveOptPool(menu.mp[0]);
     }
@@ -161,7 +170,12 @@ export function getActiveOptions(
 export function createDefaultValues(schema: CompactSchema): number[] {
   return schema.menus.map((m) => {
     const opts = resolveOptPool(m.p);
-    return opts.values.length > 0 ? opts.values[0] : 0;
+    if (opts.values.length > 0) return opts.values[0];
+    if (m.mp && m.mp.length > 0) {
+      const mp0 = resolveOptPool(m.mp[0]);
+      if (mp0.values.length > 0) return mp0.values[0];
+    }
+    return 0;
   });
 }
 

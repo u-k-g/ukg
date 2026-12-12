@@ -300,22 +300,41 @@ pub struct FwEntry {
     pub extra: u32,
 }
 
-fn tag_to_kind(tag: &[u8]) -> Option<u32> {
+fn align_up(len: usize, align: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        ((len + align - 1) / align) * align
+    }
+}
+
+fn extract_sound_db_version(data: &[u8], end: usize) -> u32 {
+    if end < 12 {
+        return 0;
+    }
+    let mut tail = [0u8; 12];
+    tail.copy_from_slice(&data[end - 12..end]);
+    old_model_decode_slice(0xe1, &mut tail, 0, 12);
+    (read_u16_le(&tail, 0) as u32) & 0x3FF
+}
+
+fn tag_to_kind_and_magic(tag: &[u8]) -> Option<(u32, &'static [u8; 7], usize)> {
+    // Returns (kind_id, expected_7b_magic, block_alignment)
     match tag {
-        b"GPSD" => Some(KIND_GPSDB_LEGACY),
-        b"GASD" => Some(KIND_GPSDB_AES),
-        b"BLES" => Some(KIND_BLE),
-        b"STUI" => Some(KIND_ST_UI),
-        b"STDS" => Some(KIND_ST_DSP),
-        b"STGP" => Some(KIND_ST_GPS),
-        b"STSD" => Some(KIND_ST_SOUND),
-        b"SUSD" => Some(KIND_SU_SOUND),
-        b"N2UI" => Some(KIND_N2_UI),
-        b"N2DS" => Some(KIND_N2_DSP),
-        b"N2GP" => Some(KIND_N2_GPS),
-        b"N3DS" => Some(KIND_N3_DSP),
-        b"N3GP" => Some(KIND_N3_GPS),
-        b"NMGF" => Some(KIND_NMGF),
+        b"GPSD" => Some((KIND_GPSDB_LEGACY, b"DRSWGDB", 1)),
+        b"GASD" => Some((KIND_GPSDB_AES, b"DRSWGAE", 1)),
+        b"BLES" => Some((KIND_BLE, b"DRSWBLE", 1024)),
+        b"STUI" => Some((KIND_ST_UI, b"DRSWSTU", 512)),
+        b"STDS" => Some((KIND_ST_DSP, b"DRSWSTD", 512)),
+        b"STGP" => Some((KIND_ST_GPS, b"DRSWSTG", 512)),
+        b"STSD" => Some((KIND_ST_SOUND, b"DRSWSTS", 1024)),
+        b"SUSD" => Some((KIND_SU_SOUND, b"DRSWSUS", 1024)),
+        b"N2UI" => Some((KIND_N2_UI, b"DRSWN2U", 512)),
+        b"N2DS" => Some((KIND_N2_DSP, b"DRSWN2D", 512)),
+        b"N2GP" => Some((KIND_N2_GPS, b"DRSWN2G", 512)),
+        b"N3DS" => Some((KIND_N3_DSP, b"DRSWN3D", 512)),
+        b"N3GP" => Some((KIND_N3_GPS, b"DRSWN3G", 512)),
+        b"NMGF" => Some((KIND_NMGF, b"DRSWNMG", 1)),
         _ => None,
     }
 }
@@ -365,97 +384,152 @@ pub fn parse_firmware_slice(data: &[u8]) -> Result<Vec<FwEntry>, i32> {
         if pos + 12 > data.len() {
             return Err(-2);
         }
-        sound_len = read_u32_le(data, pos) as usize;
+        sound_len = read_u32_le(data, pos + 8) as usize;
         pos += 12;
     }
 
     let mut entries = Vec::new();
 
-    let legacy_blocks: [(usize, u32, &[u8; 7]); 4] = [
-        (ui_len, KIND_UI_LEGACY, b"DRSWMAI"),
-        (dsp_len, KIND_DSP_LEGACY, b"DRSWDSP"),
-        (gps_len, KIND_GPS_LEGACY, b"DRSWSUB"),
-        (sound_len, KIND_SOUND_LEGACY, b"DRSWSDB"),
+    // Legacy UI/DSP/GPS blocks are 512-byte padded + 2B packed version + 7B magic.
+    // Legacy SoundDB is 1024-byte aligned + 7B "DRSWSDB" (no extra 2B prefix; version in last 2B).
+    let legacy_blocks: [(usize, u32, &[u8; 7], usize, bool); 4] = [
+        (ui_len, KIND_UI_LEGACY, b"DRSWMAI", 512, true),
+        (dsp_len, KIND_DSP_LEGACY, b"DRSWDSP", 512, true),
+        (gps_len, KIND_GPS_LEGACY, b"DRSWSUB", 512, true),
+        (sound_len, KIND_SOUND_LEGACY, b"DRSWSDB", 1024, false),
     ];
 
-    for (blk_len, kind, magic) in legacy_blocks {
-        if blk_len == 0 {
+    for (raw_len, kind, magic, align, has_ver_u16) in legacy_blocks {
+        if raw_len == 0 {
             continue;
         }
-        if pos + blk_len + 9 > data.len() {
+        let padded_len = align_up(raw_len, align);
+        let trailer_len = if has_ver_u16 { 9 } else { 7 };
+        if pos + padded_len + trailer_len > data.len() {
             return Err(-3);
         }
-        let trailer = pos + blk_len;
-        if &data[trailer + 2..trailer + 9] != magic {
+        let trailer = pos + padded_len;
+        let magic_off = if has_ver_u16 { trailer + 2 } else { trailer };
+        if &data[magic_off..magic_off + 7] != magic {
             return Err(-4);
         }
-        let packed = read_u16_le(data, trailer) as u32;
+        let (model_id, version) = if has_ver_u16 {
+            let packed = read_u16_le(data, trailer) as u32;
+            ((packed >> 10) & 0x3F, packed & 0x3FF)
+        } else {
+            (0, extract_sound_db_version(data, trailer))
+        };
         entries.push(FwEntry {
             kind,
             offset: pos as u32,
-            length: blk_len as u32,
-            model_id: (packed >> 10) & 0x3F,
-            version: packed & 0x3FF,
+            length: padded_len as u32,
+            model_id,
+            version,
             extra: 0,
         });
-        pos = trailer + 9;
+        pos = trailer + trailer_len;
     }
 
     // 3. Extended TLV blocks until EOF
     while pos + 12 <= data.len() {
         let tag = &data[pos..pos + 4];
-        let Some(kind) = tag_to_kind(tag) else {
+        let Some((base_kind, magic, align)) = tag_to_kind_and_magic(tag) else {
             break;
         };
-        let meta_or_poi = read_u32_le(data, pos + 4);
-        let blk_len = read_u32_le(data, pos + 8) as usize;
+        let hdr_or_meta = read_u32_le(data, pos + 4);
+        let raw_len = read_u32_le(data, pos + 8) as usize;
         pos += 12;
 
-        if kind == KIND_GPSDB_LEGACY || kind == KIND_GPSDB_AES {
-            // GPS DB extended block ends with 12B DB footer or 9B trailer
-            if pos + blk_len + 9 <= data.len() {
-                let t9 = pos + blk_len;
-                let magic = &data[t9 + 2..t9 + 9];
-                if magic == b"DRSWGDB" || magic == b"DRSWGAE" {
-                    let ver = if blk_len >= 12 {
-                        read_u32_le(data, pos + blk_len - 8)
-                    } else {
-                        0
-                    };
-                    let poi = if blk_len >= 12 {
-                        read_u32_le(data, pos + blk_len - 12)
-                    } else {
-                        meta_or_poi
-                    };
-                    let packed = read_u16_le(data, t9) as u32;
-                    entries.push(FwEntry {
-                        kind,
-                        offset: pos as u32,
-                        length: blk_len as u32,
-                        model_id: (packed >> 10) & 0x3F,
-                        version: ver,
-                        extra: poi,
-                    });
-                    pos = t9 + 9;
-                    continue;
-                }
-            }
+        // NMGF is a 12-byte metadata trailer with no payload bytes
+        if base_kind == KIND_NMGF {
+            continue;
         }
 
-        if pos + blk_len + 9 > data.len() {
+        let padded_len = align_up(raw_len, align);
+        if pos + padded_len + 7 > data.len() {
             return Err(-5);
         }
-        let trailer = pos + blk_len;
-        let packed = read_u16_le(data, trailer) as u32;
+
+        // Determine whether trailer is 7B magic or 2B ver + 7B magic
+        let end = pos + padded_len;
+        let (has_ver_u16, trailer_len) =
+            if end + 9 <= data.len() && &data[end + 2..end + 9] == magic {
+                (true, 9usize)
+            } else if &data[end..end + 7] == magic {
+                (false, 7usize)
+            } else {
+                return Err(-5);
+            };
+
+        if base_kind == KIND_GPSDB_LEGACY || base_kind == KIND_GPSDB_AES {
+            let mut kind = base_kind;
+            let mut payload_len = padded_len;
+            let mut ver = 0u32;
+            let mut poi = hdr_or_meta;
+            let mut model_id = 0u32;
+            if padded_len >= 12 {
+                let foot = &data[end - 12..end];
+                let ftag = &foot[8..12];
+                poi = read_u32_le(foot, 0);
+                ver = read_u32_le(foot, 4);
+                payload_len = padded_len - 12;
+                match ftag {
+                    b"AEUS" => {
+                        kind = KIND_GPSDB_AES;
+                        model_id = 0xEE;
+                    }
+                    b"AENZ" => {
+                        kind = KIND_GPSDB_AES;
+                        model_id = 0xEF;
+                    }
+                    b"AEIL" => {
+                        kind = KIND_GPSDB_AES;
+                        model_id = 0xED;
+                    }
+                    b"AEEU" => {
+                        kind = KIND_GPSDB_AES;
+                        model_id = 0xEC;
+                    }
+                    b"LRDB" | b"DFDB" | b"IRDB" => {
+                        kind = KIND_GPSDB_LEGACY;
+                    }
+                    _ => {}
+                }
+            }
+            entries.push(FwEntry {
+                kind,
+                offset: pos as u32,
+                length: payload_len as u32,
+                model_id,
+                version: ver,
+                extra: poi,
+            });
+            pos = end + trailer_len;
+            continue;
+        }
+
+        let (model_id, version) = if has_ver_u16 {
+            let packed = read_u16_le(data, end) as u32;
+            ((packed >> 10) & 0x3F, packed & 0x3FF)
+        } else if base_kind == KIND_ST_SOUND || base_kind == KIND_SU_SOUND {
+            (0, extract_sound_db_version(data, end))
+        } else {
+            let v = if padded_len >= 2 {
+                read_u16_le(data, end - 2) as u32 & 0x3FF
+            } else {
+                0
+            };
+            (0, v)
+        };
         entries.push(FwEntry {
-            kind,
+            kind: base_kind,
             offset: pos as u32,
-            length: blk_len as u32,
-            model_id: (packed >> 10) & 0x3F,
-            version: packed & 0x3FF,
-            extra: meta_or_poi,
+            length: padded_len as u32,
+            model_id,
+            version,
+            extra: hdr_or_meta,
         });
-        pos = trailer + 9;
+        pos = end + trailer_len;
     }
 
     if entries.is_empty() {
@@ -570,23 +644,27 @@ mod tests {
     #[test]
     fn test_parse_combined_fw_bin() {
         let mut bin = Vec::new();
-        // 12B legacy header: ui=16, has_sound=0, dsp=0, gps=0
+        // 12B legacy header: ui=16 (padded to 512), has_sound=0, dsp=0, gps=0
         bin.extend_from_slice(&[16, 0, 0, 0]);
         bin.extend_from_slice(&0u32.to_le_bytes());
         bin.extend_from_slice(&0u32.to_le_bytes());
-        // UI payload + 9B trailer (model 0x12 = R8, ver 144)
-        bin.extend_from_slice(&[0x11u8; 16]);
+        // UI payload (512B padded) + 9B trailer (model 0x12 = R8, ver 144)
+        bin.extend_from_slice(&[0x11u8; 512]);
         let packed = ((0x12u16) << 10) | 144u16;
         bin.extend_from_slice(&packed.to_le_bytes());
         bin.extend_from_slice(b"DRSWMAI");
-        // Extended TLV: BLES (32 bytes)
+        // Extended TLV: BLES (32 bytes, padded to 1024)
         bin.extend_from_slice(b"BLES");
-        bin.extend_from_slice(&0u32.to_le_bytes());
+        bin.extend_from_slice(&12u32.to_le_bytes());
         bin.extend_from_slice(&32u32.to_le_bytes());
-        bin.extend_from_slice(&[0x22u8; 32]);
+        bin.extend_from_slice(&[0x22u8; 1024]);
         let ble_packed = ((0x12u16) << 10) | 105u16;
         bin.extend_from_slice(&ble_packed.to_le_bytes());
         bin.extend_from_slice(b"DRSWBLE");
+        // Trailing NMGF metadata block
+        bin.extend_from_slice(b"NMGF");
+        bin.extend_from_slice(&0u32.to_le_bytes());
+        bin.extend_from_slice(&100u32.to_le_bytes());
 
         let entries = parse_firmware_slice(&bin).unwrap();
         assert_eq!(entries.len(), 2);

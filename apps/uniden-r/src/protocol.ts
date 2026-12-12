@@ -53,18 +53,26 @@ export interface FlashProgress {
 }
 
 export class UnidenProtocol {
+  private inSession = false;
+
   constructor(private readonly transport: SerialTransport) {}
 
   async enterDownloadMode(timeoutMs = 3000): Promise<void> {
     if (this.transport.isUsbC) {
       await this.enterUsbCDownloadMode(timeoutMs);
+      this.inSession = true;
       return;
     }
     await this.beaconHandshake(timeoutMs);
+    this.inSession = true;
   }
 
   async beaconHandshake(timeoutMs = 3000): Promise<void> {
-    await this.transport.open(4800);
+    if (this.transport.isOpen) {
+      await this.transport.setBaudRate(4800);
+    } else {
+      await this.transport.open(4800);
+    }
     this.transport.flush();
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
@@ -118,31 +126,60 @@ export class UnidenProtocol {
     }
   }
 
+  private async beginSession(): Promise<void> {
+    if (!this.inSession && !this.transport.isUsbC) {
+      await this.beaconHandshake(2500);
+      this.inSession = true;
+    }
+  }
+
   private async sync(timeoutMs = 500): Promise<void> {
+    await this.beginSession();
     this.transport.flush();
     await this.transport.write(CMD_SYN);
     await this.expectToken("SYN", timeoutMs);
   }
 
   private async readVersionField(cmd: string, len: 2 | 4, datTimeoutMs: number): Promise<number> {
-    await this.sync(500);
-    await this.transport.write(enc.encode(cmd));
-    await this.expectToken(CMD_DAT, datTimeoutMs);
-    await this.transport.write(ACK);
-    const data = await this.transport.readExact(len, 500);
-    await this.transport.write(data);
-    await this.expectAck(500);
-    await this.transport.write(CMD_END);
-    await this.expectAck(500);
-    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    return len === 4 ? dv.getUint32(0, true) : dv.getUint16(0, true);
+    try {
+      await this.sync(500);
+      await this.transport.write(enc.encode(cmd));
+      await this.expectToken(CMD_DAT, datTimeoutMs);
+      await this.transport.write(ACK);
+      const data = await this.transport.readExact(len, 500);
+      await this.transport.write(data);
+      await this.expectAck(500);
+      await this.transport.write(CMD_END);
+      await this.expectAck(500);
+      const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      return len === 4 ? dv.getUint32(0, true) : dv.getUint16(0, true);
+    } finally {
+      this.inSession = false;
+    }
   }
 
-  async readDeviceInfo(): Promise<DeviceInfo> {
+  async readDeviceInfo(onProgress?: (partial: DeviceInfo) => void): Promise<DeviceInfo> {
     const swv = await this.readVersionField("SWV", 2, 300);
     const modelId = (swv >> 10) & 0x3f;
     const versionUi = swv & 0x3ff;
     const meta = getModelMeta(modelId);
+
+    const info: DeviceInfo = {
+      modelId,
+      modelName: meta?.name ?? `Model 0x${modelId.toString(16)}`,
+      fwSlug: meta?.fw_model_str ?? "",
+      supportsBt: meta?.bt ?? false,
+      supportsWifi: meta?.wifi ?? false,
+      oldGpsDbKey: meta?.old_gpsdb_key ?? 0,
+      versionUi,
+      versionDsp: null,
+      versionGps: null,
+      versionSound: null,
+      voiceIc: null,
+      versionGpsDb: null,
+      versionBle: null,
+    };
+    onProgress?.({ ...info });
 
     const tryRead = async (cmd: string, len: 2 | 4, t: number): Promise<number | null> => {
       try {
@@ -153,131 +190,155 @@ export class UnidenProtocol {
     };
 
     const dspRaw = await tryRead("VDF", 2, 300);
-    const gpsRaw = await tryRead("VSF", 2, 300);
-    const vvrRaw = await tryRead("VVR", 2, 1000);
-    const vbdRaw = await tryRead("VBD", 4, 300);
-    const bleRaw = meta?.bt ? await tryRead("VLE", 2, 300) : null;
-
-    let voiceIc: DeviceInfo["voiceIc"] = null;
-    let versionSound: number | null = null;
-    if (vvrRaw !== null) {
-      const icBits = vvrRaw & 0xfc00;
-      voiceIc = icBits === 0x5400 ? "La1" : icBits === 0xa800 ? "La2" : "Nu";
-      versionSound = vvrRaw & 0x3ff;
+    if (dspRaw !== null) {
+      info.versionDsp = dspRaw & 0x3ff;
+      onProgress?.({ ...info });
     }
 
-    return {
-      modelId,
-      modelName: meta?.name ?? `Model 0x${modelId.toString(16)}`,
-      fwSlug: meta?.fw_model_str ?? "",
-      supportsBt: meta?.bt ?? false,
-      supportsWifi: meta?.wifi ?? false,
-      oldGpsDbKey: meta?.old_gpsdb_key ?? 0,
-      versionUi,
-      versionDsp: dspRaw !== null ? dspRaw & 0x3ff : null,
-      versionGps: gpsRaw !== null ? gpsRaw & 0x3ff : null,
-      versionSound,
-      voiceIc,
-      versionGpsDb: vbdRaw !== null && vbdRaw <= 99991231 ? vbdRaw : null,
-      versionBle: bleRaw !== null ? bleRaw & 0x3ff : null,
-    };
+    if (modelId !== 0x01) {
+      const gpsRaw = await tryRead("VSF", 2, 300);
+      if (gpsRaw !== null) {
+        info.versionGps = gpsRaw & 0x3ff;
+        onProgress?.({ ...info });
+      }
+
+      const vbdRaw = await tryRead("VBD", 4, 300);
+      if (vbdRaw !== null && vbdRaw <= 99991231) {
+        info.versionGpsDb = vbdRaw;
+        onProgress?.({ ...info });
+      }
+    }
+
+    const vvrRaw = await tryRead("VVR", 2, 1000);
+    if (vvrRaw !== null) {
+      const icBits = vvrRaw & 0xfc00;
+      info.voiceIc = icBits === 0x5400 ? "La1" : icBits === 0xa800 ? "La2" : "Nu";
+      info.versionSound = vvrRaw & 0x3ff;
+      onProgress?.({ ...info });
+    }
+
+    if (meta?.bt) {
+      const bleRaw = await tryRead("VLE", 2, 300);
+      if (bleRaw !== null) {
+        info.versionBle = bleRaw & 0x3ff;
+        onProgress?.({ ...info });
+      }
+    }
+
+    return info;
   }
 
   async readUserSettings(): Promise<Uint8Array> {
-    await this.sync(500);
-    await this.transport.write(enc.encode("USR"));
-    await this.expectToken(CMD_DAT, 3000);
-    await this.transport.write(ACK);
+    try {
+      await this.sync(500);
+      await this.transport.write(enc.encode("USR"));
+      await this.expectToken(CMD_DAT, 3000);
+      await this.transport.write(ACK);
 
-    const lenBytes = await this.transport.readExact(2, 500);
-    const len = new DataView(lenBytes.buffer).getUint16(0, true);
-    await this.transport.write(ACK);
+      const lenBytes = await this.transport.readExact(2, 500);
+      const len = new DataView(lenBytes.buffer).getUint16(0, true);
+      await this.transport.write(ACK);
 
-    const payloadAndCs = await this.transport.readExact(len + 1, 2000);
-    const payload = payloadAndCs.subarray(0, len);
-    const rxCs = payloadAndCs[len];
-    const calcCs = xorChecksum(payload);
-    if (rxCs !== calcCs) {
-      throw new Error(
-        `USR checksum mismatch (got 0x${rxCs.toString(16)}, expected 0x${calcCs.toString(16)})`,
-      );
+      const payloadAndCs = await this.transport.readExact(len + 1, 2000);
+      const payload = payloadAndCs.subarray(0, len);
+      const rxCs = payloadAndCs[len];
+      const calcCs = xorChecksum(payload);
+      if (rxCs !== calcCs) {
+        throw new Error(
+          `USR checksum mismatch (got 0x${rxCs.toString(16)}, expected 0x${calcCs.toString(16)})`,
+        );
+      }
+
+      await this.transport.write(ACK);
+      await this.transport.write(CMD_END);
+      await this.expectToken("END", 500);
+      await this.transport.write(CMD_END);
+      return payload.slice();
+    } finally {
+      this.inSession = false;
     }
-
-    await this.transport.write(ACK);
-    await this.transport.write(CMD_END);
-    await this.expectToken("END", 500);
-    await this.transport.write(CMD_END);
-    return payload.slice();
   }
 
   async writeUserSettings(nvData: Uint8Array): Promise<void> {
-    await this.sync(500);
-    await this.transport.write(enc.encode("USW"));
-    await this.expectToken(CMD_DAT, 500);
-
-    const lenBuf = new Uint8Array(2);
-    new DataView(lenBuf.buffer).setUint16(0, nvData.length, true);
-    await this.transport.write(lenBuf);
-    await this.expectAck(500);
-
-    const packet = new Uint8Array(nvData.length + 1);
-    packet.set(nvData, 0);
-    packet[nvData.length] = xorChecksum(nvData);
-    await this.transport.write(packet);
-    await this.expectAck(1000);
-
-    await this.transport.write(CMD_END);
-    await this.expectAck(500);
-  }
-
-  async readWifiInfo(): Promise<string> {
-    await this.sync(500);
-    await this.transport.write(enc.encode("LEG"));
-    await this.expectToken(CMD_DAT, 3000);
-    await this.transport.write(ACK);
-
-    const lenBytes = await this.transport.readExact(2, 500);
-    const len = new DataView(lenBytes.buffer).getUint16(0, true);
-    await this.transport.write(ACK);
-
-    const payloadAndCs = await this.transport.readExact(len + 1, 2000);
-    const payload = payloadAndCs.subarray(0, len);
-    if (payloadAndCs[len] !== xorChecksum(payload)) {
-      throw new Error("LEG checksum mismatch");
-    }
-
-    await this.transport.write(ACK);
-    await this.transport.write(CMD_END);
-    await this.expectToken("END", 500);
-    await this.transport.write(CMD_END);
-    return dec.decode(payload).replace(/\0+$/, "");
-  }
-
-  async writeWifiInfo(ssid: string, password: string): Promise<void> {
-    await this.sync(500);
-    await this.transport.write(enc.encode("LES"));
-    await this.expectToken(CMD_DAT, 3000);
-
-    for (const str of [ssid, password]) {
-      const raw = enc.encode(str);
-      const withNull = new Uint8Array(raw.length + 1);
-      withNull.set(raw, 0);
-      withNull[raw.length] = 0;
+    try {
+      await this.sync(500);
+      await this.transport.write(enc.encode("USW"));
+      await this.expectToken(CMD_DAT, 500);
 
       const lenBuf = new Uint8Array(2);
-      new DataView(lenBuf.buffer).setUint16(0, withNull.length, true);
+      new DataView(lenBuf.buffer).setUint16(0, nvData.length, true);
       await this.transport.write(lenBuf);
       await this.expectAck(500);
 
-      const pkt = new Uint8Array(withNull.length + 1);
-      pkt.set(withNull, 0);
-      pkt[withNull.length] = xorChecksum(withNull);
-      await this.transport.write(pkt);
+      const packet = new Uint8Array(nvData.length + 1);
+      packet.set(nvData, 0);
+      packet[nvData.length] = xorChecksum(nvData);
+      await this.transport.write(packet);
       await this.expectAck(1000);
-    }
 
-    await this.transport.write(CMD_END);
-    await this.expectAck(500);
+      await this.transport.write(CMD_END);
+      await this.expectAck(500);
+    } finally {
+      this.inSession = false;
+    }
+  }
+
+  async readWifiInfo(): Promise<string> {
+    try {
+      await this.sync(500);
+      await this.transport.write(enc.encode("LEG"));
+      await this.expectToken(CMD_DAT, 3000);
+      await this.transport.write(ACK);
+
+      const lenBytes = await this.transport.readExact(2, 500);
+      const len = new DataView(lenBytes.buffer).getUint16(0, true);
+      await this.transport.write(ACK);
+
+      const payloadAndCs = await this.transport.readExact(len + 1, 2000);
+      const payload = payloadAndCs.subarray(0, len);
+      if (payloadAndCs[len] !== xorChecksum(payload)) {
+        throw new Error("LEG checksum mismatch");
+      }
+
+      await this.transport.write(ACK);
+      await this.transport.write(CMD_END);
+      await this.expectToken("END", 500);
+      await this.transport.write(CMD_END);
+      return dec.decode(payload).replace(/\0+$/, "");
+    } finally {
+      this.inSession = false;
+    }
+  }
+
+  async writeWifiInfo(ssid: string, password: string): Promise<void> {
+    try {
+      await this.sync(500);
+      await this.transport.write(enc.encode("LES"));
+      await this.expectToken(CMD_DAT, 3000);
+
+      for (const str of [ssid, password]) {
+        const raw = enc.encode(str);
+        const withNull = new Uint8Array(raw.length + 1);
+        withNull.set(raw, 0);
+        withNull[raw.length] = 0;
+
+        const lenBuf = new Uint8Array(2);
+        new DataView(lenBuf.buffer).setUint16(0, withNull.length, true);
+        await this.transport.write(lenBuf);
+        await this.expectAck(500);
+
+        const pkt = new Uint8Array(withNull.length + 1);
+        pkt.set(withNull, 0);
+        pkt[withNull.length] = xorChecksum(withNull);
+        await this.transport.write(pkt);
+        await this.expectAck(1000);
+      }
+
+      await this.transport.write(CMD_END);
+      await this.expectAck(500);
+    } finally {
+      this.inSession = false;
+    }
   }
 
   async flashFirmwareBlock(
@@ -412,6 +473,7 @@ export class UnidenProtocol {
 
     await this.transport.write(CMD_END);
     await this.expectAck(2000);
+    this.inSession = false;
     await sleep(500);
   }
 
@@ -423,6 +485,7 @@ export class UnidenProtocol {
     const blockSize = 1024;
     const totalBlocks = Math.floor(payload.length / blockSize);
 
+    await this.beginSession();
     await this.transport.write(enc.encode("VWU"));
     await this.expectToken("SYN", 1000);
     await this.transport.write(CMD_SYN);
@@ -454,6 +517,7 @@ export class UnidenProtocol {
 
     await this.transport.write(CMD_END);
     await this.expectAck(2000);
+    this.inSession = false;
   }
 
   private async updateGpsDb(
@@ -468,6 +532,7 @@ export class UnidenProtocol {
     const blockSize = 128;
     const totalBlocks = Math.floor(payload.length / blockSize);
 
+    await this.beginSession();
     await this.transport.write(enc.encode("DBW"));
     const readyTok = dec.decode(await this.transport.readExact(3, 2000));
     if (readyTok !== CMD_RDY && readyTok !== CMD_RDA) {

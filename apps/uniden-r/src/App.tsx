@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { applyPreset, getPresetsForSchema, type SettingsPreset } from "./presets";
 import { type DeviceInfo, type FlashProgress, UnidenProtocol } from "./protocol";
 import {
   type CompactSchema,
@@ -19,32 +20,185 @@ import {
   requestWebUsbTransport,
   type SerialTransport,
 } from "./transport";
-import { buildUsetFile, type FirmwareBlock, parseFirmwareBin, parseUsetFile, wasm } from "./wasm";
+import {
+  buildUsetFile,
+  type FirmwareBlock,
+  FW_KIND,
+  parseFirmwareBin,
+  parseUsetFile,
+  wasm,
+} from "./wasm";
 import { extractBinFromZip } from "./zip";
 
-type MainTab = "settings" | "firmware" | "wifi" | "log";
+type MainTab = "update" | "settings" | "wifi" | "log";
 
-const DOWNLOAD_SLUGS = ["R8w", "R8", "R4W", "R4", "R7", "R3", "R1"] as const;
+const DOWNLOAD_SLUGS = ["R8W", "R8", "R4W", "R4", "R7", "R3", "R1"] as const;
+const LATEST_SCHEMA_BY_SLUG: Record<string, string> = {
+  R1: "R1_v160",
+  R3: "R3_v161",
+  R4: "R4_v142",
+  R4W: "R4W_v127",
+  R7: "R7_v151",
+  R8: "R8_v144",
+  R8W: "R8W_v142",
+};
 
-function formatVer(v: number | null): string {
-  if (v === null) return "-";
-  return (v / 100).toFixed(2);
+function displayNameForSlug(slug: string): string {
+  if (slug === "R4W") return "R4w";
+  if (slug === "R8W") return "R8w";
+  return slug;
 }
 
-function formatDate(d: number | null): string {
-  if (d === null) return "-";
+const MODE_STORAGE_KEY = "uniden_r_transport_mode";
+const MODEL_STORAGE_KEY = "uniden_r_last_model";
+
+function loadSavedModelSlug(): string {
+  try {
+    const saved = localStorage.getItem(MODEL_STORAGE_KEY);
+    if (saved && DOWNLOAD_SLUGS.includes(saved as (typeof DOWNLOAD_SLUGS)[number])) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return "R7";
+}
+
+function saveModelSlug(slug: string): void {
+  try {
+    localStorage.setItem(MODEL_STORAGE_KEY, slug);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function detectBrowserTimezone(): { gmt: number; dstOn: boolean; label: string } {
+  const now = new Date();
+  const jan = new Date(now.getFullYear(), 0, 1).getTimezoneOffset();
+  const jul = new Date(now.getFullYear(), 6, 1).getTimezoneOffset();
+  const stdOffsetMin = Math.max(jan, jul);
+  const dstOn = now.getTimezoneOffset() < stdOffsetMin;
+  const gmt = Math.max(-12, Math.min(12, Math.round(-stdOffsetMin / 60)));
+  const sign = gmt >= 0 ? `+${gmt}` : String(gmt);
+  return { gmt, dstOn, label: `GMT${sign}, DST ${dstOn ? "On" : "Off"}` };
+}
+
+function applyBrowserTimezone(schema: CompactSchema, values: number[]): number[] {
+  const tz = detectBrowserTimezone();
+  const next = values.slice();
+  const gmtMenu = schema.menus.find((m) => m.n === "GMT");
+  if (gmtMenu) next[gmtMenu.i] = tz.gmt;
+  const dstMenu = schema.menus.find((m) => m.n === "DST");
+  if (dstMenu) next[dstMenu.i] = tz.dstOn ? 0 : 1;
+  return next;
+}
+
+function detectDefaultConnectMode(): "webusb" | "webserial" {
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    if (saved === "webusb" && hasWebUsb()) return "webusb";
+    if (saved === "webserial" && hasWebSerial()) return "webserial";
+  } catch {
+    // Ignore storage access errors
+  }
+  if (!hasWebSerial()) return "webusb";
+  if (!hasWebUsb()) return "webserial";
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
+  if (ua.includes("android")) return "webusb";
+  // Linux and Windows kernels usually bind cp210x / cdc_acm automatically
+  if (ua.includes("linux") || ua.includes("windows")) return "webserial";
+  // Clean macOS has no built-in CP210x driver, so WebUSB works driverlessly
+  return "webusb";
+}
+
+interface VersionSummary {
+  ui: number | null;
+  dsp: number | null;
+  gps: number | null;
+  db: number | null;
+  sound: number | null;
+  ble: number | null;
+}
+
+function formatNum(v: number | null): string {
+  if (v === null) return "---";
+  return String(v);
+}
+
+function formatSlashDate(d: number | null): string {
+  if (d === null) return "----/--/--";
   const s = String(d);
-  if (s.length === 8) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  if (s.length === 8) return `${s.slice(0, 4)}/${s.slice(4, 6)}/${s.slice(6, 8)}`;
   return s;
+}
+
+function detectorImageFor(modelNameOrSchema: string): string {
+  const s = modelNameOrSchema.toUpperCase();
+  if (s.startsWith("R1")) return "/detectors/r1.webp";
+  if (s.startsWith("R3")) return "/detectors/r3.webp";
+  if (s.startsWith("R4")) return "/detectors/r4.webp";
+  if (s.startsWith("R7")) return "/detectors/r7.webp";
+  return "/detectors/r8.webp";
+}
+
+function summarizeBlocks(blocks: FirmwareBlock[]): VersionSummary {
+  const out: VersionSummary = {
+    ui: null,
+    dsp: null,
+    gps: null,
+    db: null,
+    sound: null,
+    ble: null,
+  };
+  for (const b of blocks) {
+    if (
+      (b.kind === FW_KIND.UI_LEGACY || b.kind === FW_KIND.ST_UI || b.kind === FW_KIND.N2_UI) &&
+      out.ui === null
+    ) {
+      out.ui = b.version;
+    } else if (
+      (b.kind === FW_KIND.DSP_LEGACY ||
+        b.kind === FW_KIND.ST_DSP ||
+        b.kind === FW_KIND.N2_DSP ||
+        b.kind === FW_KIND.N3_DSP) &&
+      out.dsp === null
+    ) {
+      out.dsp = b.version;
+    } else if (
+      (b.kind === FW_KIND.GPS_LEGACY ||
+        b.kind === FW_KIND.ST_GPS ||
+        b.kind === FW_KIND.N2_GPS ||
+        b.kind === FW_KIND.N3_GPS) &&
+      out.gps === null
+    ) {
+      out.gps = b.version;
+    } else if (
+      (b.kind === FW_KIND.GPSDB_LEGACY || b.kind === FW_KIND.GPSDB_AES) &&
+      out.db === null
+    ) {
+      out.db = b.version;
+    } else if (
+      (b.kind === FW_KIND.SOUND_LEGACY ||
+        b.kind === FW_KIND.ST_SOUND ||
+        b.kind === FW_KIND.SU_SOUND) &&
+      out.sound === null
+    ) {
+      out.sound = b.version;
+    } else if (b.kind === FW_KIND.BLE && out.ble === null) {
+      out.ble = b.version;
+    }
+  }
+  return out;
 }
 
 export function App() {
   const allSchemas = listAllSchemas();
 
-  const [mainTab, setMainTab] = createSignal<MainTab>("settings");
+  const [mainTab, setMainTab] = createSignal<MainTab>("update");
   const [busy, setBusy] = createSignal(false);
+  const [checkingLatest, setCheckingLatest] = createSignal(false);
   const [statusMsg, setStatusMsg] = createSignal(
-    "Disconnected. Connect via WebUSB (no driver) or edit .bin files offline.",
+    "Plug in your Uniden R Series detector and click Connect.",
   );
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [logs, setLogs] = createSignal<string[]>([]);
@@ -54,24 +208,56 @@ export function App() {
 
   const [connectedLabel, setConnectedLabel] = createSignal<string | null>(null);
   const [deviceInfo, setDeviceInfo] = createSignal<DeviceInfo | null>(null);
+  const [connectMode, setConnectMode] = createSignal<"webusb" | "webserial">(
+    detectDefaultConnectMode(),
+  );
+  const [connectMenuOpen, setConnectMenuOpen] = createSignal(false);
+  let splitBtnRef: HTMLDivElement | undefined;
+
+  const handleDocClick = (e: MouseEvent) => {
+    if (connectMenuOpen() && splitBtnRef && !splitBtnRef.contains(e.target as Node)) {
+      setConnectMenuOpen(false);
+    }
+  };
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && connectMenuOpen()) setConnectMenuOpen(false);
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("mousedown", handleDocClick);
+    document.addEventListener("keydown", handleKeyDown);
+  }
+
+  const initialSlug = loadSavedModelSlug();
 
   // Settings state
-  const [schemaName, setSchemaName] = createSignal<string>("R8_v144");
+  const [schemaName, setSchemaName] = createSignal<string>(
+    LATEST_SCHEMA_BY_SLUG[initialSlug] ?? "R7_v151",
+  );
   const activeSchema = createMemo<CompactSchema>(
     () => getSchemaByName(schemaName()) ?? allSchemas[0].schema,
   );
+  const [autoTimezone, setAutoTimezone] = createSignal<boolean>(true);
+  const browserTz = detectBrowserTimezone();
   const [settingsValues, setSettingsValues] = createSignal<number[]>(
-    createDefaultValues(activeSchema()),
+    applyBrowserTimezone(activeSchema(), createDefaultValues(activeSchema())),
   );
   const [origNvBytes, setOrigNvBytes] = createSignal<Uint8Array | undefined>(undefined);
   const [settingsTab, setSettingsTab] = createSignal<number>(0);
   const [searchQuery, setSearchQuery] = createSignal<string>("");
 
   // Firmware state
-  const [fwSlug, setFwSlug] = createSignal<string>("R8");
+  const [fwSlug, setFwSlug] = createSignal<string>(initialSlug);
   const [fwFileName, setFwFileName] = createSignal<string | null>(null);
   const [fwBinBytes, setFwBinBytes] = createSignal<Uint8Array | null>(null);
   const [fwBlocks, setFwBlocks] = createSignal<FirmwareBlock[]>([]);
+  const [latestSummary, setLatestSummary] = createSignal<VersionSummary>({
+    ui: null,
+    dsp: null,
+    gps: null,
+    db: null,
+    sound: null,
+    ble: null,
+  });
   const [selectedBlocks, setSelectedBlocks] = createSignal<Record<number, boolean>>({});
   const [flashProgress, setFlashProgress] = createSignal<FlashProgress | null>(null);
 
@@ -104,6 +290,75 @@ export function App() {
     }
   };
 
+  const revealLatestSequentially = async (summary: VersionSummary) => {
+    const empty: VersionSummary = {
+      ui: null,
+      dsp: null,
+      gps: null,
+      db: null,
+      sound: null,
+      ble: null,
+    };
+    setLatestSummary(empty);
+    const keys: (keyof VersionSummary)[] = ["ui", "dsp", "gps", "db", "sound", "ble"];
+    let cur = { ...empty };
+    for (const k of keys) {
+      if (summary[k] !== null) {
+        cur = { ...cur, [k]: summary[k] };
+        setLatestSummary(cur);
+        await new Promise((r) => setTimeout(r, 75));
+      }
+    }
+  };
+
+  const loadFirmwareBytes = async (name: string, bytes: Uint8Array) => {
+    let binBytes = bytes;
+    let binName = name;
+    if (name.toLowerCase().endsWith(".zip")) {
+      const extracted = await extractBinFromZip(bytes);
+      binBytes = extracted.data;
+      binName = extracted.name;
+    }
+    const blocks = parseFirmwareBin(binBytes);
+    setFwFileName(binName);
+    setFwBinBytes(binBytes);
+    setFwBlocks(blocks);
+    const sel: Record<number, boolean> = {};
+    blocks.forEach((_, idx) => {
+      sel[idx] = true;
+    });
+    setSelectedBlocks(sel);
+    const summary = summarizeBlocks(blocks);
+    await revealLatestSequentially(summary);
+    log(`Loaded ${binName}: ${blocks.length} block(s), ${binBytes.length.toLocaleString()} bytes.`);
+  };
+
+  const fetchLatestForSlug = async (slug: string) => {
+    setCheckingLatest(true);
+    try {
+      log(`Checking Uniden for latest ${slug} release...`);
+      const metaRes = await fetch(`/api/uniden/latest?model=${encodeURIComponent(slug)}`);
+      const meta = (await metaRes.json()) as {
+        filename?: string;
+        date?: string;
+        downloadUrl?: string;
+        error?: string;
+      };
+      if (!metaRes.ok || !meta.downloadUrl || !meta.filename) {
+        throw new Error(meta.error ?? `Lookup failed (HTTP ${metaRes.status})`);
+      }
+      log(`Downloading ${meta.filename}...`);
+      const zipRes = await fetch(meta.downloadUrl);
+      if (!zipRes.ok) {
+        throw new Error(`Download failed (HTTP ${zipRes.status})`);
+      }
+      const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
+      await loadFirmwareBytes(meta.filename, zipBytes);
+    } finally {
+      setCheckingLatest(false);
+    }
+  };
+
   const disconnect = async () => {
     if (transport) {
       try {
@@ -121,6 +376,10 @@ export function App() {
   };
 
   onCleanup(() => {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("mousedown", handleDocClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    }
     void disconnect();
   });
 
@@ -132,45 +391,83 @@ export function App() {
         const t =
           mode === "webusb" ? await requestWebUsbTransport() : await requestWebSerialTransport();
         const p = new UnidenProtocol(t);
-        log(`Selected ${t.label}, starting handshake...`);
-        await p.enterDownloadMode(4000);
-        log("Handshake complete. Reading detector versions...");
-        const info = await p.readDeviceInfo();
-
+        log(`Selected ${t.label}, waiting for detector handshake...`);
+        try {
+          await p.enterDownloadMode(4000);
+        } catch (err) {
+          await t.close().catch(() => {});
+          const msg = err instanceof Error ? err.message : String(err);
+          if (mode === "webusb" && hasWebSerial() && msg.includes("could not claim interface")) {
+            setConnectMode("webserial");
+            try {
+              localStorage.setItem(MODE_STORAGE_KEY, "webserial");
+            } catch {
+              // Ignore
+            }
+            throw new Error(
+              "OS serial driver owns this port. Switched Connect to Web Serial. Click Connect again.",
+            );
+          }
+          throw err;
+        }
+        try {
+          localStorage.setItem(MODE_STORAGE_KEY, mode);
+        } catch {
+          // Ignore
+        }
         transport = t;
         proto = p;
         setConnectedLabel(t.label);
-        setDeviceInfo(info);
-        if (
-          info.fwSlug &&
-          DOWNLOAD_SLUGS.includes(info.fwSlug as (typeof DOWNLOAD_SLUGS)[number])
-        ) {
-          setFwSlug(info.fwSlug);
+        setStatusMsg("Reading detector versions...");
+
+        // Progressive number-by-number version readout
+        const info = await p.readDeviceInfo((partial) => {
+          setDeviceInfo(partial);
+        });
+
+        if (!info.supportsWifi && mainTab() === "wifi") {
+          setMainTab("update");
         }
+
+        const applyLoaded = (sc: CompactSchema, vals: number[]) =>
+          autoTimezone() ? applyBrowserTimezone(sc, vals) : vals;
 
         const matched = selectSchemaForDevice(info.modelId, info.versionUi);
         if (matched) {
           setSchemaName(matched.name);
-          setSettingsValues(createDefaultValues(matched.schema));
-          log(
-            `Matched schema ${matched.name} (${matched.schema.menus.length} menus, ${matched.schema.nvLen} NV bytes).`,
-          );
+          setSettingsValues(applyLoaded(matched.schema, createDefaultValues(matched.schema)));
+          log(`Matched schema ${matched.name} (${matched.schema.nvLen}B).`);
         }
 
-        // Auto-read settings from detector
+        // Read user settings from detector
         try {
           const nv = await p.readUserSettings();
           setOrigNvBytes(nv);
           const sc = activeSchema();
-          setSettingsValues(decodeNvToSettings(sc, nv));
-          log(`Read ${nv.length} bytes of user settings from detector.`);
+          setSettingsValues(applyLoaded(sc, decodeNvToSettings(sc, nv)));
+          log(`Loaded ${nv.length} bytes of user settings.`);
         } catch (err) {
           log(
             `Could not auto-read user settings: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
 
-        setStatusMsg(`Connected to ${info.modelName} (UI v${formatVer(info.versionUi)}).`);
+        // Automatically fetch latest Uniden release for the connected model
+        const upperSlug = info.fwSlug.toUpperCase();
+        if (upperSlug && DOWNLOAD_SLUGS.includes(upperSlug as (typeof DOWNLOAD_SLUGS)[number])) {
+          setFwSlug(upperSlug);
+          saveModelSlug(upperSlug);
+          setStatusMsg(
+            `Connected to Uniden ${info.modelName}. Fetching latest ${upperSlug} release...`,
+          );
+          try {
+            await fetchLatestForSlug(upperSlug);
+          } catch (err) {
+            log(`Latest release check failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+
+        setStatusMsg(`Connected to Uniden ${info.modelName}.`);
       },
     );
   };
@@ -180,22 +477,39 @@ export function App() {
     const sc = getSchemaByName(name);
     if (sc) {
       setOrigNvBytes(undefined);
-      setSettingsValues(createDefaultValues(sc));
-      log(`Switched active schema to ${name} (${sc.nvLen} NV bytes).`);
+      const defaults = createDefaultValues(sc);
+      setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, defaults) : defaults);
+      const slug = name.split("_")[0].replace("NZ", "");
+      if (DOWNLOAD_SLUGS.includes(slug as (typeof DOWNLOAD_SLUGS)[number])) {
+        setFwSlug(slug);
+      }
+    }
+  };
+
+  const selectOfflineModel = (slug: string) => {
+    setFwSlug(slug);
+    saveModelSlug(slug);
+    const matchedSchema = LATEST_SCHEMA_BY_SLUG[slug];
+    if (matchedSchema) {
+      switchOfflineSchema(matchedSchema);
     }
   };
 
   const updateSetting = (menuIdx: number, newVal: number) => {
     const sc = activeSchema();
     const menu = sc.menus[menuIdx];
+    if (menu && (menu.n === "GMT" || menu.n === "DST") && autoTimezone()) {
+      setAutoTimezone(false);
+    }
     setSettingsValues((prev) => {
       const next = prev.slice();
       const oldVal = next[menuIdx];
       next[menuIdx] = newVal;
 
-      // Convert speed settings automatically when Unit (mph <-> km/h) changes
-      if (menu && menu.n === "Unit" && oldVal !== newVal) {
-        const toMetric = newVal === 1;
+      if (menu && (menu.n === "Unit" || menu.n === "Speed Unit") && oldVal !== newVal) {
+        const unitOpts = getActiveOptions(sc, menu, next);
+        const valIdx = unitOpts.values.indexOf(newVal);
+        const toMetric = valIdx >= 0 && unitOpts.labels[valIdx].toLowerCase().includes("km");
         for (const m of sc.menus) {
           if (m.a === 1) {
             const cur = next[m.i];
@@ -204,7 +518,6 @@ export function App() {
             if (opts.values.includes(converted)) {
               next[m.i] = converted;
             } else if (opts.values.length > 0) {
-              // Snap to closest valid option
               let best = opts.values[0];
               for (const v of opts.values) {
                 if (Math.abs(v - converted) < Math.abs(best - converted)) best = v;
@@ -223,9 +536,10 @@ export function App() {
     await runAction("Reading user settings from detector...", async () => {
       const nv = await proto!.readUserSettings();
       setOrigNvBytes(nv);
-      setSettingsValues(decodeNvToSettings(activeSchema(), nv));
+      const sc = activeSchema();
+      const decoded = decodeNvToSettings(sc, nv);
+      setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, decoded) : decoded);
       setStatusMsg(`Loaded ${nv.length} NV bytes from detector.`);
-      log(`Loaded ${nv.length} NV bytes from detector.`);
     });
   };
 
@@ -236,7 +550,6 @@ export function App() {
       await proto!.writeUserSettings(nv);
       setOrigNvBytes(nv);
       setStatusMsg(`Saved ${nv.length} NV bytes to detector.`);
-      log(`Wrote ${nv.length} NV bytes to detector.`);
     });
   };
 
@@ -245,19 +558,15 @@ export function App() {
       const raw = new Uint8Array(await file.arrayBuffer());
       const parsed = parseUsetFile(raw);
       const matched = selectSchemaForDevice(parsed.modelId, parsed.versionUi);
-      if (matched) {
-        setSchemaName(matched.name);
-      }
+      if (matched) setSchemaName(matched.name);
       const sc = activeSchema();
       const padded = new Uint8Array(sc.nvLen);
       padded.fill(0xff);
       padded.set(parsed.nvData.subarray(0, Math.min(parsed.nvData.length, sc.nvLen)));
       setOrigNvBytes(padded);
-      setSettingsValues(decodeNvToSettings(sc, padded));
-      setStatusMsg(
-        `Imported ${file.name} (model 0x${parsed.modelId.toString(16)}, UI v${formatVer(parsed.versionUi)}).`,
-      );
-      log(`Imported ${file.name}: ${parsed.nvData.length} NV bytes.`);
+      const decoded = decodeNvToSettings(sc, padded);
+      setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, decoded) : decoded);
+      setStatusMsg(`Imported ${file.name}.`);
     });
   };
 
@@ -265,9 +574,7 @@ export function App() {
     const sc = activeSchema();
     const nv = encodeSettingsToNv(sc, settingsValues(), origNvBytes());
     const info = deviceInfo();
-    const modelId = info?.modelId ?? 0x12;
-    const versionUi = info?.versionUi ?? sc.ver;
-    const bin = buildUsetFile(modelId, versionUi, nv);
+    const bin = buildUsetFile(info?.modelId ?? 0x07, info?.versionUi ?? sc.ver, nv);
     const blob = new Blob([bin.buffer as ArrayBuffer], { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -276,53 +583,6 @@ export function App() {
     a.click();
     URL.revokeObjectURL(url);
     log(`Exported ${a.download} (${bin.length} bytes).`);
-  };
-
-  const loadFirmwareBytes = async (name: string, bytes: Uint8Array) => {
-    let binBytes = bytes;
-    let binName = name;
-    if (name.toLowerCase().endsWith(".zip")) {
-      const extracted = await extractBinFromZip(bytes);
-      binBytes = extracted.data;
-      binName = `${name} -> ${extracted.name}`;
-    }
-    const blocks = parseFirmwareBin(binBytes);
-    setFwFileName(binName);
-    setFwBinBytes(binBytes);
-    setFwBlocks(blocks);
-    const sel: Record<number, boolean> = {};
-    blocks.forEach((_, idx) => {
-      sel[idx] = true;
-    });
-    setSelectedBlocks(sel);
-    setStatusMsg(`Parsed ${blocks.length} firmware block(s) from ${binName}.`);
-    log(
-      `Parsed ${blocks.length} block(s) from ${binName} (${binBytes.length.toLocaleString()} bytes).`,
-    );
-  };
-
-  const downloadLatestFromUniden = async () => {
-    const slug = fwSlug();
-    await runAction(`Checking Uniden for latest ${slug} firmware...`, async () => {
-      const metaRes = await fetch(`/api/uniden/latest?model=${encodeURIComponent(slug)}`);
-      const meta = (await metaRes.json()) as {
-        filename?: string;
-        date?: string;
-        downloadUrl?: string;
-        error?: string;
-      };
-      if (!metaRes.ok || !meta.downloadUrl || !meta.filename) {
-        throw new Error(meta.error ?? `Lookup failed (HTTP ${metaRes.status})`);
-      }
-      log(`Found ${meta.filename} (${meta.date}). Downloading...`);
-      setStatusMsg(`Downloading ${meta.filename}...`);
-      const zipRes = await fetch(meta.downloadUrl);
-      if (!zipRes.ok) {
-        throw new Error(`Download failed (HTTP ${zipRes.status})`);
-      }
-      const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
-      await loadFirmwareBytes(meta.filename, zipBytes);
-    });
   };
 
   const flashSelectedFirmware = async () => {
@@ -343,34 +603,50 @@ export function App() {
           log(`Finished ${blk.label}.`);
         }
         setFlashProgress(null);
-        setStatusMsg("Firmware update complete. Re-reading versions...");
-        const refreshed = await proto!.readDeviceInfo();
-        setDeviceInfo(refreshed);
-        setStatusMsg(
-          `Update complete. ${refreshed.modelName} UI v${formatVer(refreshed.versionUi)}.`,
-        );
+        setStatusMsg("Update complete. Re-reading versions...");
+        const refreshed = await proto!.readDeviceInfo((partial) => setDeviceInfo(partial));
+        setStatusMsg(`Update complete on Uniden ${refreshed.modelName}.`);
       },
     );
   };
 
   const readWifi = async () => {
     if (!proto) return;
-    await runAction("Reading Wi-Fi info from detector...", async () => {
+    await runAction("Reading Wi-Fi info...", async () => {
       const info = await proto!.readWifiInfo();
       setWifiCurrent(info);
       setStatusMsg("Read Wi-Fi info from detector.");
-      log(`Wi-Fi info: ${info}`);
     });
   };
 
   const saveWifi = async () => {
     if (!proto) return;
-    await runAction("Writing Wi-Fi credentials to detector...", async () => {
+    await runAction("Writing Wi-Fi credentials...", async () => {
       await proto!.writeWifiInfo(wifiSsid(), wifiPass());
       setStatusMsg("Saved Wi-Fi credentials to detector.");
-      log(`Wrote Wi-Fi SSID "${wifiSsid()}".`);
     });
   };
+
+  const availablePresets = createMemo(() => getPresetsForSchema(schemaName()));
+
+  const handleApplyPreset = (preset: SettingsPreset) => {
+    const sc = activeSchema();
+    const { next, appliedCount } = applyPreset(sc, settingsValues(), preset);
+    setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, next) : next);
+    setStatusMsg(
+      `Applied "${preset.label}" (${appliedCount} settings). Click Save to Detector or Export .bin to persist.`,
+    );
+    log(`Applied preset "${preset.label}" (${appliedCount} settings).`);
+  };
+
+  const toggleAutoTimezone = (enabled: boolean) => {
+    setAutoTimezone(enabled);
+    if (enabled) {
+      setSettingsValues((prev) => applyBrowserTimezone(activeSchema(), prev));
+    }
+  };
+
+  const hasTimezoneMenu = createMemo(() => activeSchema().menus.some((m) => m.n === "GMT"));
 
   const visibleMenus = createMemo(() => {
     const sc = activeSchema();
@@ -385,98 +661,299 @@ export function App() {
     });
   });
 
+  const hasGps = createMemo(() => !deviceInfo() || deviceInfo()!.modelId !== 0x01);
+  const hasBle = createMemo(() => deviceInfo()?.supportsBt ?? false);
+
+  const heroImage = createMemo(() => detectorImageFor(deviceInfo()?.modelName ?? fwSlug()));
+  const heroModelName = createMemo(() => deviceInfo()?.modelName ?? displayNameForSlug(fwSlug()));
+
   return (
     <div class="shell">
       <header class="topbar">
         <div class="brand">
           <h1>Uniden R Series Tool</h1>
-          <span>r.ukg.one</span>
+          <span class="brand-domain">r.ukg.one</span>
         </div>
         <div class="actions">
-          <button
-            class="primary"
-            disabled={busy() || !hasWebUsb()}
-            onClick={() => void connectWith("webusb")}
-            title="Direct driverless USB connection for CP210x and Attowave devices"
+          <div
+            class="split-btn"
+            ref={(el) => {
+              splitBtnRef = el;
+            }}
           >
-            Connect (WebUSB)
-          </button>
-          <button
-            disabled={busy() || !hasWebSerial()}
-            onClick={() => void connectWith("webserial")}
-            title="Fallback when the OS serial driver already claimed the port"
-          >
-            Connect (Web Serial)
-          </button>
-          <Show when={connectedLabel()}>
-            <button disabled={busy()} onClick={() => void disconnect()}>
-              Disconnect
+            <button
+              class={`${connectedLabel() ? "" : "primary "}split-btn-main`}
+              disabled={busy() || (connectMode() === "webusb" ? !hasWebUsb() : !hasWebSerial())}
+              onClick={() => void connectWith(connectMode())}
+            >
+              {connectedLabel() ? "Reconnect" : "Connect"}
             </button>
-          </Show>
+            <button
+              class={`${connectedLabel() ? "" : "primary "}split-btn-toggle`}
+              type="button"
+              aria-label="Connection options"
+              aria-expanded={connectMenuOpen()}
+              disabled={busy()}
+              onClick={() => setConnectMenuOpen((v) => !v)}
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 4.25L6 7.75L9.5 4.25"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="square"
+                />
+              </svg>
+            </button>
+            <Show when={connectMenuOpen()}>
+              <div class="split-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!hasWebUsb()}
+                  onClick={() => {
+                    setConnectMode("webusb");
+                    setConnectMenuOpen(false);
+                    void connectWith("webusb");
+                  }}
+                >
+                  <span>WebUSB</span>
+                  <Show when={connectMode() === "webusb"}>
+                    <span class="mono muted">default</span>
+                  </Show>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!hasWebSerial()}
+                  onClick={() => {
+                    setConnectMode("webserial");
+                    setConnectMenuOpen(false);
+                    void connectWith("webserial");
+                  }}
+                >
+                  <span>Web Serial</span>
+                  <Show when={connectMode() === "webserial"}>
+                    <span class="mono muted">default</span>
+                  </Show>
+                </button>
+                <Show when={connectedLabel()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="danger-item"
+                    onClick={() => {
+                      setConnectMenuOpen(false);
+                      void disconnect();
+                    }}
+                  >
+                    <span>Disconnect</span>
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </div>
       </header>
 
-      <section class="status-bar" aria-label="Detector status">
-        <div class="stat">
-          <div class="stat-label">Connection</div>
-          <div class="stat-val">{connectedLabel() ?? "Offline"}</div>
+      <section class="hero-card" aria-label="Detector overview">
+        <div class="detector-stage">
+          <img
+            class={`detector-img ${connectedLabel() ? "" : "dimmed"}`}
+            src={heroImage()}
+            alt={`Uniden ${deviceInfo()?.modelName ?? schemaName().split("_")[0]}`}
+            width="210"
+            height="140"
+          />
         </div>
-        <div class="stat">
-          <div class="stat-label">Model</div>
-          <div class="stat-val">{deviceInfo()?.modelName ?? "-"}</div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">UI / DSP / GPS</div>
-          <div class="stat-val">
-            {deviceInfo()
-              ? `${formatVer(deviceInfo()!.versionUi)} / ${formatVer(deviceInfo()!.versionDsp)} / ${formatVer(deviceInfo()!.versionGps)}`
-              : "-"}
+
+        <div class="hero-info">
+          <div class="hero-head">
+            <div class="hero-title">
+              <h2>Uniden {heroModelName()}</h2>
+              <Show when={checkingLatest()}>
+                <span class="state-tag">Checking...</span>
+              </Show>
+            </div>
           </div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">Sound DB</div>
-          <div class="stat-val">
-            {deviceInfo()?.versionSound !== null && deviceInfo()
-              ? `v${formatVer(deviceInfo()!.versionSound)} (${deviceInfo()!.voiceIc ?? "?"})`
-              : "-"}
+
+          <div class="version-compare" aria-label="Firmware version comparison">
+            <div class="ver-row">
+              <span class="ver-label">Current</span>
+              <span class="ver-colon">:</span>
+              <span class="ver-seq">
+                <span class={`ver-part ${deviceInfo() ? "" : "pending"}`} title="UI">
+                  {deviceInfo() ? `${deviceInfo()!.versionUi}.` : "---"}
+                </span>
+                <span
+                  class={`ver-part ${deviceInfo()?.versionDsp != null ? "" : "pending"}`}
+                  title="DSP"
+                >
+                  {deviceInfo()?.versionDsp != null ? `${deviceInfo()!.versionDsp}.` : "---"}
+                </span>
+                <Show when={hasGps()}>
+                  <span
+                    class={`ver-part ${deviceInfo()?.versionGps != null ? "" : "pending"}`}
+                    title="GPS"
+                  >
+                    {deviceInfo()?.versionGps != null ? `${deviceInfo()!.versionGps}.` : "---"}
+                  </span>
+                  <span
+                    class={`ver-part ${deviceInfo()?.versionGpsDb != null ? "" : "pending"}`}
+                    title="GPS DB"
+                  >
+                    {deviceInfo()?.versionGpsDb != null
+                      ? `${formatSlashDate(deviceInfo()!.versionGpsDb)}.`
+                      : "----/--/--"}
+                  </span>
+                </Show>
+                <span
+                  class={`ver-part ${deviceInfo()?.versionSound != null ? "" : "pending"}`}
+                  title="Sound DB"
+                >
+                  {deviceInfo()?.versionSound != null
+                    ? `${deviceInfo()!.versionSound}${hasBle() ? "." : ""}`
+                    : "---"}
+                </span>
+                <Show when={hasBle()}>
+                  <span
+                    class={`ver-part ${deviceInfo()?.versionBle != null ? "" : "pending"}`}
+                    title="BLE"
+                  >
+                    {formatNum(deviceInfo()?.versionBle ?? null)}
+                  </span>
+                </Show>
+              </span>
+            </div>
+
+            <hr class="ver-divider" />
+
+            <div class="ver-row">
+              <span class="ver-label">Latest</span>
+              <span class="ver-colon">:</span>
+              <span class="ver-seq">
+                <span
+                  class={`ver-part ${
+                    latestSummary().ui === null
+                      ? "pending"
+                      : deviceInfo() && latestSummary().ui! > deviceInfo()!.versionUi
+                        ? "outdated"
+                        : ""
+                  }`}
+                  title="UI"
+                >
+                  {latestSummary().ui !== null ? `${latestSummary().ui}.` : "---"}
+                </span>
+                <span
+                  class={`ver-part ${
+                    latestSummary().dsp === null
+                      ? "pending"
+                      : deviceInfo()?.versionDsp != null &&
+                          latestSummary().dsp! > deviceInfo()!.versionDsp!
+                        ? "outdated"
+                        : ""
+                  }`}
+                  title="DSP"
+                >
+                  {latestSummary().dsp !== null ? `${latestSummary().dsp}.` : "---"}
+                </span>
+                <Show when={hasGps()}>
+                  <span
+                    class={`ver-part ${
+                      latestSummary().gps === null
+                        ? "pending"
+                        : deviceInfo()?.versionGps != null &&
+                            latestSummary().gps! > deviceInfo()!.versionGps!
+                          ? "outdated"
+                          : ""
+                    }`}
+                    title="GPS"
+                  >
+                    {latestSummary().gps !== null ? `${latestSummary().gps}.` : "---"}
+                  </span>
+                  <span
+                    class={`ver-part ${
+                      latestSummary().db === null
+                        ? "pending"
+                        : deviceInfo()?.versionGpsDb != null &&
+                            latestSummary().db! > deviceInfo()!.versionGpsDb!
+                          ? "outdated"
+                          : ""
+                    }`}
+                    title="GPS DB"
+                  >
+                    {latestSummary().db !== null
+                      ? `${formatSlashDate(latestSummary().db)}.`
+                      : "----/--/--"}
+                  </span>
+                </Show>
+                <span
+                  class={`ver-part ${
+                    latestSummary().sound === null
+                      ? "pending"
+                      : deviceInfo()?.versionSound != null &&
+                          latestSummary().sound! > deviceInfo()!.versionSound!
+                        ? "outdated"
+                        : ""
+                  }`}
+                  title="Sound DB"
+                >
+                  {latestSummary().sound !== null
+                    ? `${latestSummary().sound}${hasBle() ? "." : ""}`
+                    : "---"}
+                </span>
+                <Show when={hasBle()}>
+                  <span
+                    class={`ver-part ${
+                      latestSummary().ble === null
+                        ? "pending"
+                        : deviceInfo()?.versionBle != null &&
+                            latestSummary().ble! > deviceInfo()!.versionBle!
+                          ? "outdated"
+                          : ""
+                    }`}
+                    title="BLE"
+                  >
+                    {formatNum(latestSummary().ble)}
+                  </span>
+                </Show>
+              </span>
+            </div>
           </div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">GPS DB</div>
-          <div class="stat-val">{formatDate(deviceInfo()?.versionGpsDb ?? null)}</div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">BLE</div>
-          <div class="stat-val">{formatVer(deviceInfo()?.versionBle ?? null)}</div>
+
+          <div class="status-line">
+            <span>{statusMsg()}</span>
+          </div>
         </div>
       </section>
 
       <Show when={errorMsg()}>
-        <div class="error" role="alert">
+        <div class="error-banner" role="alert">
           {errorMsg()}
         </div>
       </Show>
-      <div class="notice">{statusMsg()}</div>
 
       <nav class="nav-tabs" aria-label="Tool sections">
+        <button
+          class={`nav-tab ${mainTab() === "update" ? "active" : ""}`}
+          onClick={() => setMainTab("update")}
+        >
+          Update
+        </button>
         <button
           class={`nav-tab ${mainTab() === "settings" ? "active" : ""}`}
           onClick={() => setMainTab("settings")}
         >
-          Settings
+          User Settings
         </button>
-        <button
-          class={`nav-tab ${mainTab() === "firmware" ? "active" : ""}`}
-          onClick={() => setMainTab("firmware")}
-        >
-          Firmware &amp; DB
-        </button>
-        <button
-          class={`nav-tab ${mainTab() === "wifi" ? "active" : ""}`}
-          onClick={() => setMainTab("wifi")}
-        >
-          Wi-Fi
-        </button>
+        <Show when={!deviceInfo() || deviceInfo()!.supportsWifi}>
+          <button
+            class={`nav-tab ${mainTab() === "wifi" ? "active" : ""}`}
+            onClick={() => setMainTab("wifi")}
+          >
+            Wi-Fi
+          </button>
+        </Show>
         <button
           class={`nav-tab ${mainTab() === "log" ? "active" : ""}`}
           onClick={() => setMainTab("log")}
@@ -485,12 +962,150 @@ export function App() {
         </button>
       </nav>
 
+      <Show when={mainTab() === "update"}>
+        <section class="panel">
+          <div class="toolbar">
+            <div class="actions">
+              <Show when={fwFileName()}>
+                <span class="mono muted">{fwFileName()}</span>
+              </Show>
+              <Show when={!deviceInfo()?.fwSlug}>
+                <select
+                  value={fwSlug()}
+                  disabled={busy()}
+                  onChange={(e) => selectOfflineModel(e.currentTarget.value)}
+                >
+                  <For each={DOWNLOAD_SLUGS}>{(slug) => <option value={slug}>{slug}</option>}</For>
+                </select>
+                <button
+                  disabled={busy() || checkingLatest()}
+                  onClick={() =>
+                    void runAction(`Fetching latest ${fwSlug()} release...`, async () => {
+                      await fetchLatestForSlug(fwSlug());
+                      setStatusMsg(`Loaded latest ${fwSlug()} firmware.`);
+                    })
+                  }
+                >
+                  Fetch Latest {fwSlug()} [uniden.info]
+                </button>
+              </Show>
+            </div>
+            <label
+              class="file-btn"
+              title="Open local .zip or .bin"
+              aria-label="Open local .zip or .bin"
+            >
+              <input
+                type="file"
+                accept=".bin,.zip"
+                hidden
+                onChange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  if (f) {
+                    void runAction(`Loading ${f.name}...`, async () => {
+                      await loadFirmwareBytes(f.name, new Uint8Array(await f.arrayBuffer()));
+                      setStatusMsg(`Loaded ${f.name}.`);
+                    });
+                  }
+                  e.currentTarget.value = "";
+                }}
+              />
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 11V2.5M8 2.5L4.5 6M8 2.5L11.5 6M2.5 11.5V13.5H13.5V11.5"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="square"
+                />
+              </svg>
+            </label>
+          </div>
+
+          <Show
+            when={fwBlocks().length > 0}
+            fallback={
+              <div class="empty-hint">
+                Connect your detector to auto-fetch the latest Uniden release, or open a local{" "}
+                <code>.zip</code> / <code>.bin</code> file.
+              </div>
+            }
+          >
+            <table class="settings-grid">
+              <thead>
+                <tr>
+                  <th>Flash</th>
+                  <th>Component</th>
+                  <th>Version / Date</th>
+                  <th>Size</th>
+                  <th>Offset</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={fwBlocks()}>
+                  {(blk, idx) => (
+                    <tr>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={!!selectedBlocks()[idx()]}
+                          onChange={(e) =>
+                            setSelectedBlocks((prev) => ({
+                              ...prev,
+                              [idx()]: e.currentTarget.checked,
+                            }))
+                          }
+                        />
+                      </td>
+                      <td class="setting-name">{blk.label}</td>
+                      <td class="mono">
+                        {blk.version > 10000 ? formatSlashDate(blk.version) : String(blk.version)}
+                      </td>
+                      <td class="mono">{blk.length.toLocaleString()} B</td>
+                      <td class="mono">0x{blk.offset.toString(16)}</td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+
+            <Show when={flashProgress()}>
+              {(p) => (
+                <div>
+                  <div class="progress-wrap">
+                    <div class="progress-fill" style={{ width: `${p().percent}%` }} />
+                  </div>
+                  <div class="progress-text">
+                    {p().stage}: block {p().currentBlock} / {p().totalBlocks} ({p().percent}%)
+                  </div>
+                </div>
+              )}
+            </Show>
+
+            <div class="actions">
+              <button
+                class="primary"
+                disabled={busy() || !connectedLabel()}
+                onClick={() => void flashSelectedFirmware()}
+              >
+                Start Update
+              </button>
+            </div>
+          </Show>
+        </section>
+      </Show>
+
       <Show when={mainTab() === "settings"}>
         <section class="panel">
           <div class="toolbar">
             <div class="actions">
-              <label class="mono">
-                Schema{" "}
+              <Show
+                when={!deviceInfo()}
+                fallback={
+                  <span class="mono muted">
+                    {schemaName()} ({activeSchema().nvLen}B)
+                  </span>
+                }
+              >
                 <select
                   value={schemaName()}
                   disabled={busy()}
@@ -504,7 +1119,7 @@ export function App() {
                     )}
                   </For>
                 </select>
-              </label>
+              </Show>
               <button
                 disabled={busy() || !connectedLabel()}
                 onClick={() => void loadSettingsFromDetector()}
@@ -518,7 +1133,7 @@ export function App() {
               >
                 Save to Detector
               </button>
-              <label>
+              <label class="file-btn icon-btn" title="Import .bin" aria-label="Import .bin">
                 <input
                   type="file"
                   accept=".bin"
@@ -529,19 +1144,30 @@ export function App() {
                     e.currentTarget.value = "";
                   }}
                 />
-                <span
-                  style={{
-                    display: "inline-block",
-                    border: "1px solid var(--border)",
-                    padding: "5px 10px",
-                    cursor: "pointer",
-                  }}
-                >
-                  Import .bin
-                </span>
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 11V2.5M8 2.5L4.5 6M8 2.5L11.5 6M2.5 11.5V13.5H13.5V11.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="square"
+                  />
+                </svg>
               </label>
-              <button disabled={busy()} onClick={exportSettingsBin}>
-                Export .bin
+              <button
+                class="icon-btn"
+                title="Export .bin"
+                aria-label="Export .bin"
+                disabled={busy()}
+                onClick={exportSettingsBin}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 2.5V11M8 11L4.5 7.5M8 11L11.5 7.5M2.5 11.5V13.5H13.5V11.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="square"
+                  />
+                </svg>
               </button>
             </div>
             <input
@@ -552,9 +1178,45 @@ export function App() {
             />
           </div>
 
+          <Show when={availablePresets().length > 0 || hasTimezoneMenu()}>
+            <div class="toolbar">
+              <div class="actions">
+                <Show when={availablePresets().length > 0}>
+                  <span class="mono muted">Presets</span>
+                  <For each={availablePresets()}>
+                    {(preset) => (
+                      <button
+                        disabled={busy()}
+                        title={preset.description}
+                        onClick={() => handleApplyPreset(preset)}
+                      >
+                        {preset.label}
+                      </button>
+                    )}
+                  </For>
+                </Show>
+              </div>
+              <Show when={hasTimezoneMenu()}>
+                <label class="tz-toggle">
+                  <input
+                    type="checkbox"
+                    checked={autoTimezone()}
+                    onChange={(e) => toggleAutoTimezone(e.currentTarget.checked)}
+                  />
+                  <span>Auto Timezone</span>
+                  <span class="mono muted">({browserTz.label})</span>
+                </label>
+              </Show>
+            </div>
+          </Show>
+
           <Show when={!searchQuery().trim()}>
             <div class="sub-tabs">
-              <For each={MENU_TABS}>
+              <For
+                each={MENU_TABS.filter((tab) =>
+                  activeSchema().menus.some((m) => m.t === tab.id && m.a !== 5 && m.n),
+                )}
+              >
                 {(tab) => (
                   <button
                     class={`sub-tab ${settingsTab() === tab.id ? "active" : ""}`}
@@ -610,137 +1272,10 @@ export function App() {
         </section>
       </Show>
 
-      <Show when={mainTab() === "firmware"}>
-        <section class="panel">
-          <div class="toolbar">
-            <div class="actions">
-              <label class="mono">
-                Uniden Release{" "}
-                <select
-                  value={fwSlug()}
-                  disabled={busy()}
-                  onChange={(e) => setFwSlug(e.currentTarget.value)}
-                >
-                  <For each={DOWNLOAD_SLUGS}>{(slug) => <option value={slug}>{slug}</option>}</For>
-                </select>
-              </label>
-              <button
-                class="primary"
-                disabled={busy()}
-                onClick={() => void downloadLatestFromUniden()}
-              >
-                Fetch Latest from Uniden
-              </button>
-            </div>
-            <label>
-              <input
-                type="file"
-                accept=".bin,.zip"
-                hidden
-                onChange={(e) => {
-                  const f = e.currentTarget.files?.[0];
-                  if (f) {
-                    void runAction(`Loading ${f.name}...`, async () => {
-                      await loadFirmwareBytes(f.name, new Uint8Array(await f.arrayBuffer()));
-                    });
-                  }
-                  e.currentTarget.value = "";
-                }}
-              />
-              <span
-                style={{
-                  display: "inline-block",
-                  border: "1px solid var(--border)",
-                  padding: "5px 10px",
-                  cursor: "pointer",
-                }}
-              >
-                Open Local .zip / .bin
-              </span>
-            </label>
-          </div>
-
-          <Show
-            when={fwBlocks().length > 0}
-            fallback={
-              <div class="dropzone">
-                Fetch the latest Uniden release above or open a local <code>.zip</code> /{" "}
-                <code>.bin</code> file to inspect and flash.
-              </div>
-            }
-          >
-            <div class="mono">Loaded: {fwFileName()}</div>
-            <table class="settings-grid">
-              <thead>
-                <tr>
-                  <th>Flash</th>
-                  <th>Component</th>
-                  <th>Version / Date</th>
-                  <th>Size</th>
-                  <th>Offset</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={fwBlocks()}>
-                  {(blk, idx) => (
-                    <tr>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={!!selectedBlocks()[idx()]}
-                          onChange={(e) =>
-                            setSelectedBlocks((prev) => ({
-                              ...prev,
-                              [idx()]: e.currentTarget.checked,
-                            }))
-                          }
-                        />
-                      </td>
-                      <td class="setting-name">{blk.label}</td>
-                      <td class="mono">
-                        {blk.version > 10000
-                          ? formatDate(blk.version)
-                          : `v${formatVer(blk.version)}`}
-                      </td>
-                      <td class="mono">{blk.length.toLocaleString()} B</td>
-                      <td class="mono">0x{blk.offset.toString(16)}</td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-
-            <Show when={flashProgress()}>
-              {(p) => (
-                <div>
-                  <div class="progress-wrap">
-                    <div class="progress-fill" style={{ width: `${p().percent}%` }} />
-                  </div>
-                  <div class="progress-text">
-                    {p().stage}: block {p().currentBlock} / {p().totalBlocks} ({p().percent}%)
-                  </div>
-                </div>
-              )}
-            </Show>
-
-            <div class="actions">
-              <button
-                class="primary"
-                disabled={busy() || !connectedLabel()}
-                onClick={() => void flashSelectedFirmware()}
-              >
-                Flash Selected Blocks
-              </button>
-            </div>
-          </Show>
-        </section>
-      </Show>
-
       <Show when={mainTab() === "wifi"}>
         <section class="panel">
-          <div class="notice">
-            Wi-Fi configuration uses the <code>LEG</code> and <code>LES</code> commands supported on
-            R4w and R8w.
+          <div class="muted">
+            Wi-Fi credentials use the <code>LEG</code> / <code>LES</code> protocol (R4w / R8w).
           </div>
           <div class="wifi-form">
             <div class="actions">
@@ -790,7 +1325,7 @@ export function App() {
       <Show when={mainTab() === "log"}>
         <section class="panel">
           <div class="toolbar">
-            <span class="mono">Session log</span>
+            <span class="mono muted">Session log</span>
             <button onClick={() => setLogs([])}>Clear</button>
           </div>
           <pre class="log-box">{logs().join("\n") || "(empty)"}</pre>

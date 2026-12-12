@@ -8,6 +8,7 @@ export interface SerialTransport {
   readonly kind: TransportKind;
   readonly label: string;
   readonly isUsbC: boolean;
+  readonly isOpen: boolean;
   open(baudRate: number): Promise<void>;
   setBaudRate(baudRate: number): Promise<void>;
   write(data: Uint8Array): Promise<void>;
@@ -117,6 +118,9 @@ export class WebUsbTransport implements SerialTransport {
   private readonly queue = new ByteQueue();
   private reading = false;
   private closed = false;
+  get isOpen(): boolean {
+    return !this.closed && this.device.opened;
+  }
 
   constructor(device: USBDevice) {
     this.device = device;
@@ -309,6 +313,10 @@ export class WebSerialTransport implements SerialTransport {
   private readonly queue = new ByteQueue();
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private closed = false;
+  private opened = false;
+  get isOpen(): boolean {
+    return this.opened && !this.closed;
+  }
 
   constructor(port: SerialPortLike) {
     this.port = port;
@@ -335,6 +343,7 @@ export class WebSerialTransport implements SerialTransport {
       }
     }
     this.closed = false;
+    this.opened = true;
     this.startReadLoop();
   }
 
@@ -403,6 +412,7 @@ export class WebSerialTransport implements SerialTransport {
 
   async close(): Promise<void> {
     await this.stopReadLoop();
+    this.opened = false;
     this.queue.clear();
     try {
       await this.port.close();
