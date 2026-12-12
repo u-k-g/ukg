@@ -79,4 +79,26 @@ const uboFilters = await Website("ubo-filters", {
 
 console.log(`Deployed uBlock Origin filters: ${uboFilters.url}`);
 
+const unidenR = await Website("uniden-r", {
+  name: "ukg-uniden-r",
+  build: "node apps/uniden-r/build.cjs",
+  entrypoint: "./apps/uniden-r/worker/index.ts",
+  assets: {
+    directory: "./apps/uniden-r/dist",
+    html_handling: "auto-trailing-slash",
+    not_found_handling: "none",
+    run_worker_first: ["/api/*"],
+    _headers: `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: usb=(self), serial=(self), camera=(), microphone=(), geolocation=()
+  Cache-Control: no-cache`,
+  },
+  domains: [{ domainName: "r.ukg.one", adopt: true }],
+  previewSubdomains: true,
+  url: true,
+});
+
+console.log(`Deployed Uniden R Series tool: ${unidenR.url}`);
+
 await app.finalize();

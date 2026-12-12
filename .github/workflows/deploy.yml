@@ -42,6 +42,12 @@ jobs:
           node apps/stake-printer/build.cjs
           node apps/stake-printer/stake-printer.test.cjs
 
+      - name: Check Uniden R core and app
+        run: |
+          cargo test --manifest-path apps/uniden-r/uniden-core/Cargo.toml
+          node apps/uniden-r/build.cjs
+          node apps/uniden-r/uniden-r.test.cjs
+
       - name: Check flake
         run: nix flake check
 
