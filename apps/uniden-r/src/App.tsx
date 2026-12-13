@@ -1289,19 +1289,14 @@ export function App() {
                     aria-label="Preset notes on GitHub"
                   >
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.35" />
                       <path
-                        d="M4 2.5h5.5L12.5 5.5v8H4v-11z"
+                        d="M8 7.2v3.6"
                         stroke="currentColor"
-                        stroke-width="1.35"
-                        stroke-linejoin="round"
-                      />
-                      <path
-                        d="M9.5 2.5v3h3M6 8h4M6 10.5h3"
-                        stroke="currentColor"
-                        stroke-width="1.35"
+                        stroke-width="1.4"
                         stroke-linecap="round"
-                        stroke-linejoin="round"
                       />
+                      <circle cx="8" cy="4.9" r="0.85" fill="currentColor" />
                     </svg>
                   </a>
                 </Show>
