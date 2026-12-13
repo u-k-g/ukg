@@ -1,4 +1,4 @@
-import { getModelMeta } from "./settings-codec";
+import { getModelMeta } from "./models.ts";
 import type { SerialTransport } from "./transport";
 import { FW_KIND, type FirmwareBlock, oldModelDecode, xorChecksum } from "./wasm";
 
@@ -167,10 +167,10 @@ export class UnidenProtocol {
     const info: DeviceInfo = {
       modelId,
       modelName: meta?.name ?? `Model 0x${modelId.toString(16)}`,
-      fwSlug: meta?.fw_model_str ?? "",
+      fwSlug: meta?.fwSlug ?? "",
       supportsBt: meta?.bt ?? false,
       supportsWifi: meta?.wifi ?? false,
-      oldGpsDbKey: meta?.old_gpsdb_key ?? 0,
+      oldGpsDbKey: meta?.oldGpsDbKey ?? 0,
       versionUi,
       versionDsp: null,
       versionGps: null,

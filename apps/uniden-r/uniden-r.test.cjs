@@ -1,6 +1,4 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 
 require('./uniden-boot.js');
 const wasm = globalThis.UNIDEN_EXPORTS;
@@ -78,16 +76,6 @@ function withBytes(bytes, fn) {
   } finally {
     wasm.dealloc(outPtr, 32 * 6 * 4);
   }
-}
-
-// 6. Verify all 26 model schemas are present and well-formed
-{
-  const db = JSON.parse(fs.readFileSync(path.join(__dirname, 'src/schemas.json'), 'utf8'));
-  const schemaNames = Object.keys(db.schemas);
-  assert.equal(schemaNames.length, 26, `Expected 26 schemas, got ${schemaNames.length}`);
-  assert.ok(db.schemas.R1_v160.nvLen === 28);
-  assert.ok(db.schemas.R8_v144.nvLen === 257);
-  assert.ok(db.schemas.R8W_v142.nvLen === 257);
 }
 
 console.log('uniden-r tests passed');

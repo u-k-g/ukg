@@ -58,7 +58,8 @@
 !/apps/uniden-r/src/*.ts
 !/apps/uniden-r/src/*.tsx
 !/apps/uniden-r/src/*.css
-!/apps/uniden-r/src/schemas.json
+!/apps/uniden-r/src/schemas/
+!/apps/uniden-r/src/schemas/*.ts
 !/apps/uniden-r/public/
 !/apps/uniden-r/public/detectors/
 !/apps/uniden-r/public/detectors/*.webp

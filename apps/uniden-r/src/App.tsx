@@ -1,18 +1,14 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { applyPreset, getPresetsForSchema, type SettingsPreset } from "./presets";
 import { type DeviceInfo, type FlashProgress, UnidenProtocol } from "./protocol";
+import { getSchemaByName, SCHEMAS, schemaForDevice, type SchemaMatch } from "./models.ts";
+import { type Schema, type Setting, type Tab, TABS } from "./schema.ts";
 import {
-  type CompactSchema,
   createDefaultValues,
   decodeNvToSettings,
   encodeSettingsToNv,
   getActiveOptions,
-  getDescription,
-  getSchemaByName,
-  listAllSchemas,
-  MENU_TABS,
-  selectSchemaForDevice,
-} from "./settings-codec";
+} from "./settings-codec.ts";
 import {
   hasWebSerial,
   hasWebUsb,
@@ -83,14 +79,23 @@ function detectBrowserTimezone(): { gmt: number; dstOn: boolean; label: string }
   return { gmt, dstOn, label: `GMT${sign}, DST ${dstOn ? "On" : "Off"}` };
 }
 
-function applyBrowserTimezone(schema: CompactSchema, values: number[]): number[] {
+function applyBrowserTimezone(schema: Schema, values: number[]): number[] {
   const tz = detectBrowserTimezone();
   const next = values.slice();
-  const gmtMenu = schema.menus.find((m) => m.n === "GMT");
-  if (gmtMenu) next[gmtMenu.i] = tz.gmt;
-  const dstMenu = schema.menus.find((m) => m.n === "DST");
-  if (dstMenu) next[dstMenu.i] = tz.dstOn ? 0 : 1;
+  const gmt = schema.settings.findIndex((s) => s.name === "GMT");
+  if (gmt >= 0) next[gmt] = tz.gmt;
+  const dst = schema.settings.findIndex((s) => s.name === "DST");
+  if (dst >= 0) next[dst] = tz.dstOn ? 0 : 1;
   return next;
+}
+
+function unsupportedMessage(match: SchemaMatch, modelName: string): string {
+  if (match.ok) return "";
+  if (match.reason === "old-firmware") {
+    const v = (match.schema.version / 100).toFixed(2);
+    return `Update ${modelName} to firmware ${v} or newer to edit settings.`;
+  }
+  return `Settings for ${modelName} are not supported.`;
 }
 
 function detectDefaultConnectMode(): "webusb" | "webserial" {
@@ -192,8 +197,6 @@ function summarizeBlocks(blocks: FirmwareBlock[]): VersionSummary {
 }
 
 export function App() {
-  const allSchemas = listAllSchemas();
-
   const [mainTab, setMainTab] = createSignal<MainTab>("update");
   const [busy, setBusy] = createSignal(false);
   const [checkingLatest, setCheckingLatest] = createSignal(false);
@@ -229,10 +232,10 @@ export function App() {
 
   const initialSlug = loadSavedModelSlug();
   const initialSchemaName = LATEST_SCHEMA_BY_SLUG[initialSlug] ?? "R7_v151";
-  const initialSchema = getSchemaByName(initialSchemaName) ?? allSchemas[0].schema;
+  const initialSchema = getSchemaByName(initialSchemaName) ?? SCHEMAS[0];
 
   const buildInitialOfflineSettings = (
-    sc: CompactSchema,
+    sc: Schema,
     scName: string,
     useAutoTz: boolean,
   ): { values: number[]; presetId: string } => {
@@ -254,15 +257,14 @@ export function App() {
 
   // Settings state
   const [schemaName, setSchemaName] = createSignal<string>(initialSchemaName);
-  const activeSchema = createMemo<CompactSchema>(
-    () => getSchemaByName(schemaName()) ?? allSchemas[0].schema,
-  );
+  const activeSchema = createMemo<Schema>(() => getSchemaByName(schemaName()) ?? SCHEMAS[0]);
+  const [settingsUnsupported, setSettingsUnsupported] = createSignal<string | null>(null);
   const [autoTimezone, setAutoTimezone] = createSignal<boolean>(true);
   const browserTz = detectBrowserTimezone();
   const [settingsValues, setSettingsValues] = createSignal<number[]>(initialOffline.values);
   const [deviceSettingsValues, setDeviceSettingsValues] = createSignal<number[] | null>(null);
   const [origNvBytes, setOrigNvBytes] = createSignal<Uint8Array | undefined>(undefined);
-  const [settingsTab, setSettingsTab] = createSignal<number>(0);
+  const [settingsTab, setSettingsTab] = createSignal<Tab>("user");
   const [searchQuery, setSearchQuery] = createSignal<string>("");
   const [selectedPresetId, setSelectedPresetId] = createSignal<string>(initialOffline.presetId);
 
@@ -392,6 +394,7 @@ export function App() {
     }
     setConnectedLabel(null);
     setDeviceInfo(null);
+    setSettingsUnsupported(null);
     setDeviceSettingsValues(null);
     setStatusMsg("Disconnected.");
     log("Disconnected.");
@@ -451,30 +454,34 @@ export function App() {
           setMainTab("update");
         }
 
-        const applyLoaded = (sc: CompactSchema, vals: number[]) =>
+        const applyLoaded = (sc: Schema, vals: number[]) =>
           autoTimezone() ? applyBrowserTimezone(sc, vals) : vals;
 
-        const matched = selectSchemaForDevice(info.modelId, info.versionUi);
-        if (matched) {
-          setSchemaName(matched.name);
+        const matched = schemaForDevice(info.modelId, info.versionUi);
+        setSettingsUnsupported(matched.ok ? null : unsupportedMessage(matched, info.modelName));
+        if (matched.ok) {
+          setSchemaName(matched.schema.name);
           setSettingsValues(applyLoaded(matched.schema, createDefaultValues(matched.schema)));
-          log(`Matched schema ${matched.name} (${matched.schema.nvLen}B).`);
+          log(`Matched schema ${matched.schema.name} (${matched.schema.nvLen}B).`);
+        } else {
+          log(unsupportedMessage(matched, info.modelName));
         }
 
         // Read user settings from detector
-        try {
-          const nv = await p.readUserSettings();
-          setOrigNvBytes(nv);
-          const sc = activeSchema();
-          const decoded = decodeNvToSettings(sc, nv);
-          setDeviceSettingsValues(decoded);
-          setSettingsValues(applyLoaded(sc, decoded));
-          setSelectedPresetId("");
-          log(`Loaded ${nv.length} bytes of user settings.`);
-        } catch (err) {
-          log(
-            `Could not auto-read user settings: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        if (matched.ok) {
+          try {
+            const nv = await p.readUserSettings();
+            setOrigNvBytes(nv);
+            const decoded = decodeNvToSettings(matched.schema, nv);
+            setDeviceSettingsValues(decoded);
+            setSettingsValues(applyLoaded(matched.schema, decoded));
+            setSelectedPresetId("");
+            log(`Loaded ${nv.length} bytes of user settings.`);
+          } catch (err) {
+            log(
+              `Could not auto-read user settings: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
 
         // Automatically fetch latest Uniden release for the connected model
@@ -524,8 +531,8 @@ export function App() {
 
   const updateSetting = (menuIdx: number, newVal: number) => {
     const sc = activeSchema();
-    const menu = sc.menus[menuIdx];
-    if (menu && (menu.n === "GMT" || menu.n === "DST") && autoTimezone()) {
+    const menu = sc.settings[menuIdx];
+    if (menu && (menu.name === "GMT" || menu.name === "DST") && autoTimezone()) {
       setAutoTimezone(false);
     }
     setSelectedPresetId("custom");
@@ -534,26 +541,25 @@ export function App() {
       const oldVal = next[menuIdx];
       next[menuIdx] = newVal;
 
-      if (menu && (menu.n === "Unit" || menu.n === "Speed Unit") && oldVal !== newVal) {
+      if (menu && (menu.name === "Unit" || menu.name === "Speed Unit") && oldVal !== newVal) {
         const unitOpts = getActiveOptions(sc, menu, next);
         const valIdx = unitOpts.values.indexOf(newVal);
         const toMetric = valIdx >= 0 && unitOpts.labels[valIdx].toLowerCase().includes("km");
-        for (const m of sc.menus) {
-          if (m.a === 1) {
-            const cur = next[m.i];
-            const converted = toMetric ? wasm.mph_to_kmph(cur) : wasm.kmph_to_mph(cur);
-            const opts = getActiveOptions(sc, m, next);
-            if (opts.values.includes(converted)) {
-              next[m.i] = converted;
-            } else if (opts.values.length > 0) {
-              let best = opts.values[0];
-              for (const v of opts.values) {
-                if (Math.abs(v - converted) < Math.abs(best - converted)) best = v;
-              }
-              next[m.i] = best;
+        sc.settings.forEach((m, i) => {
+          if (m.unit !== "speed") return;
+          const cur = next[i];
+          const converted = toMetric ? wasm.mph_to_kmph(cur) : wasm.kmph_to_mph(cur);
+          const opts = getActiveOptions(sc, m, next);
+          if (opts.values.includes(converted)) {
+            next[i] = converted;
+          } else if (opts.values.length > 0) {
+            let best = opts.values[0];
+            for (const v of opts.values) {
+              if (Math.abs(v - converted) < Math.abs(best - converted)) best = v;
             }
+            next[i] = best;
           }
-        }
+        });
       }
       return next;
     });
@@ -562,9 +568,8 @@ export function App() {
   const revertSetting = (menuIdx: number) => {
     const dev = deviceSettingsValues();
     if (!dev) return;
-    const sc = activeSchema();
-    const menu = sc.menus[menuIdx];
-    if (menu && (menu.n === "GMT" || menu.n === "DST") && autoTimezone()) {
+    const menu = activeSchema().settings[menuIdx];
+    if (menu && (menu.name === "GMT" || menu.name === "DST") && autoTimezone()) {
       setAutoTimezone(false);
     }
     setSettingsValues((prev) => {
@@ -606,9 +611,13 @@ export function App() {
     await runAction(`Importing ${file.name}...`, async () => {
       const raw = new Uint8Array(await file.arrayBuffer());
       const parsed = parseUsetFile(raw);
-      const matched = selectSchemaForDevice(parsed.modelId, parsed.versionUi);
-      if (matched) setSchemaName(matched.name);
-      const sc = activeSchema();
+      const matched = schemaForDevice(parsed.modelId, parsed.versionUi);
+      if (!matched.ok) {
+        const name = `model 0x${parsed.modelId.toString(16)}`;
+        throw new Error(`${file.name}: ${unsupportedMessage(matched, name)}`);
+      }
+      setSchemaName(matched.schema.name);
+      const sc = matched.schema;
       const padded = new Uint8Array(sc.nvLen);
       padded.fill(0xff);
       padded.set(parsed.nvData.subarray(0, Math.min(parsed.nvData.length, sc.nvLen)));
@@ -626,7 +635,7 @@ export function App() {
     const sc = activeSchema();
     const nv = encodeSettingsToNv(sc, settingsValues(), origNvBytes());
     const info = deviceInfo();
-    const bin = buildUsetFile(info?.modelId ?? 0x07, info?.versionUi ?? sc.ver, nv);
+    const bin = buildUsetFile(info?.modelId ?? 0x07, info?.versionUi ?? sc.version, nv);
     const blob = new Blob([bin.buffer as ArrayBuffer], { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -703,29 +712,24 @@ export function App() {
     if (!dev) return 0;
     const vals = settingsValues();
     let count = 0;
-    for (const m of activeSchema().menus) {
-      if (m.a !== 5 && m.n && vals[m.i] !== dev[m.i]) count++;
-    }
+    activeSchema().settings.forEach((_, i) => {
+      if (vals[i] !== dev[i]) count++;
+    });
     return count;
   });
 
-  const modifiedCountForTab = (tabId: number): number => {
+  const modifiedCountForTab = (tabId: Tab): number => {
     const dev = deviceSettingsValues();
     if (!dev) return 0;
     const vals = settingsValues();
     let count = 0;
-    for (const m of activeSchema().menus) {
-      if (m.a !== 5 && m.n && m.t === tabId && vals[m.i] !== dev[m.i]) count++;
-    }
+    activeSchema().settings.forEach((m, i) => {
+      if (m.tab === tabId && vals[i] !== dev[i]) count++;
+    });
     return count;
   };
 
-  const formatSettingLabel = (
-    sc: CompactSchema,
-    menu: CompactSchema["menus"][number],
-    vals: number[],
-    val: number,
-  ): string => {
+  const formatSettingLabel = (sc: Schema, menu: Setting, vals: number[], val: number): string => {
     const opts = getActiveOptions(sc, menu, vals);
     const idx = opts.values.indexOf(val);
     return idx >= 0 ? (opts.labels[idx] ?? String(val)) : String(val);
@@ -738,21 +742,20 @@ export function App() {
     }
   };
 
-  const hasTimezoneMenu = createMemo(() => activeSchema().menus.some((m) => m.n === "GMT"));
+  const hasTimezoneMenu = createMemo(() => activeSchema().settings.some((m) => m.name === "GMT"));
 
   const visibleMenus = createMemo(() => {
     const sc = activeSchema();
     const tab = settingsTab();
     const q = searchQuery().trim().toLowerCase();
-    return sc.menus.filter((m) => {
-      if (m.a === 5 || !m.n) return false;
-      if (q) {
-        return (
-          m.n.toLowerCase().includes(q) || getDescription(m, schemaName()).toLowerCase().includes(q)
-        );
-      }
-      return m.t === tab;
-    });
+    return sc.settings
+      .map((setting, index) => ({ setting, index }))
+      .filter(({ setting: m }) => {
+        if (q) {
+          return m.name.toLowerCase().includes(q) || m.description.toLowerCase().includes(q);
+        }
+        return m.tab === tab;
+      });
   });
 
   const hasGps = createMemo(() => !deviceInfo() || deviceInfo()!.modelId !== 0x01);
@@ -1190,7 +1193,13 @@ export function App() {
         </section>
       </Show>
 
-      <Show when={mainTab() === "settings"}>
+      <Show when={mainTab() === "settings" && settingsUnsupported()}>
+        <section class="panel">
+          <p>{settingsUnsupported()}</p>
+        </section>
+      </Show>
+
+      <Show when={mainTab() === "settings" && !settingsUnsupported()}>
         <section class="panel settings-panel">
           <div class="toolbar">
             <div class="actions">
@@ -1200,10 +1209,10 @@ export function App() {
                   disabled={busy()}
                   onChange={(e) => switchOfflineSchema(e.currentTarget.value)}
                 >
-                  <For each={allSchemas}>
+                  <For each={SCHEMAS}>
                     {(item) => (
                       <option value={item.name}>
-                        {item.name} ({item.schema.nvLen}B)
+                        {item.name} ({item.nvLen}B)
                       </option>
                     )}
                   </For>
@@ -1319,9 +1328,7 @@ export function App() {
             <div class="sub-tabs">
               <Show when={!searchQuery().trim()}>
                 <For
-                  each={MENU_TABS.filter((tab) =>
-                    activeSchema().menus.some((m) => m.t === tab.id && m.a !== 5 && m.n),
-                  )}
+                  each={TABS.filter((tab) => activeSchema().settings.some((m) => m.tab === tab.id))}
                 >
                   {(tab) => {
                     const tabDiffs = () => modifiedCountForTab(tab.id);
@@ -1357,28 +1364,28 @@ export function App() {
             </thead>
             <tbody>
               <For each={visibleMenus()}>
-                {(menu) => {
+                {({ setting: menu, index }) => {
                   const opts = () => getActiveOptions(activeSchema(), menu, settingsValues());
-                  const curVal = () => settingsValues()[menu.i] ?? 0;
-                  const modified = () => isSettingModified(menu.i);
+                  const curVal = () => settingsValues()[index] ?? 0;
+                  const modified = () => isSettingModified(index);
                   const deviceValLabel = () => {
                     const dev = deviceSettingsValues();
                     if (!dev) return "";
-                    return formatSettingLabel(activeSchema(), menu, dev, dev[menu.i] ?? 0);
+                    return formatSettingLabel(activeSchema(), menu, dev, dev[index] ?? 0);
                   };
                   return (
                     <tr class={modified() ? "setting-modified" : ""}>
                       <td>
-                        <div class="setting-name">{menu.n}</div>
-                        <Show when={getDescription(menu, schemaName())}>
-                          <div class="setting-desc">{getDescription(menu, schemaName())}</div>
+                        <div class="setting-name">{menu.name}</div>
+                        <Show when={menu.description}>
+                          <div class="setting-desc">{menu.description}</div>
                         </Show>
                       </td>
                       <td class="setting-ctrl">
                         <div class="setting-ctrl-inner">
                           <select
                             value={String(curVal())}
-                            onChange={(e) => updateSetting(menu.i, Number(e.currentTarget.value))}
+                            onChange={(e) => updateSetting(index, Number(e.currentTarget.value))}
                           >
                             <For each={opts().values}>
                               {(val, idx) => (
@@ -1393,8 +1400,8 @@ export function App() {
                               type="button"
                               class="revert-btn"
                               title={`Revert to ${heroModelName()}: ${deviceValLabel()}`}
-                              aria-label={`Revert ${menu.n} to ${heroModelName()} value (${deviceValLabel()})`}
-                              onClick={() => revertSetting(menu.i)}
+                              aria-label={`Revert ${menu.name} to ${heroModelName()} value (${deviceValLabel()})`}
+                              onClick={() => revertSetting(index)}
                             >
                               <svg
                                 width="13"

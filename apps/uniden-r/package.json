@@ -9,7 +9,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "check": "tsrs --noEmit -p tsconfig.json",
-    "test": "node uniden-r.test.cjs"
+    "test": "node uniden-r.test.cjs && node src/settings-codec.test.ts"
   },
   "dependencies": {
     "solid-js": "1.9.17"

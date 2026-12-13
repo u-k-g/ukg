@@ -1,4 +1,4 @@
-import type { CompactSchema } from "./settings-codec";
+import type { Schema } from "./schema.ts";
 
 export interface SettingsPreset {
   id: string;
@@ -194,17 +194,17 @@ export function getPresetsForSchema(schemaName: string): SettingsPreset[] {
 }
 
 export function applyPreset(
-  schema: CompactSchema,
+  schema: Schema,
   currentValues: number[],
   preset: SettingsPreset,
 ): { next: number[]; appliedCount: number } {
   const next = currentValues.slice();
   let appliedCount = 0;
-  for (const menu of schema.menus) {
-    if (menu.n in preset.values) {
-      next[menu.i] = preset.values[menu.n];
+  schema.settings.forEach((s, i) => {
+    if (s.name in preset.values) {
+      next[i] = preset.values[s.name];
       appliedCount++;
     }
-  }
+  });
   return { next, appliedCount };
 }
