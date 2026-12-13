@@ -1,4 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  createPacedVersions,
+  EMPTY_VERSIONS,
+  fadeMs,
+  VERSION_KEYS,
+  type VersionSummary,
+} from "./paced-versions.ts";
 import { applyPreset, getPresetsForSchema, type SettingsPreset } from "./presets";
 import { type DeviceInfo, type FlashProgress, UnidenProtocol } from "./protocol";
 import { getSchemaByName, SCHEMAS, schemaForDevice, type SchemaMatch } from "./models.ts";
@@ -114,20 +121,6 @@ function detectDefaultConnectMode(): "webusb" | "webserial" {
   if (ua.includes("linux") || ua.includes("windows")) return "webserial";
   // Clean macOS has no built-in CP210x driver, so WebUSB works driverlessly
   return "webusb";
-}
-
-interface VersionSummary {
-  ui: number | null;
-  dsp: number | null;
-  gps: number | null;
-  db: number | null;
-  sound: number | null;
-  ble: number | null;
-}
-
-function formatNum(v: number | null): string {
-  if (v === null) return "---";
-  return String(v);
 }
 
 function formatSlashDate(d: number | null): string {
@@ -273,14 +266,7 @@ export function App() {
   const [fwFileName, setFwFileName] = createSignal<string | null>(null);
   const [fwBinBytes, setFwBinBytes] = createSignal<Uint8Array | null>(null);
   const [fwBlocks, setFwBlocks] = createSignal<FirmwareBlock[]>([]);
-  const [latestSummary, setLatestSummary] = createSignal<VersionSummary>({
-    ui: null,
-    dsp: null,
-    gps: null,
-    db: null,
-    sound: null,
-    ble: null,
-  });
+  const [latestSummary, setLatestSummary] = createSignal<VersionSummary>(EMPTY_VERSIONS);
   const [selectedBlocks, setSelectedBlocks] = createSignal<Record<number, boolean>>({});
   const [flashProgress, setFlashProgress] = createSignal<FlashProgress | null>(null);
 
@@ -313,26 +299,52 @@ export function App() {
     }
   };
 
-  const revealLatestSequentially = async (summary: VersionSummary) => {
-    const empty: VersionSummary = {
-      ui: null,
-      dsp: null,
-      gps: null,
-      db: null,
-      sound: null,
-      ble: null,
+  const hasGps = createMemo(() => !deviceInfo() || deviceInfo()!.modelId !== 0x01);
+  const hasBle = createMemo(() => deviceInfo()?.supportsBt ?? false);
+
+  const deviceVersions = createMemo<VersionSummary>(() => {
+    const d = deviceInfo();
+    if (!d) return EMPTY_VERSIONS;
+    return {
+      ui: d.versionUi,
+      dsp: d.versionDsp,
+      gps: d.versionGps,
+      db: d.versionGpsDb,
+      sound: d.versionSound,
+      ble: d.versionBle,
     };
-    setLatestSummary(empty);
-    const keys: (keyof VersionSummary)[] = ["ui", "dsp", "gps", "db", "sound", "ble"];
-    let cur = { ...empty };
-    for (const k of keys) {
-      if (summary[k] !== null) {
-        cur = { ...cur, [k]: summary[k] };
-        setLatestSummary(cur);
-        await new Promise((r) => setTimeout(r, 75));
-      }
-    }
+  });
+
+  const PART_TITLES: Record<keyof VersionSummary, string> = {
+    ui: "UI",
+    dsp: "DSP",
+    gps: "GPS",
+    db: "GPS DB",
+    sound: "Sound DB",
+    ble: "BLE",
   };
+
+  // The version parts this model has, in display order.
+  const versionKeys = createMemo(() =>
+    VERSION_KEYS.filter((k) => (k !== "gps" && k !== "db") || hasGps()).filter(
+      (k) => k !== "ble" || hasBle(),
+    ),
+  );
+
+  /**
+   * Displayed text of a version part; every part but the last ends in a dot.
+   * Placeholders are as wide as the values, so later parts don't shift.
+   */
+  const versionText = (key: keyof VersionSummary, value: number | null): string => {
+    const keys = versionKeys();
+    const dot = key === keys[keys.length - 1] ? "" : ".";
+    if (value === null) return `${key === "db" ? "----/--/--" : "---"}${dot}`;
+    return `${key === "db" ? formatSlashDate(value) : value}${dot}`;
+  };
+
+  // Version rows fill in one part at a time, each fading in 175 ms per character.
+  const currentVersions = createPacedVersions(deviceVersions, versionText);
+  const latestVersions = createPacedVersions(latestSummary, versionText);
 
   const loadFirmwareBytes = async (name: string, bytes: Uint8Array) => {
     let binBytes = bytes;
@@ -352,7 +364,9 @@ export function App() {
     });
     setSelectedBlocks(sel);
     const summary = summarizeBlocks(blocks);
-    await revealLatestSequentially(summary);
+    // Empty first so the row animates in again for a new file.
+    setLatestSummary(EMPTY_VERSIONS);
+    setLatestSummary(summary);
     log(`Loaded ${binName}: ${blocks.length} block(s), ${binBytes.length.toLocaleString()} bytes.`);
   };
 
@@ -758,9 +772,6 @@ export function App() {
       });
   });
 
-  const hasGps = createMemo(() => !deviceInfo() || deviceInfo()!.modelId !== 0x01);
-  const hasBle = createMemo(() => deviceInfo()?.supportsBt ?? false);
-
   const heroImage = createMemo(() => detectorImageFor(deviceInfo()?.modelName ?? fwSlug()));
   const heroModelName = createMemo(() => deviceInfo()?.modelName ?? displayNameForSlug(fwSlug()));
 
@@ -879,47 +890,20 @@ export function App() {
               <span class="ver-label">Current</span>
               <span class="ver-colon">:</span>
               <span class="ver-seq">
-                <span class={`ver-part ${deviceInfo() ? "" : "pending"}`} title="UI">
-                  {deviceInfo() ? `${deviceInfo()!.versionUi}.` : "---"}
-                </span>
-                <span
-                  class={`ver-part ${deviceInfo()?.versionDsp != null ? "" : "pending"}`}
-                  title="DSP"
-                >
-                  {deviceInfo()?.versionDsp != null ? `${deviceInfo()!.versionDsp}.` : "---"}
-                </span>
-                <Show when={hasGps()}>
-                  <span
-                    class={`ver-part ${deviceInfo()?.versionGps != null ? "" : "pending"}`}
-                    title="GPS"
-                  >
-                    {deviceInfo()?.versionGps != null ? `${deviceInfo()!.versionGps}.` : "---"}
-                  </span>
-                  <span
-                    class={`ver-part ${deviceInfo()?.versionGpsDb != null ? "" : "pending"}`}
-                    title="GPS DB"
-                  >
-                    {deviceInfo()?.versionGpsDb != null
-                      ? `${formatSlashDate(deviceInfo()!.versionGpsDb)}.`
-                      : "----/--/--"}
-                  </span>
-                </Show>
-                <span
-                  class={`ver-part ${deviceInfo()?.versionSound != null ? "" : "pending"}`}
-                  title="Sound DB"
-                >
-                  {deviceInfo()?.versionSound != null
-                    ? `${deviceInfo()!.versionSound}${hasBle() ? "." : ""}`
-                    : "---"}
-                </span>
-                <Show when={hasBle()}>
-                  <span
-                    class={`ver-part ${deviceInfo()?.versionBle != null ? "" : "pending"}`}
-                    title="BLE"
-                  >
-                    {formatNum(deviceInfo()?.versionBle ?? null)}
-                  </span>
-                </Show>
+                <For each={versionKeys()}>
+                  {(key) => {
+                    const value = () => currentVersions()[key];
+                    return (
+                      <span
+                        class={`ver-part ${value() === null ? "pending" : ""}`}
+                        title={PART_TITLES[key]}
+                        style={{ "animation-duration": `${fadeMs(versionText(key, value()))}ms` }}
+                      >
+                        {versionText(key, value())}
+                      </span>
+                    );
+                  }}
+                </For>
               </span>
             </div>
 
@@ -929,91 +913,25 @@ export function App() {
               <span class="ver-label">Latest</span>
               <span class="ver-colon">:</span>
               <span class="ver-seq">
-                <span
-                  class={`ver-part ${
-                    latestSummary().ui === null
-                      ? "pending"
-                      : deviceInfo() && latestSummary().ui! > deviceInfo()!.versionUi
-                        ? "outdated"
-                        : ""
-                  }`}
-                  title="UI"
-                >
-                  {latestSummary().ui !== null ? `${latestSummary().ui}.` : "---"}
-                </span>
-                <span
-                  class={`ver-part ${
-                    latestSummary().dsp === null
-                      ? "pending"
-                      : deviceInfo()?.versionDsp != null &&
-                          latestSummary().dsp! > deviceInfo()!.versionDsp!
-                        ? "outdated"
-                        : ""
-                  }`}
-                  title="DSP"
-                >
-                  {latestSummary().dsp !== null ? `${latestSummary().dsp}.` : "---"}
-                </span>
-                <Show when={hasGps()}>
-                  <span
-                    class={`ver-part ${
-                      latestSummary().gps === null
-                        ? "pending"
-                        : deviceInfo()?.versionGps != null &&
-                            latestSummary().gps! > deviceInfo()!.versionGps!
-                          ? "outdated"
-                          : ""
-                    }`}
-                    title="GPS"
-                  >
-                    {latestSummary().gps !== null ? `${latestSummary().gps}.` : "---"}
-                  </span>
-                  <span
-                    class={`ver-part ${
-                      latestSummary().db === null
-                        ? "pending"
-                        : deviceInfo()?.versionGpsDb != null &&
-                            latestSummary().db! > deviceInfo()!.versionGpsDb!
-                          ? "outdated"
-                          : ""
-                    }`}
-                    title="GPS DB"
-                  >
-                    {latestSummary().db !== null
-                      ? `${formatSlashDate(latestSummary().db)}.`
-                      : "----/--/--"}
-                  </span>
-                </Show>
-                <span
-                  class={`ver-part ${
-                    latestSummary().sound === null
-                      ? "pending"
-                      : deviceInfo()?.versionSound != null &&
-                          latestSummary().sound! > deviceInfo()!.versionSound!
-                        ? "outdated"
-                        : ""
-                  }`}
-                  title="Sound DB"
-                >
-                  {latestSummary().sound !== null
-                    ? `${latestSummary().sound}${hasBle() ? "." : ""}`
-                    : "---"}
-                </span>
-                <Show when={hasBle()}>
-                  <span
-                    class={`ver-part ${
-                      latestSummary().ble === null
-                        ? "pending"
-                        : deviceInfo()?.versionBle != null &&
-                            latestSummary().ble! > deviceInfo()!.versionBle!
-                          ? "outdated"
-                          : ""
-                    }`}
-                    title="BLE"
-                  >
-                    {formatNum(latestSummary().ble)}
-                  </span>
-                </Show>
+                <For each={versionKeys()}>
+                  {(key) => {
+                    const value = () => latestVersions()[key];
+                    const outdated = () => {
+                      const latest = latestSummary()[key];
+                      const device = deviceVersions()[key];
+                      return latest !== null && device !== null && latest > device;
+                    };
+                    return (
+                      <span
+                        class={`ver-part ${value() === null ? "pending" : outdated() ? "outdated" : ""}`}
+                        title={PART_TITLES[key]}
+                        style={{ "animation-duration": `${fadeMs(versionText(key, value()))}ms` }}
+                      >
+                        {versionText(key, value())}
+                      </span>
+                    );
+                  }}
+                </For>
               </span>
             </div>
           </div>

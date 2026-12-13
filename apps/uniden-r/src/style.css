@@ -389,6 +389,7 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Duration is set inline per part from fadeMs() in paced-versions.ts. */
 .ver-part:not(.pending) {
   animation: verPop 160ms ease-out;
 }
