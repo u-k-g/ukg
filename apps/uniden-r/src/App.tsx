@@ -1281,13 +1281,28 @@ export function App() {
                     </For>
                   </select>
                   <a
-                    class="link-btn"
+                    class="link-btn icon-btn"
                     href="https://github.com/u-k-g/ukg/blob/master/apps/uniden-r/PRESETS.md"
                     target="_blank"
                     rel="noopener noreferrer"
                     title="Preset notes on GitHub"
+                    aria-label="Preset notes on GitHub"
                   >
-                    Notes
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M4 2.5h5.5L12.5 5.5v8H4v-11z"
+                        stroke="currentColor"
+                        stroke-width="1.35"
+                        stroke-linejoin="round"
+                      />
+                      <path
+                        d="M9.5 2.5v3h3M6 8h4M6 10.5h3"
+                        stroke="currentColor"
+                        stroke-width="1.35"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                   </a>
                 </Show>
               </div>

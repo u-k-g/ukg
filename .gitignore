@@ -46,6 +46,7 @@
 !/apps/ubo-filters/
 !/apps/ubo-filters/filters.txt
 !/apps/uniden-r/
+!/apps/uniden-r/PRESETS.md
 !/apps/uniden-r/index.html
 !/apps/uniden-r/package.json
 !/apps/uniden-r/uniden-r.test.cjs
