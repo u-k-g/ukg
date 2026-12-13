@@ -9,7 +9,7 @@
   --accent: #f2f2f5;
   --accent-ink: #000000;
   --update: #ff8a4c;
-  --amber: #f5a623;
+  --amber: #e87b1e;
   --ok: #5cd67d;
   --danger: #ff6961;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
@@ -76,6 +76,20 @@ select {
   border: 1px solid var(--border);
   padding: 4px 8px;
   min-height: 29px;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 4px 30px 4px 10px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%238e8e96' stroke-width='1.5' stroke-linecap='square'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+select:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 input[type="checkbox"] {
@@ -152,7 +166,12 @@ button:focus-visible {
   margin: 0 auto;
   padding: 16px 18px 40px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+
+.shell > * {
+  min-width: 0;
 }
 
 .topbar {
@@ -452,7 +471,28 @@ button:focus-visible {
   margin-top: -16px;
   padding: 14px 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+
+.panel > * {
+  min-width: 0;
+}
+
+.settings-panel {
+  font-size: 12px;
+}
+
+.settings-panel .sub-tab {
+  font-size: 11px;
+}
+
+.settings-panel .settings-grid th {
+  font-size: 10px;
+}
+
+.settings-panel .setting-desc {
+  font-size: 10px;
 }
 
 .toolbar {
@@ -489,6 +529,7 @@ button:focus-visible {
   border: 1px solid transparent;
   border-bottom: 0;
   color: var(--muted);
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -536,24 +577,11 @@ button:focus-visible {
   background: rgba(255, 255, 255, 0.025);
 }
 
-.settings-grid tbody tr.setting-modified td {
-  background: rgba(245, 166, 35, 0.08);
-}
-
-.settings-grid tbody tr.setting-modified:hover td {
-  background: rgba(245, 166, 35, 0.12);
-}
-
-.settings-grid tbody tr.setting-modified td:first-child {
-  box-shadow: inset 2px 0 0 var(--amber);
-}
-
 .settings-grid tbody tr.setting-modified .setting-name {
   color: var(--amber);
 }
 
 .settings-grid tbody tr.setting-modified select {
-  border-color: var(--amber);
   color: var(--amber);
 }
 
@@ -587,12 +615,9 @@ button:focus-visible {
   padding: 0;
   flex-shrink: 0;
   color: var(--amber);
-  border-color: rgba(245, 166, 35, 0.45);
-  background: rgba(245, 166, 35, 0.1);
 }
 
 .revert-btn:hover:not(:disabled) {
-  background: rgba(245, 166, 35, 0.22);
   border-color: var(--amber);
 }
 
@@ -657,15 +682,175 @@ button:focus-visible {
   color: #c7c7cc;
 }
 
-@media (max-width: 720px) {
-  .hero-card {
-    grid-template-columns: 1fr;
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.fw-grid {
+  min-width: 480px;
+}
+
+@media (max-width: 899px) {
+  .shell {
+    padding: 12px 12px 32px;
+    gap: 12px;
   }
+
+  .panel {
+    margin-top: -12px;
+    padding: 12px;
+  }
+
+  .hero-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+    gap: 12px;
+  }
+
   .detector-stage {
     width: 100%;
+    height: 104px;
   }
+
+  .detector-img {
+    max-height: 98px;
+  }
+
   .ver-row {
-    grid-template-columns: 80px 12px 1fr;
+    grid-template-columns: 64px 10px 1fr;
     font-size: 13px;
+  }
+
+  .ver-seq {
+    gap: 6px;
+  }
+
+  .nav-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
+  .nav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 8px 12px;
+    border: 1px solid transparent;
+    margin-bottom: 0;
+  }
+
+  .nav-tab.active {
+    border-color: var(--border);
+    border-bottom-color: var(--surface);
+    background: var(--surface);
+    margin-bottom: 0;
+    padding-bottom: 8px;
+  }
+
+  .sub-tabs-bar {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+    border-bottom: 0;
+    margin-bottom: 0;
+  }
+
+  .sub-tabs-bar input[type="search"] {
+    width: 100%;
+    margin-bottom: 0;
+  }
+
+  .sub-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    min-width: 0;
+    max-width: 100%;
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
+  .sub-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sub-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 7px 11px;
+    border: 1px solid transparent;
+    margin-bottom: 0;
+  }
+
+  .sub-tab.active {
+    border-color: var(--border);
+    border-bottom-color: var(--surface);
+    background: var(--surface);
+    margin-bottom: 0;
+    padding-bottom: 7px;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="search"],
+  select {
+    font-size: 13px;
+    min-height: 34px;
+  }
+
+  .settings-panel input[type="search"],
+  .settings-panel select {
+    font-size: 12px;
+  }
+
+  button,
+  .file-btn {
+    min-height: 32px;
+  }
+
+  .revert-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* Stack user-settings table rows into single-column cards */
+  .settings-grid:not(.fw-grid) thead {
+    display: none;
+  }
+
+  .settings-grid:not(.fw-grid),
+  .settings-grid:not(.fw-grid) tbody,
+  .settings-grid:not(.fw-grid) tr,
+  .settings-grid:not(.fw-grid) td {
+    display: block;
+    width: 100%;
+  }
+
+  .settings-grid:not(.fw-grid) tr {
+    border-bottom: 1px solid var(--border);
+    padding: 10px 0;
+  }
+
+  .settings-grid:not(.fw-grid) td {
+    border-bottom: 0;
+    padding: 0;
+  }
+
+  .settings-grid:not(.fw-grid) td.setting-ctrl {
+    margin-top: 8px;
+  }
+
+  .setting-ctrl select {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }

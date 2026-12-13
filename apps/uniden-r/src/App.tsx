@@ -1124,43 +1124,45 @@ export function App() {
               </div>
             }
           >
-            <table class="settings-grid">
-              <thead>
-                <tr>
-                  <th>Flash</th>
-                  <th>Component</th>
-                  <th>Version / Date</th>
-                  <th>Size</th>
-                  <th>Offset</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={fwBlocks()}>
-                  {(blk, idx) => (
-                    <tr>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={!!selectedBlocks()[idx()]}
-                          onChange={(e) =>
-                            setSelectedBlocks((prev) => ({
-                              ...prev,
-                              [idx()]: e.currentTarget.checked,
-                            }))
-                          }
-                        />
-                      </td>
-                      <td class="setting-name">{blk.label}</td>
-                      <td class="mono">
-                        {blk.version > 10000 ? formatSlashDate(blk.version) : String(blk.version)}
-                      </td>
-                      <td class="mono">{blk.length.toLocaleString()} B</td>
-                      <td class="mono">0x{blk.offset.toString(16)}</td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
+            <div class="table-scroll">
+              <table class="settings-grid fw-grid">
+                <thead>
+                  <tr>
+                    <th>Flash</th>
+                    <th>Component</th>
+                    <th>Version / Date</th>
+                    <th>Size</th>
+                    <th>Offset</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={fwBlocks()}>
+                    {(blk, idx) => (
+                      <tr>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={!!selectedBlocks()[idx()]}
+                            onChange={(e) =>
+                              setSelectedBlocks((prev) => ({
+                                ...prev,
+                                [idx()]: e.currentTarget.checked,
+                              }))
+                            }
+                          />
+                        </td>
+                        <td class="setting-name">{blk.label}</td>
+                        <td class="mono">
+                          {blk.version > 10000 ? formatSlashDate(blk.version) : String(blk.version)}
+                        </td>
+                        <td class="mono">{blk.length.toLocaleString()} B</td>
+                        <td class="mono">0x{blk.offset.toString(16)}</td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
 
             <Show when={flashProgress()}>
               {(p) => (
@@ -1189,7 +1191,7 @@ export function App() {
       </Show>
 
       <Show when={mainTab() === "settings"}>
-        <section class="panel">
+        <section class="panel settings-panel">
           <div class="toolbar">
             <div class="actions">
               <Show when={!deviceInfo()}>
