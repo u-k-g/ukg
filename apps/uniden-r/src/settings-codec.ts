@@ -1,3 +1,4 @@
+import { getR7Description } from "./r7-descriptions";
 import rawDb from "./schemas.json";
 
 export interface ModelMeta {
@@ -96,7 +97,11 @@ export function getSchemaByName(name: string): CompactSchema | null {
   return db.schemas[name] ?? null;
 }
 
-export function getDescription(menu: CompactMenu): string {
+export function getDescription(menu: CompactMenu, schemaName?: string): string {
+  if (schemaName?.startsWith("R7_")) {
+    const custom = getR7Description(menu.n);
+    if (custom) return custom;
+  }
   return db.descs[menu.d] ?? "";
 }
 

@@ -228,22 +228,43 @@ export function App() {
   }
 
   const initialSlug = loadSavedModelSlug();
+  const initialSchemaName = LATEST_SCHEMA_BY_SLUG[initialSlug] ?? "R7_v151";
+  const initialSchema = getSchemaByName(initialSchemaName) ?? allSchemas[0].schema;
+
+  const buildInitialOfflineSettings = (
+    sc: CompactSchema,
+    scName: string,
+    useAutoTz: boolean,
+  ): { values: number[]; presetId: string } => {
+    const presets = getPresetsForSchema(scName);
+    const defaultPreset = presets[0];
+    let vals = createDefaultValues(sc);
+    let presetId = "";
+    if (defaultPreset) {
+      vals = applyPreset(sc, vals, defaultPreset).next;
+      presetId = defaultPreset.id;
+    }
+    if (useAutoTz) {
+      vals = applyBrowserTimezone(sc, vals);
+    }
+    return { values: vals, presetId };
+  };
+
+  const initialOffline = buildInitialOfflineSettings(initialSchema, initialSchemaName, true);
 
   // Settings state
-  const [schemaName, setSchemaName] = createSignal<string>(
-    LATEST_SCHEMA_BY_SLUG[initialSlug] ?? "R7_v151",
-  );
+  const [schemaName, setSchemaName] = createSignal<string>(initialSchemaName);
   const activeSchema = createMemo<CompactSchema>(
     () => getSchemaByName(schemaName()) ?? allSchemas[0].schema,
   );
   const [autoTimezone, setAutoTimezone] = createSignal<boolean>(true);
   const browserTz = detectBrowserTimezone();
-  const [settingsValues, setSettingsValues] = createSignal<number[]>(
-    applyBrowserTimezone(activeSchema(), createDefaultValues(activeSchema())),
-  );
+  const [settingsValues, setSettingsValues] = createSignal<number[]>(initialOffline.values);
+  const [deviceSettingsValues, setDeviceSettingsValues] = createSignal<number[] | null>(null);
   const [origNvBytes, setOrigNvBytes] = createSignal<Uint8Array | undefined>(undefined);
   const [settingsTab, setSettingsTab] = createSignal<number>(0);
   const [searchQuery, setSearchQuery] = createSignal<string>("");
+  const [selectedPresetId, setSelectedPresetId] = createSignal<string>(initialOffline.presetId);
 
   // Firmware state
   const [fwSlug, setFwSlug] = createSignal<string>(initialSlug);
@@ -371,6 +392,7 @@ export function App() {
     }
     setConnectedLabel(null);
     setDeviceInfo(null);
+    setDeviceSettingsValues(null);
     setStatusMsg("Disconnected.");
     log("Disconnected.");
   };
@@ -444,7 +466,10 @@ export function App() {
           const nv = await p.readUserSettings();
           setOrigNvBytes(nv);
           const sc = activeSchema();
-          setSettingsValues(applyLoaded(sc, decodeNvToSettings(sc, nv)));
+          const decoded = decodeNvToSettings(sc, nv);
+          setDeviceSettingsValues(decoded);
+          setSettingsValues(applyLoaded(sc, decoded));
+          setSelectedPresetId("");
           log(`Loaded ${nv.length} bytes of user settings.`);
         } catch (err) {
           log(
@@ -477,8 +502,10 @@ export function App() {
     const sc = getSchemaByName(name);
     if (sc) {
       setOrigNvBytes(undefined);
-      const defaults = createDefaultValues(sc);
-      setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, defaults) : defaults);
+      setDeviceSettingsValues(null);
+      const init = buildInitialOfflineSettings(sc, name, autoTimezone());
+      setSettingsValues(init.values);
+      setSelectedPresetId(init.presetId);
       const slug = name.split("_")[0].replace("NZ", "");
       if (DOWNLOAD_SLUGS.includes(slug as (typeof DOWNLOAD_SLUGS)[number])) {
         setFwSlug(slug);
@@ -501,6 +528,7 @@ export function App() {
     if (menu && (menu.n === "GMT" || menu.n === "DST") && autoTimezone()) {
       setAutoTimezone(false);
     }
+    setSelectedPresetId("custom");
     setSettingsValues((prev) => {
       const next = prev.slice();
       const oldVal = next[menuIdx];
@@ -531,6 +559,21 @@ export function App() {
     });
   };
 
+  const revertSetting = (menuIdx: number) => {
+    const dev = deviceSettingsValues();
+    if (!dev) return;
+    const sc = activeSchema();
+    const menu = sc.menus[menuIdx];
+    if (menu && (menu.n === "GMT" || menu.n === "DST") && autoTimezone()) {
+      setAutoTimezone(false);
+    }
+    setSettingsValues((prev) => {
+      const next = prev.slice();
+      next[menuIdx] = dev[menuIdx];
+      return next;
+    });
+  };
+
   const loadSettingsFromDetector = async () => {
     if (!proto) return;
     await runAction("Reading user settings from detector...", async () => {
@@ -538,18 +581,24 @@ export function App() {
       setOrigNvBytes(nv);
       const sc = activeSchema();
       const decoded = decodeNvToSettings(sc, nv);
-      setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, decoded) : decoded);
-      setStatusMsg(`Loaded ${nv.length} NV bytes from detector.`);
+      setDeviceSettingsValues(decoded);
+      setSettingsValues(decoded);
+      setSelectedPresetId("");
+      setStatusMsg(`Loaded ${nv.length} NV bytes from ${heroModelName()}.`);
     });
   };
 
   const saveSettingsToDetector = async () => {
     if (!proto) return;
-    await runAction("Writing user settings to detector...", async () => {
-      const nv = encodeSettingsToNv(activeSchema(), settingsValues(), origNvBytes());
+    await runAction(`Writing user settings to ${heroModelName()}...`, async () => {
+      const sc = activeSchema();
+      const nv = encodeSettingsToNv(sc, settingsValues(), origNvBytes());
       await proto!.writeUserSettings(nv);
       setOrigNvBytes(nv);
-      setStatusMsg(`Saved ${nv.length} NV bytes to detector.`);
+      const written = decodeNvToSettings(sc, nv);
+      setDeviceSettingsValues(written);
+      setSettingsValues(written);
+      setStatusMsg(`Wrote ${nv.length} NV bytes to ${heroModelName()}.`);
     });
   };
 
@@ -563,9 +612,12 @@ export function App() {
       const padded = new Uint8Array(sc.nvLen);
       padded.fill(0xff);
       padded.set(parsed.nvData.subarray(0, Math.min(parsed.nvData.length, sc.nvLen)));
-      setOrigNvBytes(padded);
+      if (!deviceSettingsValues()) {
+        setOrigNvBytes(padded);
+      }
       const decoded = decodeNvToSettings(sc, padded);
       setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, decoded) : decoded);
+      setSelectedPresetId("custom");
       setStatusMsg(`Imported ${file.name}.`);
     });
   };
@@ -631,12 +683,52 @@ export function App() {
 
   const handleApplyPreset = (preset: SettingsPreset) => {
     const sc = activeSchema();
-    const { next, appliedCount } = applyPreset(sc, settingsValues(), preset);
+    const base = deviceSettingsValues() ?? createDefaultValues(sc);
+    const { next, appliedCount } = applyPreset(sc, base, preset);
     setSettingsValues(autoTimezone() ? applyBrowserTimezone(sc, next) : next);
     setStatusMsg(
-      `Applied "${preset.label}" (${appliedCount} settings). Click Save to Detector or Export .bin to persist.`,
+      `Loaded "${preset.label}" (${appliedCount} settings). Click Write to ${heroModelName()} or Export to persist.`,
     );
-    log(`Applied preset "${preset.label}" (${appliedCount} settings).`);
+    log(`Loaded preset "${preset.label}" (${appliedCount} settings).`);
+  };
+
+  const isSettingModified = (menuIdx: number): boolean => {
+    const dev = deviceSettingsValues();
+    if (!dev) return false;
+    return settingsValues()[menuIdx] !== dev[menuIdx];
+  };
+
+  const modifiedCount = createMemo(() => {
+    const dev = deviceSettingsValues();
+    if (!dev) return 0;
+    const vals = settingsValues();
+    let count = 0;
+    for (const m of activeSchema().menus) {
+      if (m.a !== 5 && m.n && vals[m.i] !== dev[m.i]) count++;
+    }
+    return count;
+  });
+
+  const modifiedCountForTab = (tabId: number): number => {
+    const dev = deviceSettingsValues();
+    if (!dev) return 0;
+    const vals = settingsValues();
+    let count = 0;
+    for (const m of activeSchema().menus) {
+      if (m.a !== 5 && m.n && m.t === tabId && vals[m.i] !== dev[m.i]) count++;
+    }
+    return count;
+  };
+
+  const formatSettingLabel = (
+    sc: CompactSchema,
+    menu: CompactSchema["menus"][number],
+    vals: number[],
+    val: number,
+  ): string => {
+    const opts = getActiveOptions(sc, menu, vals);
+    const idx = opts.values.indexOf(val);
+    return idx >= 0 ? (opts.labels[idx] ?? String(val)) : String(val);
   };
 
   const toggleAutoTimezone = (enabled: boolean) => {
@@ -655,7 +747,9 @@ export function App() {
     return sc.menus.filter((m) => {
       if (m.a === 5 || !m.n) return false;
       if (q) {
-        return m.n.toLowerCase().includes(q) || getDescription(m).toLowerCase().includes(q);
+        return (
+          m.n.toLowerCase().includes(q) || getDescription(m, schemaName()).toLowerCase().includes(q)
+        );
       }
       return m.t === tab;
     });
@@ -1098,14 +1192,7 @@ export function App() {
         <section class="panel">
           <div class="toolbar">
             <div class="actions">
-              <Show
-                when={!deviceInfo()}
-                fallback={
-                  <span class="mono muted">
-                    {schemaName()} ({activeSchema().nvLen}B)
-                  </span>
-                }
-              >
+              <Show when={!deviceInfo()}>
                 <select
                   value={schemaName()}
                   disabled={busy()}
@@ -1124,16 +1211,19 @@ export function App() {
                 disabled={busy() || !connectedLabel()}
                 onClick={() => void loadSettingsFromDetector()}
               >
-                Load from Detector
+                Load from {heroModelName()}
               </button>
               <button
                 class="primary"
                 disabled={busy() || !connectedLabel()}
                 onClick={() => void saveSettingsToDetector()}
               >
-                Save to Detector
+                Write to {heroModelName()}
+                <Show when={modifiedCount() > 0}> ({modifiedCount()})</Show>
               </button>
-              <label class="file-btn icon-btn" title="Import .bin" aria-label="Import .bin">
+            </div>
+            <div class="actions">
+              <label class="file-btn">
                 <input
                   type="file"
                   accept=".bin"
@@ -1144,56 +1234,50 @@ export function App() {
                     e.currentTarget.value = "";
                   }}
                 />
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M8 11V2.5M8 2.5L4.5 6M8 2.5L11.5 6M2.5 11.5V13.5H13.5V11.5"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="square"
-                  />
-                </svg>
+                Import
               </label>
-              <button
-                class="icon-btn"
-                title="Export .bin"
-                aria-label="Export .bin"
-                disabled={busy()}
-                onClick={exportSettingsBin}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M8 2.5V11M8 11L4.5 7.5M8 11L11.5 7.5M2.5 11.5V13.5H13.5V11.5"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="square"
-                  />
-                </svg>
+              <button disabled={busy()} onClick={exportSettingsBin}>
+                Export
               </button>
             </div>
-            <input
-              type="search"
-              placeholder="Filter settings..."
-              value={searchQuery()}
-              onInput={(e) => setSearchQuery(e.currentTarget.value)}
-            />
           </div>
 
           <Show when={availablePresets().length > 0 || hasTimezoneMenu()}>
             <div class="toolbar">
               <div class="actions">
                 <Show when={availablePresets().length > 0}>
-                  <span class="mono muted">Presets</span>
-                  <For each={availablePresets()}>
-                    {(preset) => (
-                      <button
-                        disabled={busy()}
-                        title={preset.description}
-                        onClick={() => handleApplyPreset(preset)}
-                      >
-                        {preset.label}
-                      </button>
-                    )}
-                  </For>
+                  <span class="mono muted">Preset</span>
+                  <select
+                    value={selectedPresetId()}
+                    disabled={busy()}
+                    onChange={(e) => {
+                      const id = e.currentTarget.value;
+                      if (id === "") {
+                        const dev = deviceSettingsValues();
+                        if (dev) {
+                          setSettingsValues(dev.slice());
+                          setSelectedPresetId("");
+                          setStatusMsg(`Reverted settings to ${heroModelName()}.`);
+                        }
+                        return;
+                      }
+                      const found = availablePresets().find((p) => p.id === id);
+                      if (found) {
+                        setSelectedPresetId(id);
+                        handleApplyPreset(found);
+                      }
+                    }}
+                  >
+                    <Show when={deviceSettingsValues()}>
+                      <option value="">On {heroModelName()}</option>
+                    </Show>
+                    <Show when={selectedPresetId() === "custom"}>
+                      <option value="custom">Custom</option>
+                    </Show>
+                    <For each={availablePresets()}>
+                      {(preset) => <option value={preset.id}>{preset.label}</option>}
+                    </For>
+                  </select>
                 </Show>
               </div>
               <Show when={hasTimezoneMenu()}>
@@ -1210,24 +1294,38 @@ export function App() {
             </div>
           </Show>
 
-          <Show when={!searchQuery().trim()}>
+          <div class="sub-tabs-bar">
             <div class="sub-tabs">
-              <For
-                each={MENU_TABS.filter((tab) =>
-                  activeSchema().menus.some((m) => m.t === tab.id && m.a !== 5 && m.n),
-                )}
-              >
-                {(tab) => (
-                  <button
-                    class={`sub-tab ${settingsTab() === tab.id ? "active" : ""}`}
-                    onClick={() => setSettingsTab(tab.id)}
-                  >
-                    {tab.label}
-                  </button>
-                )}
-              </For>
+              <Show when={!searchQuery().trim()}>
+                <For
+                  each={MENU_TABS.filter((tab) =>
+                    activeSchema().menus.some((m) => m.t === tab.id && m.a !== 5 && m.n),
+                  )}
+                >
+                  {(tab) => {
+                    const tabDiffs = () => modifiedCountForTab(tab.id);
+                    return (
+                      <button
+                        class={`sub-tab ${settingsTab() === tab.id ? "active" : ""}`}
+                        onClick={() => setSettingsTab(tab.id)}
+                      >
+                        {tab.label}
+                        <Show when={tabDiffs() > 0}>
+                          <span class="tab-diff-count"> ({tabDiffs()})</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </Show>
             </div>
-          </Show>
+            <input
+              type="search"
+              placeholder="Search..."
+              value={searchQuery()}
+              onInput={(e) => setSearchQuery(e.currentTarget.value)}
+            />
+          </div>
 
           <table class="settings-grid">
             <thead>
@@ -1241,27 +1339,59 @@ export function App() {
                 {(menu) => {
                   const opts = () => getActiveOptions(activeSchema(), menu, settingsValues());
                   const curVal = () => settingsValues()[menu.i] ?? 0;
+                  const modified = () => isSettingModified(menu.i);
+                  const deviceValLabel = () => {
+                    const dev = deviceSettingsValues();
+                    if (!dev) return "";
+                    return formatSettingLabel(activeSchema(), menu, dev, dev[menu.i] ?? 0);
+                  };
                   return (
-                    <tr>
+                    <tr class={modified() ? "setting-modified" : ""}>
                       <td>
                         <div class="setting-name">{menu.n}</div>
-                        <Show when={getDescription(menu)}>
-                          <div class="setting-desc">{getDescription(menu)}</div>
+                        <Show when={getDescription(menu, schemaName())}>
+                          <div class="setting-desc">{getDescription(menu, schemaName())}</div>
                         </Show>
                       </td>
                       <td class="setting-ctrl">
-                        <select
-                          value={String(curVal())}
-                          onChange={(e) => updateSetting(menu.i, Number(e.currentTarget.value))}
-                        >
-                          <For each={opts().values}>
-                            {(val, idx) => (
-                              <option value={String(val)}>
-                                {opts().labels[idx()] ?? String(val)}
-                              </option>
-                            )}
-                          </For>
-                        </select>
+                        <div class="setting-ctrl-inner">
+                          <select
+                            value={String(curVal())}
+                            onChange={(e) => updateSetting(menu.i, Number(e.currentTarget.value))}
+                          >
+                            <For each={opts().values}>
+                              {(val, idx) => (
+                                <option value={String(val)}>
+                                  {opts().labels[idx()] ?? String(val)}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                          <Show when={modified()}>
+                            <button
+                              type="button"
+                              class="revert-btn"
+                              title={`Revert to ${heroModelName()}: ${deviceValLabel()}`}
+                              aria-label={`Revert ${menu.n} to ${heroModelName()} value (${deviceValLabel()})`}
+                              onClick={() => revertSetting(menu.i)}
+                            >
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M6 3.5L2.5 7L6 10.5M3 7H10C12.2 7 13.5 8.3 13.5 10.25C13.5 12.2 12.2 13.5 10 13.5H7.5"
+                                  stroke="currentColor"
+                                  stroke-width="1.5"
+                                  stroke-linecap="square"
+                                />
+                              </svg>
+                            </button>
+                          </Show>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1315,7 +1445,7 @@ export function App() {
                 disabled={busy() || !connectedLabel() || !wifiSsid()}
                 onClick={() => void saveWifi()}
               >
-                Save Wi-Fi to Detector
+                Save Wi-Fi to {heroModelName()}
               </button>
             </div>
           </div>

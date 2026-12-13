@@ -146,7 +146,31 @@ const R7_VORTEX_PERSONAL_VALUES: Record<string, number> = {
   "Vehicle Battery Saver": 1, // Off
 };
 
+const R7_UKG_VALUES: Record<string, number> = {
+  ...R7_VORTEX_RECOMMENDED_VALUES,
+  "Main Volume": 5,
+  "Voice On/Off": 0, // Off
+  "Ka Frequency Voice": 1, // On
+  "Quiet Ride": 35, // 35mph (closest 5mph R7 step to 37mph)
+  "Quiet Ride Volume": 0,
+  "Ka Seg7 35.163Ghz – 35.379Ghz": 0, // On (2/4/5/6/7/8)
+  "Left Display": 5, // Speed + Compass
+  "Low Battery Warning": 1, // Off
+  "Vehicle Battery Saver": 1, // Off
+  "Speed Camera Alert Range": 4, // 3000ft (R7 firmware max)
+  "POI PassChime": 0, // On
+  "Red Light Camera Quiet Ride": 85, // 85mph
+};
+
 export const PRESETS: SettingsPreset[] = [
+  {
+    id: "r7-ukg",
+    label: "ukg.",
+    description:
+      "Vortex Recommended base with Vol 5, Voice Off, Ka Freq Voice On, Ka Seg 7 On, Quiet Ride 35mph/Vol 0, Speed+Compass, Batt Warning/Saver Off, Speed Cam 3000ft, POI PassChime On, RLC Q-Ride 85mph.",
+    schemaPrefix: "R7_",
+    values: R7_UKG_VALUES,
+  },
   {
     id: "r7-vortex-recommended",
     label: "Vortex Recommended",

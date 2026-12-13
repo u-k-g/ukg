@@ -9,6 +9,7 @@
   --accent: #f2f2f5;
   --accent-ink: #000000;
   --update: #ff8a4c;
+  --amber: #f5a623;
   --ok: #5cd67d;
   --danger: #ff6961;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
@@ -462,24 +463,52 @@ button:focus-visible {
   gap: 8px;
 }
 
+.sub-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: -12px;
+}
+
+.sub-tabs-bar input[type="search"] {
+  margin-bottom: 6px;
+}
+
 .sub-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 0;
 }
 
 .sub-tab {
-  padding: 4px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  padding: 6px 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 0;
   color: var(--muted);
+  font-weight: 500;
+}
+
+.sub-tab:hover {
+  color: var(--text);
+  background: var(--bg);
 }
 
 .sub-tab.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+  margin-bottom: -1px;
+  padding-bottom: 7px;
+}
+
+.tab-diff-count {
+  color: var(--amber);
+  font-family: var(--mono);
+  font-size: 11px;
 }
 
 .settings-grid {
@@ -507,6 +536,27 @@ button:focus-visible {
   background: rgba(255, 255, 255, 0.025);
 }
 
+.settings-grid tbody tr.setting-modified td {
+  background: rgba(245, 166, 35, 0.08);
+}
+
+.settings-grid tbody tr.setting-modified:hover td {
+  background: rgba(245, 166, 35, 0.12);
+}
+
+.settings-grid tbody tr.setting-modified td:first-child {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.settings-grid tbody tr.setting-modified .setting-name {
+  color: var(--amber);
+}
+
+.settings-grid tbody tr.setting-modified select {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
 .setting-name {
   font-weight: 500;
 }
@@ -517,10 +567,33 @@ button:focus-visible {
   margin-top: 2px;
 }
 
+.setting-ctrl-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .setting-ctrl select {
-  width: 100%;
-  min-width: 190px;
-  max-width: 280px;
+  width: 210px;
+  max-width: 100%;
+}
+
+.revert-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--amber);
+  border-color: rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.1);
+}
+
+.revert-btn:hover:not(:disabled) {
+  background: rgba(245, 166, 35, 0.22);
+  border-color: var(--amber);
 }
 
 .mono {
