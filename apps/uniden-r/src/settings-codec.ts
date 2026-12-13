@@ -5,7 +5,6 @@ import type { Field, Options, Schema, Setting } from "./schema.ts";
 
 const DETECTION_MODE = "Detection Mode";
 const LEVEL_MIN = 8;
-const LEVEL_MAX = 23;
 
 function isMetric(schema: Schema, values: number[]): boolean {
   const i = schema.settings.findIndex((s) => s.name === "Speed Unit" || s.name === "Unit");
@@ -73,9 +72,9 @@ function decodeSetting(setting: Setting, nv: Uint8Array, fallback: number): numb
 }
 
 function kLevelTable(schema: Schema, values: number[]): number[] {
-  const table = schema.kLevelRaw!;
+  const [city, other] = schema.kLevelRaw!;
   const dm = schema.settings.findIndex((s) => s.name === DETECTION_MODE);
-  return table[dm >= 0 ? (values[dm] ?? 0) : 0] ?? table[0];
+  return dm >= 0 && values[dm] !== 0 ? other : city;
 }
 
 // A K block is 4 bytes ending at the mode byte. Its raw strength is bits
@@ -121,8 +120,9 @@ export function encodeSettingsToNv(
       out[f.byte] = (out[f.byte] & ~mask(f)) | ((b << f.shift) & mask(f));
       at += f.width;
     }
-    if (s.kLevel && schema.kLevelRaw && val >= LEVEL_MIN && val <= LEVEL_MAX) {
-      writeKRaw(out, s.fields[0].byte, kLevelTable(schema, values)[val - LEVEL_MIN]);
+    if (s.kLevel && schema.kLevelRaw && val >= LEVEL_MIN) {
+      const raw = kLevelTable(schema, values)[val - LEVEL_MIN];
+      if (raw !== undefined) writeKRaw(out, s.fields[0].byte, raw);
     }
   });
   return out;

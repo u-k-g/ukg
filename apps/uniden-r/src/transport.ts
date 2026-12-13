@@ -14,6 +14,8 @@ export interface SerialTransport {
   write(data: Uint8Array): Promise<void>;
   readExact(length: number, timeoutMs: number): Promise<Uint8Array>;
   flush(): void;
+  /** Remove and return whatever bytes have already arrived. */
+  drain(): Uint8Array;
   close(): Promise<void>;
 }
 
@@ -60,6 +62,17 @@ class ByteQueue {
   clear(): void {
     this.chunks = [];
     this.total = 0;
+  }
+
+  drain(): Uint8Array {
+    const out = new Uint8Array(this.total);
+    let offset = 0;
+    for (const c of this.chunks) {
+      out.set(c, offset);
+      offset += c.length;
+    }
+    this.clear();
+    return out;
   }
 
   async readExact(length: number, timeoutMs: number): Promise<Uint8Array> {
@@ -280,6 +293,10 @@ export class WebUsbTransport implements SerialTransport {
     this.queue.clear();
   }
 
+  drain(): Uint8Array {
+    return this.queue.drain();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.queue.clear();
@@ -408,6 +425,10 @@ export class WebSerialTransport implements SerialTransport {
 
   flush(): void {
     this.queue.clear();
+  }
+
+  drain(): Uint8Array {
+    return this.queue.drain();
   }
 
   async close(): Promise<void> {

@@ -59,6 +59,45 @@ for (const preset of PRESETS) {
   }
 }
 
+// Every K block level writes and reads back on every model with known level
+// tables, in every Detection Mode (Auto City included).
+for (const schema of SCHEMAS.filter((s) => s.kLevelRaw)) {
+  const dm = index(schema, "Detection Mode");
+  const modes = schema.settings.filter((s) => s.kLevel);
+  assert.ok(modes.length > 0, `${schema.name} has level tables but no K filter modes`);
+  for (const mode of schema.settings[dm].options.values) {
+    for (const setting of modes) {
+      const i = schema.settings.indexOf(setting);
+      for (const level of setting.options.values.filter((v) => v >= 8)) {
+        const nv = randomNv(schema);
+        const values = decodeNvToSettings(schema, nv);
+        values[dm] = mode;
+        values[i] = level;
+        const back = decodeNvToSettings(schema, encodeSettingsToNv(schema, values, nv));
+        assert.equal(back[i], level, `${schema.name} ${setting.name} level ${level} mode ${mode}`);
+      }
+    }
+  }
+}
+
+// Raw strengths from band_block_get_raw_strength in Uniden R Series Tool v2.27:
+// City uses the first table, every other Detection Mode the second.
+function kBlock1Raw(name: string, mode: number, level: number): number {
+  const schema = SCHEMAS.find((s) => s.name === name)!;
+  const values = decodeNvToSettings(schema, new Uint8Array(schema.nvLen));
+  values[index(schema, "Detection Mode")] = mode;
+  values[index(schema, "K Block1 Filter Mode")] = level;
+  const nv = encodeSettingsToNv(schema, values);
+  const b = schema.settings[index(schema, "K Block1 Filter Mode")].fields[0].byte;
+  assert.equal((nv[b] >> 4) & 0x07, 0, `${name} level stores mode 0`);
+  return (nv[b - 1] >> 2) | ((nv[b] & 0x03) << 6);
+}
+assert.equal(kBlock1Raw("R4_v142", 0, 11), 0x6f); // City, Level 2.0
+assert.equal(kBlock1Raw("R4_v142", 3, 11), 0x4a); // Auto City, Level 2.0
+assert.equal(kBlock1Raw("R8_v144", 0, 8), 0x60); // City, Level 0.5
+assert.equal(kBlock1Raw("R8W_v142", 1, 23), 0xff); // Highway, Level 8.0
+assert.equal(kBlock1Raw("Unknown3_v100", 2, 12), 0x63); // Advanced, Level 2.5
+
 // R7 encodings confirmed against Uniden R Series Tool v2.27.
 {
   const r7 = SCHEMAS.find((s) => s.name === "R7_v151")!;

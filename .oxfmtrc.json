@@ -10,7 +10,6 @@
     "apps/uniden-r/uniden-boot.js",
     "apps/uniden-r/index.html",
     "apps/uniden-r/*.cjs",
-    "apps/uniden-r/src/schemas.json",
     "pnpm-lock.yaml",
     "index.html",
     "apps/stake-printer/index.html",

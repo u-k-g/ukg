@@ -17,6 +17,10 @@ const CMD_RDA = "RDA";
 const CMD_END = enc.encode("END");
 const CMD_CLR = enc.encode("CLR");
 
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(" ");
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -75,10 +79,14 @@ export class UnidenProtocol {
     }
     this.transport.flush();
     const deadline = performance.now() + timeoutMs;
+    // Bytes left over from the previous exchange at 115200 can read as 0xFD at
+    // 4800, so only answer two beacons in a row.
+    let beacons = 0;
     while (performance.now() < deadline) {
       try {
         const b = await this.transport.readExact(1, Math.min(500, deadline - performance.now()));
-        if (b[0] === BEACON_BYTE) {
+        beacons = b[0] === BEACON_BYTE ? beacons + 1 : 0;
+        if (beacons >= 2) {
           await this.transport.write(BEACON_ACK);
           await sleep(10);
           await this.transport.setBaudRate(115200);
@@ -114,15 +122,18 @@ export class UnidenProtocol {
   private async expectAck(timeoutMs = 500): Promise<void> {
     const b = await this.transport.readExact(1, timeoutMs);
     if (b[0] !== 0x06) {
-      throw new Error(`Expected ACK (0x06), got 0x${b[0].toString(16).padStart(2, "0")}`);
+      const rest = this.transport.drain();
+      throw new Error(`Expected ACK (06), got ${hex(b)}${rest.length ? ` then ${hex(rest)}` : ""}`);
     }
   }
 
   private async expectToken(expected: string, timeoutMs = 500): Promise<void> {
     const raw = await this.transport.readExact(3, timeoutMs);
-    const got = dec.decode(raw);
-    if (got !== expected) {
-      throw new Error(`Expected ${expected}, got ${got}`);
+    if (dec.decode(raw) !== expected) {
+      const rest = this.transport.drain();
+      throw new Error(
+        `Expected ${expected}, got ${hex(raw)}${rest.length ? ` then ${hex(rest)}` : ""}`,
+      );
     }
   }
 
@@ -134,10 +145,19 @@ export class UnidenProtocol {
   }
 
   private async sync(timeoutMs = 500): Promise<void> {
-    await this.beginSession();
-    this.transport.flush();
-    await this.transport.write(CMD_SYN);
-    await this.expectToken("SYN", timeoutMs);
+    for (let attempt = 0; ; attempt++) {
+      await this.beginSession();
+      this.transport.flush();
+      await this.transport.write(CMD_SYN);
+      try {
+        await this.expectToken("SYN", timeoutMs);
+        return;
+      } catch (err) {
+        // The detector missed the handshake; wait for its next beacon.
+        this.inSession = false;
+        if (attempt >= 1 || this.transport.isUsbC) throw err;
+      }
+    }
   }
 
   private async readVersionField(cmd: string, len: 2 | 4, datTimeoutMs: number): Promise<number> {
@@ -158,7 +178,10 @@ export class UnidenProtocol {
     }
   }
 
-  async readDeviceInfo(onProgress?: (partial: DeviceInfo) => void): Promise<DeviceInfo> {
+  async readDeviceInfo(
+    onProgress?: (partial: DeviceInfo) => void,
+    log?: (msg: string) => void,
+  ): Promise<DeviceInfo> {
     const swv = await this.readVersionField("SWV", 2, 300);
     const modelId = (swv >> 10) & 0x3f;
     const versionUi = swv & 0x3ff;
@@ -184,7 +207,8 @@ export class UnidenProtocol {
     const tryRead = async (cmd: string, len: 2 | 4, t: number): Promise<number | null> => {
       try {
         return await this.readVersionField(cmd, len, t);
-      } catch {
+      } catch (err) {
+        log?.(`${cmd} failed: ${err instanceof Error ? err.message : String(err)}`);
         return null;
       }
     };

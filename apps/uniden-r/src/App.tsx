@@ -448,7 +448,7 @@ export function App() {
         // Progressive number-by-number version readout
         const info = await p.readDeviceInfo((partial) => {
           setDeviceInfo(partial);
-        });
+        }, log);
 
         if (!info.supportsWifi && mainTab() === "wifi") {
           setMainTab("update");
@@ -665,7 +665,7 @@ export function App() {
         }
         setFlashProgress(null);
         setStatusMsg("Update complete. Re-reading versions...");
-        const refreshed = await proto!.readDeviceInfo((partial) => setDeviceInfo(partial));
+        const refreshed = await proto!.readDeviceInfo((partial) => setDeviceInfo(partial), log);
         setStatusMsg(`Update complete on Uniden ${refreshed.modelName}.`);
       },
     );

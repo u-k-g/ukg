@@ -50,10 +50,11 @@ export interface Schema {
   version: number;
   nvLen: number;
   /**
-   * K block level (8..23) to raw strength, indexed by Detection Mode
-   * (0 City, 1 Highway, 2 Advanced). Absent when the encoding is unknown.
+   * K block level (8, 9, ...) to raw strength: [City, any other Detection
+   * Mode]. The detector reads a raw value as the first level whose entry is
+   * at least that value.
    */
-  kLevelRaw?: number[][];
+  kLevelRaw?: [number[], number[]];
   settings: Setting[];
 }
 
@@ -134,7 +135,10 @@ export function kFilterMode(
   byte: number,
   description = "",
 ): Setting {
+  // Every level maps to mode 0, including levels the menu doesn't offer but
+  // the detector can hold.
   const map: Record<number, number> = {};
-  for (const v of options.values) map[v] = v >= 8 ? 0 : v;
+  for (const v of options.values) if (v < 8) map[v] = v;
+  for (let level = 8; level <= 23; level++) map[level] = 0;
   return { name, tab, description, options, fields: [bits(byte, 4, 3, map)], kLevel: true };
 }
