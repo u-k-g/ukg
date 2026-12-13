@@ -1280,6 +1280,15 @@ export function App() {
                       {(preset) => <option value={preset.id}>{preset.label}</option>}
                     </For>
                   </select>
+                  <a
+                    class="link-btn"
+                    href="https://github.com/u-k-g/ukg/blob/master/apps/uniden-r/PRESETS.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Preset notes on GitHub"
+                  >
+                    Notes
+                  </a>
                 </Show>
               </div>
               <Show when={hasTimezoneMenu()}>
