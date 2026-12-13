@@ -189,5 +189,5 @@ Built on top of Vortex Recommended with 13 differences (keeping `K Wide` and `K 
 | Vehicle Battery Saver         | `On`               | `Off`             | Switched ignition power                                                                       |
 | Speed Camera Alert Range      | `1000ft`           | `3000ft`          | R7 firmware maximum (options are `Auto`, `1000ft`, `2000ft`, `2500ft`, `3000ft`)              |
 | POI PassChime                 | `Off`              | `On`              | Chimes when passing a camera or user mark                                                     |
-| Red Light Camera Quiet Ride   | `60 mph`           | `75 mph`          | Keeps red-light camera warnings active up to 75 mph                                           |
+| Red Light Camera Quiet Ride   | `60 mph`           | `80 mph`          | Keeps red-light camera warnings active up to 80 mph                                           |
 | Rear K Band Mute              | `Off`              | `On`              | Silences K alerts from behind (blind-spot monitors); the alert still shows on screen          |
