@@ -159,7 +159,8 @@ const R7_UKG_VALUES: Record<string, number> = {
   "Vehicle Battery Saver": 1, // Off
   "Speed Camera Alert Range": 4, // 3000ft (R7 firmware max)
   "POI PassChime": 0, // On
-  "Red Light Camera Quiet Ride": 85, // 85mph
+  "Red Light Camera Quiet Ride": 75, // 75mph
+  "Rear K Band Mute": 0, // On
 };
 
 export const PRESETS: SettingsPreset[] = [
@@ -167,7 +168,7 @@ export const PRESETS: SettingsPreset[] = [
     id: "r7-ukg",
     label: "ukg.",
     description:
-      "Vortex Recommended base with Vol 5, Voice Off, Ka Freq Voice On, Ka Seg 7 On, Quiet Ride 40mph/Vol 0, Speed+Compass, Batt Warning/Saver Off, Speed Cam 3000ft, POI PassChime On, RLC Q-Ride 85mph.",
+      "Vortex Recommended base with Vol 5, Voice Off, Ka Freq Voice On, Ka Seg 7 On, Quiet Ride 40mph/Vol 0, Speed+Compass, Batt Warning/Saver Off, Speed Cam 3000ft, POI PassChime On, RLC Q-Ride 75mph, Rear K Mute On.",
     schemaPrefix: "R7_",
     values: R7_UKG_VALUES,
   },

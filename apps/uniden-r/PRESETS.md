@@ -174,7 +174,7 @@ Built on top of Vortex Recommended with 14 changes tuned for quieter K-band driv
 
 ## `ukg.` (`r7-ukg`)
 
-Built on top of Vortex Recommended with 12 differences (keeping `K Wide`, `Rear K Band Mute Off`, and `K Band Bogey Tone Tone 2` for cross-country US driving).
+Built on top of Vortex Recommended with 13 differences (keeping `K Wide` and `K Band Bogey Tone Tone 2` for cross-country US driving).
 
 | Setting                       | Vortex Recommended | `ukg.`            | Notes                                                                                         |
 | ----------------------------- | ------------------ | ----------------- | --------------------------------------------------------------------------------------------- |
@@ -189,4 +189,5 @@ Built on top of Vortex Recommended with 12 differences (keeping `K Wide`, `Rear 
 | Vehicle Battery Saver         | `On`               | `Off`             | Switched ignition power                                                                       |
 | Speed Camera Alert Range      | `1000ft`           | `3000ft`          | R7 firmware maximum (options are `Auto`, `1000ft`, `2000ft`, `2500ft`, `3000ft`)              |
 | POI PassChime                 | `Off`              | `On`              | Chimes when passing a camera or user mark                                                     |
-| Red Light Camera Quiet Ride   | `60 mph`           | `85 mph`          | Keeps red-light camera warnings active up to 85 mph                                           |
+| Red Light Camera Quiet Ride   | `60 mph`           | `75 mph`          | Keeps red-light camera warnings active up to 75 mph                                           |
+| Rear K Band Mute              | `Off`              | `On`              | Silences K alerts from behind (blind-spot monitors); the alert still shows on screen          |
