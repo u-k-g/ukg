@@ -101,4 +101,24 @@ const unidenR = await Website("uniden-r", {
 
 console.log(`Deployed Uniden R Series tool: ${unidenR.url}`);
 
+const jadensPrinter = await Website("jadens-printer", {
+  name: "ukg-jadens-printer",
+  build: "bun run --cwd apps/jadens-printer build",
+  assets: {
+    directory: "./apps/jadens-printer/dist",
+    html_handling: "auto-trailing-slash",
+    not_found_handling: "none",
+    _headers: `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: usb=(self), serial=(self), camera=(), microphone=(), geolocation=()
+  Cache-Control: no-cache`,
+  },
+  domains: [{ domainName: "jaden.ukg.one", adopt: true }],
+  previewSubdomains: true,
+  url: true,
+});
+
+console.log(`Deployed JADENS printer: ${jadensPrinter.url}`);
+
 await app.finalize();

@@ -33,6 +33,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: apps/jadens-printer/.bun-version
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -47,6 +51,15 @@ jobs:
           cargo test --manifest-path apps/uniden-r/uniden-core/Cargo.toml
           node apps/uniden-r/build.cjs
           node apps/uniden-r/uniden-r.test.cjs
+
+      - name: Check JADENS printer app
+        working-directory: apps/jadens-printer
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun test
+          bun run test:model
+          bun run build
 
       - name: Check flake
         run: nix flake check

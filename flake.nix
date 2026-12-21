@@ -62,7 +62,7 @@
 
       deploy = pkgs.writeShellApplication {
         name = "deploy-ukg-one";
-        runtimeInputs = [pkgs.nodejs_24 pkgs.pnpm pkgs.nix];
+        runtimeInputs = [pkgs.nodejs_24 pkgs.pnpm pkgs.bun pkgs.nix];
         text = ''
           exec pnpm run deploy "$@"
         '';
@@ -91,7 +91,7 @@
       tex = pkgs.texliveSmall;
     in {
       default = pkgs.mkShell {
-        packages = [pkgs.nodejs_24 pkgs.pnpm pkgs.nushell pkgs.openssl tex];
+        packages = [pkgs.nodejs_24 pkgs.pnpm pkgs.bun pkgs.nushell pkgs.openssl tex];
       };
     });
   };
