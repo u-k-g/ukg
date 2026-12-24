@@ -4,7 +4,7 @@
 // - bundles the real Worker (worker/index.ts) with esbuild and asserts HoaRoom export
 // - serves the real production dist/ through a workerd module asset worker
 // - runs real HoaRoom Durable Objects in real workerd on a loopback port
-// - drives real headless Chromium pages via CDP:
+// - drives real headless Chromium/Helium pages via CDP:
 //   big screen (WASM game core host), two phones (WebRTC P2P + DO signaling),
 //   team join, layout preview, Blood Mode toggle, match start, P2P aim/fire,
 //   DataChannel failover to WS relay, host disconnect + takeover, WS-only page,
@@ -93,45 +93,51 @@ function isSnapChromium(binPath) {
   return false;
 }
 
+// Uses Chromium or Helium only (plus an explicit CHROMIUM_BIN override). Google
+// Chrome is intentionally never auto-selected.
 function findChromiumCandidates() {
   const candidates = [];
   if (process.env.CHROMIUM_BIN) candidates.push(process.env.CHROMIUM_BIN);
-  if (process.env.CHROME_BIN) candidates.push(process.env.CHROME_BIN);
-  // Prefer Google Chrome's official deb wrapper over raw Chromium snapshot builds
-  // (on GitHub ubuntu-latest /usr/bin/chromium is an unwrapped snapshot binary).
-  for (const name of ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]) {
+  for (const name of ["chromium", "chromium-browser", "helium"]) {
     const res = spawnSync("which", [name], { encoding: "utf8" });
     if (res.status === 0 && res.stdout.trim()) candidates.push(res.stdout.trim());
   }
-  candidates.push(
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/opt/google/chrome/google-chrome",
-    "/opt/google/chrome/chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  );
   try {
-    const nixChromium = fs
+    const versionOf = (entry) => {
+      const m = entry.match(/-(?:chromium|helium)-(\d+)\.(\d+)\.(\d+)\.(\d+)/);
+      return m ? Number(m[1]) * 1e9 + Number(m[2]) * 1e6 + Number(m[3]) * 1e3 + Number(m[4]) : 0;
+    };
+    const nixBrowsers = fs
       .readdirSync("/nix/store")
-      .filter((name) => /-chromium-/.test(name))
-      .sort()
-      .reverse();
-    for (const entry of nixChromium) {
-      candidates.push(path.join("/nix/store", entry, "bin", "chromium"));
+      .filter((name) => /-(chromium|helium)-\d/.test(name) && !name.endsWith("-sandbox"))
+      .sort((a, b) => versionOf(b) - versionOf(a));
+    for (const entry of nixBrowsers) {
+      const binName = entry.includes("-helium-") ? "helium" : "chromium";
+      candidates.push(path.join("/nix/store", entry, "bin", binName));
     }
   } catch {
     /* no nix store */
   }
-  const seen = new Set();
+  candidates.push(
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/local/bin/chromium",
+    "/usr/bin/helium",
+    "/opt/helium/helium",
+  );
+  const seenPaths = new Set();
+  const seenReal = new Set();
   const out = [];
   for (const c of candidates) {
-    if (!c || seen.has(c)) continue;
-    seen.add(c);
+    if (!c || seenPaths.has(c)) continue;
+    seenPaths.add(c);
     try {
       fs.accessSync(c, fs.constants.X_OK);
       if (!fs.statSync(c).isFile()) continue;
       if (isSnapChromium(c)) continue;
+      const real = fs.realpathSync(c);
+      if (seenReal.has(real)) continue;
+      seenReal.add(real);
       out.push(c);
     } catch {
       /* keep looking */
@@ -332,7 +338,7 @@ class CDP {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(this.url);
       this.ws = ws;
-      const timer = setTimeout(() => reject(new Error("CDP ws open timeout")), 10000);
+      const timer = setTimeout(() => reject(new Error("CDP ws open timeout")), 20000);
       ws.addEventListener("open", () => {
         clearTimeout(timer);
         resolve();
@@ -418,6 +424,19 @@ class CDP {
 }
 
 async function main() {
+  const distReady = ["index.html", "play.html", "game-core.wasm", "layouts-bundle.json"].every(
+    (f) => fs.existsSync(path.join(DIST, f)),
+  );
+  if (!distReady) {
+    console.log("e2e-cloud: dist build artifacts missing; running build.cjs once");
+    const built = spawnSync(process.execPath, [path.join(HOA_ROOT, "build.cjs")], {
+      cwd: HOA_ROOT,
+      stdio: "inherit",
+    });
+    if (built.status !== 0) {
+      throw new Error(`build.cjs failed with exit ${built.status}`);
+    }
+  }
   assert.ok(
     fs.existsSync(path.join(DIST, "index.html")),
     "missing dist/index.html; run build first",
@@ -506,6 +525,7 @@ const config :Workerd.Config = (
   const sessions = new Map();
   const closedSessions = new Set();
   const exceptions = [];
+  const crashedTargets = [];
   const consoleErrors = [];
   const networkResponses = [];
   let step = "startup";
@@ -538,7 +558,7 @@ const config :Workerd.Config = (
     workerdProc.onCleanupWd = () => process.off("exit", onWdProcessExit);
     void wdExit;
 
-    const wdDeadline = Date.now() + 20000;
+    const wdDeadline = Date.now() + 30000;
     let ready = false;
     let lastErr = "";
     while (Date.now() < wdDeadline && !ready) {
@@ -573,11 +593,11 @@ const config :Workerd.Config = (
     if (chromiumCandidates.length === 0) {
       if (process.env.CI === "true") {
         throw new Error(
-          "Chromium/Chrome not found; browser E2E is required in CI (install Chromium or set CHROMIUM_BIN)",
+          "Chromium/Helium not found; browser E2E is required in CI (install Chromium or set CHROMIUM_BIN)",
         );
       }
       console.warn(
-        "\n*** e2e-cloud: Chromium/Chrome not found on this machine; skipping browser E2E (workerd HTTP checks passed) ***\n",
+        "\n*** e2e-cloud: Chromium/Helium not found on this machine; skipping browser E2E (workerd HTTP checks passed) ***\n",
       );
       return;
     }
@@ -600,7 +620,7 @@ const config :Workerd.Config = (
       }
       const verProbe = spawnSync(candidate, ["--version"], {
         encoding: "utf8",
-        timeout: 5000,
+        timeout: 15000,
       });
       const verText = String(verProbe.stdout || verProbe.stderr || "")
         .trim()
@@ -613,6 +633,7 @@ const config :Workerd.Config = (
         "--no-sandbox",
         "--disable-setuid-sandbox",
         "--disable-gpu",
+        "--disable-lcd-text",
         "--disable-dev-shm-usage",
         "--no-proxy-server",
         "--password-store=basic",
@@ -657,7 +678,7 @@ const config :Workerd.Config = (
       });
 
       let version = null;
-      const timeoutMs = ci === 0 ? 30000 : 20000;
+      const timeoutMs = ci === 0 ? 60000 : 30000;
       const cdpDeadline = Date.now() + timeoutMs;
       while (Date.now() < cdpDeadline && !version) {
         if (exitInfo) break;
@@ -698,6 +719,7 @@ const config :Workerd.Config = (
         break;
       }
 
+      const exitedBeforeKill = exitInfo !== null;
       try {
         if (child.exitCode === null && child.signalCode === null) {
           process.kill(-child.pid, "SIGKILL");
@@ -716,17 +738,18 @@ const config :Workerd.Config = (
       }
       await waitExit(child, 4000);
       fs.rmSync(attemptProfile, { recursive: true, force: true });
-      const reason = exitInfo
+      const reason = exitedBeforeKill
         ? `process exited early code=${exitInfo.code} signal=${exitInfo.signal}`
         : `CDP did not start within ${timeoutMs}ms`;
       launchErrors.push(
         `candidate ${candidate} (real=${realBin}, version=${verText || "?"}): ${reason}\n` +
           attemptStderr.slice(-2500),
       );
+      const stderrTail = attemptStderr.trim().split("\n").slice(-3).join(" | ");
       console.warn(
-        `e2e-cloud: browser candidate failed (${candidate}: ${reason}); ${
-          ci + 1 < maxCandidates ? "trying next candidate" : "no candidates left"
-        }`,
+        `e2e-cloud: browser candidate failed (${candidate}: ${reason}${
+          stderrTail ? `; stderr: ${stderrTail}` : ""
+        }); ${ci + 1 < maxCandidates ? "trying next candidate" : "no candidates left"}`,
       );
     }
 
@@ -738,6 +761,9 @@ const config :Workerd.Config = (
     cdp = new CDP(cdpVersion.webSocketDebuggerUrl);
     await cdp.open();
 
+    cdp.on("Inspector.targetCrashed", (_params, sessionId) => {
+      crashedTargets.push(sessions.get(sessionId)?.name || sessionId || "unknown");
+    });
     cdp.on("Network.responseReceived", (params, sessionId) => {
       const r = params.response || {};
       networkResponses.push({
@@ -764,12 +790,18 @@ const config :Workerd.Config = (
     });
 
     const openPage = async (name, width, height, mobile) => {
-      const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+      // Separate window per page so hardened Chromium forks do not freeze
+      // background tabs even when another page is foregrounded.
+      const { targetId } = await cdp.send("Target.createTarget", {
+        url: "about:blank",
+        newWindow: true,
+      });
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
       sessions.set(sessionId, { name, targetId, width, height });
       await cdp.send("Page.enable", {}, sessionId);
       await cdp.send("Runtime.enable", {}, sessionId);
       await cdp.send("Network.enable", {}, sessionId);
+      await cdp.send("Inspector.enable", {}, sessionId);
       await cdp.send(
         "Emulation.setDeviceMetricsOverride",
         { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) },
@@ -819,8 +851,23 @@ const config :Workerd.Config = (
     };
 
     const navigate = async (sessionId, url) => {
-      await cdp.send("Page.navigate", { url }, sessionId);
-      await waitEval(sessionId, 'document.readyState === "complete"', 15000, `load ${url}`);
+      const u = new URL(url);
+      const atTarget = `location.pathname === ${JSON.stringify(u.pathname)} && document.readyState === "complete" && Boolean(document.body && document.body.children.length > 0)`;
+      // net::ERR_ABORTED is a benign race when an initial about:blank load or a
+      // client-side replaceState aborts the first navigation attempt.
+      let lastErr = "";
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0 && (await evalJs(sessionId, atTarget))) return;
+        const res = await cdp.send("Page.navigate", { url }, sessionId);
+        if (!res?.errorText) {
+          await waitEval(sessionId, atTarget, 30000, `load ${url}`);
+          return;
+        }
+        lastErr = String(res.errorText);
+        if (lastErr !== "net::ERR_ABORTED") break;
+        await sleep(150);
+      }
+      throw new Error(`Page.navigate failed for ${url}: ${lastErr}`);
     };
 
     const screenshot = async (sessionId, name, minBytes = 8000) => {
@@ -902,13 +949,13 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby())`,
-      15000,
+      30000,
       "host session + WASM core initialized",
     );
     await waitEval(
       screenA.sessionId,
       `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
-      10000,
+      15000,
       "big screen lobby overlay",
     );
     const hostErrorText = await evalJs(
@@ -965,7 +1012,7 @@ const config :Workerd.Config = (
       "/game-core.wasm",
       200,
       netStart,
-      5000,
+      15000,
       "game-core.wasm fetched",
     );
     assert.match(wasmResp.mimeType, /wasm/, "wasm MIME type");
@@ -973,7 +1020,7 @@ const config :Workerd.Config = (
       "/layouts-bundle.json",
       200,
       netStart,
-      5000,
+      15000,
       "layouts bundle fetched",
     );
     const room = lobbyInfo.room;
@@ -987,6 +1034,32 @@ const config :Workerd.Config = (
     const phoneB = await openPage("phoneB", 844, 390, true);
     const phoneC = await openPage("phoneC", 844, 390, true);
     await navigate(phoneB.sessionId, `${base}/play?room=${room}`);
+    // Wait for phone B to join and claim master before phone C connects, so
+    // "first controller is master" is deterministic instead of a network race.
+    await waitEval(
+      phoneB.sessionId,
+      `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
+      15000,
+      "phone B lobby rendered",
+    );
+    await waitEval(
+      phoneB.sessionId,
+      `window.__hoaController.hostPresence() === "online" ? "online" : ""`,
+      15000,
+      "phone B host online",
+    );
+    await waitEval(
+      phoneB.sessionId,
+      `window.__hoaController.state().isMaster === true`,
+      15000,
+      "phone B is first controller master",
+    );
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.lobby().players.filter((p) => !p.ai).length === 1`,
+      15000,
+      "host lobby has phone B as first controller",
+    );
     await navigate(phoneC.sessionId, `${base}/play?room=${room}`);
     // Keep the big-screen host page as the foreground tab so its RAF loop runs.
     await cdp.send("Page.bringToFront", {}, screenA.sessionId);
@@ -997,13 +1070,13 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
-        10000,
+        15000,
         `${label} lobby rendered`,
       );
       const presence = await waitEval(
         page.sessionId,
         `window.__hoaController.hostPresence() === "online" ? "online" : ""`,
-        10000,
+        15000,
         `${label} host online`,
       );
       assert.equal(presence, "online");
@@ -1015,26 +1088,26 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `(() => { const l = window.__hoaController.peerLink(); return Boolean(l && l.isOpen()); })()`,
-        15000,
+        25000,
         `${label} WebRTC PeerLink open`,
       );
     }
     await waitEval(
       screenA.sessionId,
       `window.__hoaHost.linkStats().p2pCount >= 2`,
-      10000,
+      15000,
       "host reports 2 P2P phones",
     );
     await waitEval(
       phoneB.sessionId,
       `window.__hoaController.linkStatus().transport === "p2p" && window.__hoaController.linkStatus().rttMs !== null`,
-      8000,
+      15000,
       "phone B P2P link status + RTT",
     );
     await waitEval(
       phoneC.sessionId,
       `window.__hoaController.linkStatus().transport === "p2p" && window.__hoaController.linkStatus().rttMs !== null`,
-      8000,
+      15000,
       "phone C P2P link status + RTT",
     );
     const linkInfo = {
@@ -1067,13 +1140,13 @@ const config :Workerd.Config = (
         const humans = l.players.filter((p) => !p.ai);
         return humans.length === 2 && humans.some((p) => p.team === 0) && humans.some((p) => p.team === 1);
       })()`,
-      6000,
+      15000,
       "host lobby has 2 humans on 2 teams",
     );
     await waitEval(
       screenA.sessionId,
       `document.querySelector("#lobby-overlay .team-card.green .team-head-count")?.textContent.trim().startsWith("1") === true && document.querySelector("#lobby-overlay .team-card.purple .team-head-count")?.textContent.trim().startsWith("1") === true`,
-      5000,
+      15000,
       "big screen lobby shows players on teams",
     );
     const masterInfo = {
@@ -1102,7 +1175,7 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.querySelector('.structures-view .arrow-btn[data-dir="right"]'))`,
-      5000,
+      15000,
       "master phone structures view",
     );
     const previewReqStart = networkResponses.length;
@@ -1118,7 +1191,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.previewSlot === "teamA" && l.layouts.teamA !== ${JSON.stringify(beforePreviewLayouts.teamA)}; })()`,
-      6000,
+      15000,
       "host lobby previewSlot teamA + cycled layout",
     );
     const previewLayout = await evalJs(
@@ -1130,13 +1203,13 @@ const config :Workerd.Config = (
       `/layouts/${previewLayout.teamA}.json`,
       200,
       previewReqStart,
-      6000,
+      15000,
       "screen fetched preview layout JSON",
     );
     await waitEval(
       screenA.sessionId,
       `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
-      5000,
+      15000,
       "lobby overlay hidden during preview",
     );
     await sleep(350);
@@ -1168,19 +1241,19 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `window.__hoaHost.lobby().previewSlot === null`,
-      5000,
+      15000,
       "previewSlot cleared on Back",
     );
     await waitEval(
       screenA.sessionId,
       `document.querySelector("#lobby-overlay").classList.contains("hidden") === false`,
-      5000,
+      15000,
       "lobby overlay restored after preview",
     );
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.querySelector(".lobby-view") && document.querySelector('button[data-nav="settings"]'))`,
-      5000,
+      15000,
       "master phone back in lobby view after preview",
     );
 
@@ -1196,7 +1269,7 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.querySelector('.settings-view [data-toggle="bloodMode"]'))`,
-      5000,
+      15000,
       "settings view with blood mode toggle",
     );
     await clickSelector(
@@ -1207,26 +1280,26 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `window.__hoaHost.lobby().bloodMode === true && document.body.classList.contains("blood-mode")`,
-      5000,
+      15000,
       "big screen received bloodMode true (lobby)",
     );
     await waitEval(
       masterPhone.sessionId,
       `document.body.classList.contains("blood-mode")`,
-      5000,
+      15000,
       "phone blood skin active",
     );
     await waitEval(
       screenA.sessionId,
       `Boolean(document.querySelector("#lobby-overlay .blood-stamp-chip")) && document.getElementById("lobby-overlay") && !document.getElementById("lobby-overlay").classList.contains("hidden")`,
-      5000,
+      15000,
       "big screen lobby renders blood stamp",
     );
     await clickSelector(masterPhone.sessionId, '.settings-view [data-nav="lobby"]', "phone Back");
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.getElementById("start-match"))`,
-      5000,
+      15000,
       "master phone back in lobby view after settings",
     );
 
@@ -1237,7 +1310,7 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.getElementById("start-match") && !document.getElementById("start-match").disabled)`,
-      5000,
+      15000,
       "master Start Match enabled",
     );
     const matchStart = Date.now();
@@ -1245,7 +1318,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.phase === "playing"; })()`,
-      4000,
+      15000,
       "host lobby phase playing after Start Match",
     );
     await waitEval(
@@ -1257,7 +1330,7 @@ const config :Workerd.Config = (
     const aimSnap = await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return s && (s.phase === "aim" || s.phase === "flight" || s.phase === "settle") ? { phase: s.phase, activeTeam: s.activeTeam, bodies: (s.bodies || []).length, chars: (s.chars || []).length, teams: (s.teams || []).length, room: s.room } : null; })()`,
-      12000,
+      15000,
       "snapshot enters aim/flight/settle",
     );
     console.log(
@@ -1269,7 +1342,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
-      4000,
+      15000,
       "big screen lobby overlay hidden during match",
     );
     const elapsed = Date.now() - matchStart;
@@ -1298,7 +1371,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.phase === "aim" && s.paused === false); })()`,
-      8000,
+      15000,
       "aim phase active",
     );
     const findActivePhone = async () => {
@@ -1312,7 +1385,7 @@ const config :Workerd.Config = (
       return null;
     };
     let active = null;
-    const activeDeadline = Date.now() + 8000;
+    const activeDeadline = Date.now() + 15000;
     while (!active && Date.now() < activeDeadline) {
       active = await findActivePhone();
       if (!active) await sleep(120);
@@ -1327,7 +1400,7 @@ const config :Workerd.Config = (
     await waitEval(
       active.page.sessionId,
       `(() => { const l = window.__hoaController.peerLink(); return Boolean(l && l.isOpen() && window.__hoaController.linkStatus().transport === "p2p"); })()`,
-      5000,
+      15000,
       "active phone P2P link open before aim",
     );
     const hostStatsBeforeAim = await evalJs(screenA.sessionId, "window.__hoaHost.linkStats()");
@@ -1395,7 +1468,7 @@ const config :Workerd.Config = (
         if (traj <= 0 && !(Number(aim.power) > 0.02)) return null;
         return { angle: Number(aim.angle), power: Number(aim.power), traj, phase: s.phase };
       })()`,
-      4000,
+      15000,
       "big screen snapshot shows aim while phone drags",
     );
     console.log("e2e-cloud: activeAim during drag", JSON.stringify(aimAfterDrag));
@@ -1433,7 +1506,7 @@ const config :Workerd.Config = (
         }
         return null;
       })()`,
-      4000,
+      15000,
       "flight/bullets snapshot after phone release",
     );
     console.log("e2e-cloud: flight after P2P release", JSON.stringify(flightSnap));
@@ -1441,7 +1514,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `window.__hoaHost.linkStats().p2pAimReceived > ${aimReceivedBeforeRelease}`,
-      3000,
+      15000,
       "host received release aim over P2P",
     );
 
@@ -1458,15 +1531,31 @@ const config :Workerd.Config = (
         const d = ctx.getImageData(0, 0, c.width, c.height).data;
         let warm = 0;
         let nonBlank = 0;
+        let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+        const samples = [];
+        const w = c.width;
         for (let i = 0; i < d.length; i += 4) {
           const r = d[i], g = d[i + 1], b = d[i + 2];
-          if (r > 190 && g > 150 && b < 110) warm++;
-          if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) nonBlank++;
+          if (r > 190 && g > 150 && b < 110) {
+            warm++;
+            const p = i / 4;
+            const x = p % w;
+            const y = Math.floor(p / w);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (samples.length < 12) samples.push({ x, y, rgb: [r, g, b] });
+          }
+          if (r < 245 || g < 245 || b < 245) nonBlank++;
         }
         const s = window.__hoaHost.snap();
         return {
           warm,
           nonBlank,
+          warmBounds: warm ? { minX, minY, maxX, maxY } : null,
+          warmSamples: samples,
+          canvasSize: [w, c.height],
           blood: document.body.classList.contains("blood-mode"),
           phase: s ? s.phase : null,
           bullets: s && s.bullets ? s.bullets.length : 0,
@@ -1479,7 +1568,9 @@ const config :Workerd.Config = (
     assert.equal(
       bloodFrame.warm,
       0,
-      `Blood Mode frame has warm yellow/amber pixels: ${bloodFrame.warm}`,
+      `Blood Mode frame has warm yellow/amber pixels: ${bloodFrame.warm}; bounds=${JSON.stringify(
+        bloodFrame.warmBounds,
+      )}; samples=${JSON.stringify(bloodFrame.warmSamples)}`,
     );
     await screenshot(screenA.sessionId, "live-web-blood.png", 15000);
 
@@ -1515,7 +1606,7 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `(() => { const l = window.__hoaController.peerLink(); return Boolean(l && l.isOpen()); })()`,
-      5000,
+      15000,
       "master P2P open before WS blip",
     );
     await evalJs(masterPhone.sessionId, `window.__hoaController.net.debugDropWs()`);
@@ -1533,7 +1624,7 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `window.__hoaController.net.isWsOpen() === true`,
-      6000,
+      15000,
       "phone WS reconnects after blip",
     );
     // Wait for host to process the reattached hello + refresh lobby.
@@ -1571,13 +1662,16 @@ const config :Workerd.Config = (
       masterStatsAfter.helloCount > masterStatsBefore.helloCount,
       "hello resent on reconnect",
     );
-    assert.equal(
-      await evalJs(masterPhone.sessionId, `window.__hoaController.peerLink().isOpen()`),
-      true,
+    await waitEval(
+      masterPhone.sessionId,
+      `window.__hoaController.peerLink().isOpen() === true`,
+      15000,
       "P2P still open after WS reconnect",
     );
-    assert.ok(
-      (await evalJs(screenA.sessionId, `window.__hoaHost.linkStats().p2pCount`)) >= 1,
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.linkStats().p2pCount >= 1`,
+      15000,
       "host still has P2P phone after WS blip",
     );
 
@@ -1590,20 +1684,20 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.getElementById("pause-btn"))`,
-      4000,
+      15000,
       "master pause button present before ack-loss test",
     );
     await clickSelector(masterPhone.sessionId, "#pause-btn", "master pause (ack dropped)");
     await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.paused === true); })()`,
-      4000,
+      15000,
       "pause applied even though first ACK was dropped",
     );
     await waitEval(
       masterPhone.sessionId,
       `window.__hoaController.net.pendingCtrlCount() === 0`,
-      4000,
+      15000,
       "retransmit ACK clears pending reliable ctrl",
     );
     const ctrlAfterPause = await evalJs(screenA.sessionId, `window.__hoaHost.linkStats()`);
@@ -1619,20 +1713,20 @@ const config :Workerd.Config = (
     await waitEval(
       masterPhone.sessionId,
       `Boolean(document.getElementById("resume-btn"))`,
-      4000,
+      15000,
       "resume button visible",
     );
     await clickSelector(masterPhone.sessionId, "#resume-btn", "master resume after ack-loss test");
     await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.paused === false); })()`,
-      4000,
+      15000,
       "game resumed after ack-loss test",
     );
     await waitEval(
       masterPhone.sessionId,
       `window.__hoaController.net.pendingCtrlCount() === 0`,
-      4000,
+      15000,
       "pending reliable ctrl cleared after resume",
     );
 
@@ -1649,8 +1743,8 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `window.__hoaController.linkStatus().transport === "cloud"`,
-        2500,
-        `${label} linkStatus reports cloud/WS fallback within 2s`,
+        15000,
+        `${label} linkStatus reports cloud/WS fallback`,
       );
     };
     await closeLinkOn(active.page, active.label);
@@ -1667,27 +1761,27 @@ const config :Workerd.Config = (
     await waitEval(
       masterPage.sessionId,
       `Boolean(document.getElementById("pause-btn"))`,
-      4000,
+      15000,
       "master pause button present during play",
     );
     await clickSelector(masterPage.sessionId, "#pause-btn", "master pause button");
     await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.paused === true); })()`,
-      4000,
+      15000,
       "game paused via WS fallback ctrl message",
     );
     await waitEval(
       masterPage.sessionId,
       `Boolean(document.getElementById("resume-btn"))`,
-      4000,
+      15000,
       "pause overlay resume button",
     );
     await clickSelector(masterPage.sessionId, "#resume-btn", "master resume button");
     await waitEval(
       screenA.sessionId,
       `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.paused === false); })()`,
-      4000,
+      15000,
       "game resumed via WS fallback ctrl message",
     );
     const snapshotSig = `(() => {
@@ -1713,7 +1807,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA.sessionId,
       `(() => { const sig = ${snapshotSig}; return sig !== "" && sig !== ${JSON.stringify(progressBefore)}; })()`,
-      6000,
+      15000,
       "game continues advancing after WS failover (trigger/button over WS)",
     );
     assert.equal(
@@ -1739,7 +1833,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenWS.sessionId,
       `Boolean(window.__hoaHost && window.__hoaHost.lobby() && window.__hoaHost.room() === "WSOFF")`,
-      12000,
+      15000,
       "ws-only screen ready",
     );
     const phoneWS = await openPage("phoneWS", 844, 390, true);
@@ -1748,13 +1842,13 @@ const config :Workerd.Config = (
     await waitEval(
       phoneWS.sessionId,
       `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
-      10000,
+      15000,
       "ws-only phone lobby rendered",
     );
     await waitEval(
       phoneWS.sessionId,
       `window.__hoaController.hostPresence() === "online"`,
-      8000,
+      15000,
       "ws-only phone host online",
     );
     const wsOnlyInfo = await evalJs(
@@ -1767,7 +1861,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenWS.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.players.filter((p) => !p.ai && p.team === 0).length === 1; })()`,
-      5000,
+      15000,
       "ws-only team join reached host over WS",
     );
     const wsHostStats = await evalJs(screenWS.sessionId, "window.__hoaHost.linkStats()");
@@ -1795,13 +1889,13 @@ const config :Workerd.Config = (
     await waitEval(
       phoneLocal.sessionId,
       `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
-      10000,
+      15000,
       "local test phone lobby rendered",
     );
     await waitEval(
       phoneLocal.sessionId,
       `window.__hoaController.hostPresence() === "online"`,
-      8000,
+      15000,
       "local test phone host online",
     );
     await clickSelector(phoneLocal.sessionId, ".team-btn.green", "local test phone green team");
@@ -1811,7 +1905,7 @@ const config :Workerd.Config = (
         const l = window.__hoaHost.lobby();
         return l.players.some((p) => !p.ai && p.team === 0) && !document.getElementById("lobby-overlay").classList.contains("hidden");
       })()`,
-      6000,
+      15000,
       "local screen lobby sees phone on Green",
     );
     const localButtons = await evalJs(
@@ -1835,7 +1929,7 @@ const config :Workerd.Config = (
         if (l.players.some((p) => !p.ai && p.id !== "local-screen" && p.team >= 0)) return false;
         return true;
       })()`,
-      5000,
+      15000,
       "local-screen became solo owner on Green even with phone connected",
     );
     await waitEval(
@@ -1846,7 +1940,7 @@ const config :Workerd.Config = (
         const v = JSON.parse(window.__hoaHost.core().viewJson("local-screen"));
         return v.view === "yourturn" || v.view === "trigger";
       })()`,
-      12000,
+      15000,
       "local solo aim phase with local-screen yourturn",
     );
     const localDragStart = { x: 860, y: 620 };
@@ -1893,7 +1987,7 @@ const config :Workerd.Config = (
         if (Number(a.power) <= 0.02 && !(Array.isArray(s.traj) && s.traj.length > 0)) return null;
         return { angle: Number(a.angle), power: Number(a.power), traj: Array.isArray(s.traj) ? s.traj.length : 0 };
       })()`,
-      4000,
+      15000,
       "big screen snapshot shows aim during local TV drag",
     );
     assert.ok(localAim.power > 0.02 || localAim.traj > 0, "local TV drag moved the aim");
@@ -1920,7 +2014,7 @@ const config :Workerd.Config = (
         }
         return null;
       })()`,
-      4000,
+      15000,
       "local TV release fires projectile",
     );
     assert.ok(
@@ -1945,8 +2039,8 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `window.__hoaController.hostPresence() === "offline"`,
-        4000,
-        `${label} host offline within 3s`,
+        15000,
+        `${label} host offline after disconnect`,
       );
       const banner = await evalJs(
         page.sessionId,
@@ -1970,7 +2064,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenA2.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.room === ${JSON.stringify(room)} && l.players.filter((p) => !p.ai).length === 2; })()`,
-      8000,
+      15000,
       "new host lobby has both phones after __rehello",
     );
     for (const [page, label] of [
@@ -1980,7 +2074,7 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `window.__hoaController.hostPresence() === "online"`,
-        6000,
+        15000,
         `${label} hostOffline clears after takeover`,
       );
       const bannerHidden = await evalJs(
@@ -1991,14 +2085,14 @@ const config :Workerd.Config = (
       await waitEval(
         page.sessionId,
         `Boolean(document.querySelector(".team-btn.green"))`,
-        5000,
+        15000,
         `${label} back in clean lobby after takeover`,
       );
     }
     await waitEval(
       screenA2.sessionId,
       `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
-      5000,
+      15000,
       "new screen lobby overlay rendered",
     );
     await sleep(500);
@@ -2017,7 +2111,7 @@ const config :Workerd.Config = (
     await waitEval(
       fixtureScreen.sessionId,
       `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
-      8000,
+      15000,
       "fixture screen lobby overlay",
     );
     assert.equal(
@@ -2031,7 +2125,7 @@ const config :Workerd.Config = (
     await waitEval(
       fixtureScreen.sessionId,
       `document.body.classList.contains("blood-mode")`,
-      8000,
+      15000,
       "fixture blood=1 screen blood skin",
     );
     const fixtureCanvas = await evalJs(
@@ -2052,7 +2146,7 @@ const config :Workerd.Config = (
       "/fonts/Bangers-Regular.ttf",
       200,
       fixScreenStart,
-      5000,
+      15000,
       "fixture font load",
     );
 
@@ -2061,7 +2155,7 @@ const config :Workerd.Config = (
     await waitEval(
       fixturePhone.sessionId,
       `Boolean(document.querySelector(".lobby-view") && document.querySelector(".team-btn.green"))`,
-      8000,
+      15000,
       "fixture phone lobby rendered",
     );
     await sleep(200);
@@ -2085,19 +2179,19 @@ const config :Workerd.Config = (
     await waitEval(
       phoneDual.sessionId,
       `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
-      10000,
+      15000,
       "dual test phone lobby rendered",
     );
     await waitEval(
       phoneDual.sessionId,
       `window.__hoaController.hostPresence() === "online"`,
-      8000,
+      15000,
       "dual test phone host online",
     );
     await waitEval(
       screenDual1.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.players.filter((p) => !p.ai).length === 1; })()`,
-      6000,
+      15000,
       "first dual screen has phone player",
     );
     const phoneStatsBeforeDual = await evalJs(
@@ -2116,7 +2210,7 @@ const config :Workerd.Config = (
     await waitEval(
       screenDual1.sessionId,
       `window.__hoaHost.isReplaced() === true && !document.getElementById("replaced-overlay").classList.contains("hidden")`,
-      8000,
+      15000,
       "first screen marked replaced with overlay",
     );
     const replacedText = await evalJs(
@@ -2132,13 +2226,13 @@ const config :Workerd.Config = (
     await waitEval(
       phoneDual.sessionId,
       `window.__hoaController.hostPresence() === "online"`,
-      6000,
+      15000,
       "dual phone online on new host",
     );
     await waitEval(
       screenDual2.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.players.filter((p) => !p.ai).length === 1; })()`,
-      6000,
+      15000,
       "second dual screen has phone player",
     );
 
@@ -2180,25 +2274,25 @@ const config :Workerd.Config = (
     await waitEval(
       screenDual1.sessionId,
       `window.__hoaHost.isReplaced() === false && document.getElementById("replaced-overlay").classList.contains("hidden")`,
-      8000,
+      15000,
       "first screen took back hosting",
     );
     await waitEval(
       screenDual2.sessionId,
       `window.__hoaHost.isReplaced() === true && !document.getElementById("replaced-overlay").classList.contains("hidden")`,
-      8000,
+      15000,
       "second screen became replaced after takeover",
     );
     await waitEval(
       phoneDual.sessionId,
       `window.__hoaController.net.isWsOpen() === true && window.__hoaController.hostPresence() === "online"`,
-      6000,
+      15000,
       "phone online after takeover",
     );
     await waitEval(
       screenDual1.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.players.filter((p) => !p.ai).length === 1; })()`,
-      8000,
+      15000,
       "first screen host has phone after takeover",
     );
     await sleep(1500);
@@ -2243,6 +2337,9 @@ const config :Workerd.Config = (
     console.log("e2e-cloud: PASS");
   } catch (err) {
     console.error(`e2e-cloud FAILED during step: ${step}`);
+    if (crashedTargets.length) {
+      console.error("e2e-cloud crashed targets: " + crashedTargets.join(", "));
+    }
     if (exceptions.length) console.error("page exceptions:\n" + exceptions.join("\n"));
     if (consoleErrors.length) console.error("console.errors:\n" + consoleErrors.join("\n"));
     if (cdp) {

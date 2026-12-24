@@ -108,17 +108,35 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
   stability.
 - **Cloud E2E** (`tests/e2e-cloud.test.cjs`) bundles the real Worker with
   esbuild, serves the real `dist/` files and real `HoaRoom` Durable Objects in
-  a loopback-spawned `workerd`, then drives headless Chromium via raw CDP
-  (zero npm dependencies): big-screen WASM host lobby with QR + room code,
+  a loopback-spawned `workerd`, then drives headless Chromium or Helium via raw
+  CDP (zero npm dependencies): big-screen WASM host lobby with QR + room code,
   two phones connecting over WebRTC P2P via DO signaling, team join, layout
   preview, Blood Mode toggle, match start, P2P aim drag/fire, WebRTC failover
   to the WS relay, a `?rtc=off` WS-only room, host disconnect/takeover, and
   offline `?fixture=` pages. All child processes are killed and reaped.
-  Screenshots go to `/var/tmp/opencode/hoa-e2e-web/`. If no Chromium/Chrome is
-  found (checks `CHROMIUM_BIN`, `chromium`, `chromium-browser`, `google-chrome`,
-  `google-chrome-stable`, `/usr/bin/google-chrome*`, `/opt/google/chrome/chrome`,
-  and `/nix/store/*chromium*`), the browser part is skipped with a warning
+  Screenshots go to `/var/tmp/opencode/hoa-e2e-web/`. Browser discovery checks
+  `CHROMIUM_BIN`, then `chromium`, `chromium-browser`, `helium`, newest pinned
+  `/nix/store/*-chromium-*` / `*-helium-*` builds, and standard `/usr/bin`
+  paths, skipping snap wrappers; Google Chrome is never auto-selected. If no
+  Chromium or Helium is found, the browser part is skipped with a warning
   locally and fails the run when `CI=true`.
+
+### Run the browser E2E locally
+
+```nu
+pnpm test:hoa:e2e                                            # from repo root
+pnpm --filter @ukg/hoa test:e2e                              # direct workspace script
+$env.CHROMIUM_BIN = "/path/to/chromium"; pnpm test:hoa:e2e   # explicit browser override
+```
+
+The E2E runs entirely on loopback with local `workerd` and headless
+Chromium/Helium (never Google Chrome). If any `dist/` artifact is missing it
+runs `build.cjs` once first, then drives the pages itself; it does not contact
+Cloudflare or require pushing to GitHub. CI
+(`.github/workflows/deploy.yml`) builds the Chromium pinned in `flake.lock`
+and exports `CHROMIUM_BIN` to that Nix store path, keeping browser E2E
+blocking.
+
 - **Manual Blood version bump** (local script only; no scheduled workflow):
   `node apps/hoa/scripts/bump-blood.cjs --latest` (or `--version X.Y.Z`).
   It installs the target compiler in a temp dir, runs the Blood gate, and

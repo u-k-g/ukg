@@ -17,7 +17,8 @@
     "test": "pnpm --filter @ukg/stake-printer test && pnpm --filter @ukg/uniden-r test && pnpm --filter @ukg/hoa test",
     "deploy": "alchemy deploy --stage prod",
     "destroy": "alchemy destroy --stage prod",
-    "build:hoa": "pnpm --filter @ukg/hoa build"
+    "build:hoa": "pnpm --filter @ukg/hoa build",
+    "test:hoa:e2e": "pnpm --filter @ukg/hoa test:e2e"
   },
   "devDependencies": {
     "@types/node": "24.10.0",

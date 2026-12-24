@@ -1,6 +1,6 @@
 // Snapshot fx events expanded into smooth 60fps Canvas2D particles.
 
-import { BLOOD_COLORS } from "../blood-core";
+import { BLOOD_COLORS, bloodRemapColor } from "../blood-core";
 import { drawHalftoneOrb, drawGlow } from "./blood";
 import { clamp, rgba, type ViewTransform } from "./common";
 
@@ -904,14 +904,14 @@ export class FxSystem {
       ctx.beginPath();
       ctx.arc(t.sx(r.x), t.sy(r.y), Math.max(1, rad * t.scale), 0, Math.PI * 2);
       ctx.globalAlpha = Math.max(0, 1 - k) * 0.9;
-      ctx.strokeStyle = this.blood ? (r.bloodColor ?? r.color) : r.color;
+      ctx.strokeStyle = this.blood ? (r.bloodColor ?? bloodRemapColor(r.color)) : r.color;
       ctx.lineWidth = Math.max(1, r.width * t.scale * (1 - k * 0.5));
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
     for (const p of this.particles) {
       const alpha = Math.max(0, Math.min(1, p.life / (p.maxLife * 0.55)));
-      const pColor = this.blood ? (p.bloodColor ?? p.color) : p.color;
+      const pColor = this.blood ? (p.bloodColor ?? bloodRemapColor(p.color)) : p.color;
       const px = t.sx(p.x);
       const py = t.sy(p.y);
       const size = Math.max(0.6, p.size * t.scale * (p.shape === "streak" ? 1 : 1));

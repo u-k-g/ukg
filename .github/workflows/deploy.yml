@@ -55,6 +55,15 @@ jobs:
         run: |
           node -e "const e = require('./apps/hoa/scripts/blood-env.cjs').deriveEnv(); console.log('BLOOD_CC=' + e.ccWrapper); if (e.wasmLd) console.log('BLOOD_WASM_LD=' + e.wasmLd);" >> "$GITHUB_ENV"
 
+      - name: Install Chromium for browser E2E
+        run: |
+          REV=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("flake.lock","utf8")).nodes.nixpkgs.locked.rev)')
+          OUT=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/$REV#chromium")
+          CHROMIUM_PATH="$OUT/bin/chromium"
+          test -x "$CHROMIUM_PATH"
+          "$CHROMIUM_PATH" --version
+          echo "CHROMIUM_BIN=$CHROMIUM_PATH" >> "$GITHUB_ENV"
+
       - name: Check Blood toolchain and THE HOA
         run: |
           pnpm --filter @ukg/hoa run check

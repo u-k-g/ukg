@@ -406,11 +406,21 @@ export class Net {
         this.sendWsPing();
         // Never tear down a working P2P link just because WS reconnected:
         // keep carrying gameplay over P2P while WS is back for signaling.
-        if (!this.peerLink || !this.peerLink.isOpen()) {
+        const linkState = this.peerLink?.getState();
+        if (
+          !this.peerLink ||
+          linkState === "new" ||
+          linkState === "failed" ||
+          linkState === "closed"
+        ) {
           this.ensureRtcLink();
           if (this.peerLink) this.sendRawWs({ t: "rtc-start" });
-        } else {
+        } else if (linkState === "open") {
           this.sendAttach();
+        } else {
+          // Still connecting or heartbeat-stale with channels alive: keep the
+          // existing PeerLink and let its negotiation/heartbeat recover.
+          this.sendRawWs({ t: "rtc-start" });
         }
       }
     };
