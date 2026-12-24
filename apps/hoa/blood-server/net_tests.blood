@@ -280,15 +280,20 @@ test "lan_ipv4s returns non-loopback addresses" {
     provide { std.sys.Host } {
         let ips = net.host.lan_ipv4s()
         assert ips.len() >= 1u64
+        let found_private: bool = false
         for ip in ips {
             assert !ip.starts_with("127.")
             assert ip != "0.0.0.0"
+            let parsed = try { std.sys.Ipv4Addr.parse(ip)? } catch { std.Malformed { .. } => std.sys.Ipv4Addr.UNSPECIFIED }
+            assert parsed.bits() != 0u32
+            let bits = parsed.bits()
+            let a = (bits >> 24u32) & 0xffu32
+            let b = (bits >> 16u32) & 0xffu32
+            // Accept any RFC1918 private/LAN range (10/8, 172.16/12, 192.168/16).
+            if a == 10u32 || (a == 172u32 && b >= 16u32 && b <= 31u32) || (a == 192u32 && b == 168u32) {
+                found_private = true
+            }
         }
-        let found_private: bool = false
-        for ip in ips {
-            if ip.starts_with("192.168.") { found_private = true }
-        }
-        // On this machine wlan0 is 192.168.68.100; require a 192.168 LAN address.
         assert found_private
     }
 }
