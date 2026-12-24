@@ -25,6 +25,7 @@ import {
 import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
 import { drawStar } from "./common";
 import { drawBloodAimAndTraj, drawBloodHud, drawBloodWorldPrompts } from "./blood-hud";
+import { compactHudLayout, isCompactHudWidth } from "./hud-layout";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -66,6 +67,10 @@ export function drawHud(
 ): void {
   if (blood) {
     drawBloodHud(ctx, w, h, snap, time);
+    return;
+  }
+  if (isCompactHudWidth(w)) {
+    drawCompactHud(ctx, w, h, snap, time);
     return;
   }
   const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
@@ -208,11 +213,15 @@ export function drawHud(
       const pillH = 32 * k;
       const pillX = left ? inner - 40 * k - pillW : w - inner + 40 * k;
       const pillY = ribbonTop + 48 * k;
-      fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 16 * k, "rgba(0,0,0,0.2)");
-      fillRoundRect(ctx, pillX, pillY, pillW, pillH, 16 * k, "#fff8e8");
-      ctx.textAlign = "center";
-      ctx.fillStyle = dark;
-      ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
+      const badgeEdge = 150 * k + 5 * 70 * k + badgeR;
+      const pillFits = left ? pillX >= badgeEdge + 4 * k : pillX + pillW <= w - badgeEdge - 4 * k;
+      if (pillFits) {
+        fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 16 * k, "rgba(0,0,0,0.2)");
+        fillRoundRect(ctx, pillX, pillY, pillW, pillH, 16 * k, "#fff8e8");
+        ctx.textAlign = "center";
+        ctx.fillStyle = dark;
+        ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
+      }
     }
   }
 
@@ -915,6 +924,333 @@ export function drawWorldPrompts(
     ctx.font = `${Math.round(38 * scaleK)}px ${BANGERS}`;
     ctx.fillStyle = "#232a33";
     ctx.fillText("TAP!", x, by + bh / 2 + 2 * scaleK);
+    ctx.restore();
+  }
+}
+
+function drawCompactBannerCard(
+  ctx: Ctx,
+  w: number,
+  topY: number,
+  title: string,
+  sub: string,
+  kind: string,
+  activeTeam: number,
+): void {
+  const maxTextW = Math.max(120, w - 56);
+  let titleSize = clamp(w * 0.075, 20, 32);
+  ctx.font = `${Math.round(titleSize)}px ${BANGERS}`;
+  while (titleSize > 14 && ctx.measureText(title).width > maxTextW) {
+    titleSize -= 1;
+    ctx.font = `${Math.round(titleSize)}px ${BANGERS}`;
+  }
+  const tw = ctx.measureText(title).width;
+  let subSize = clamp(w * 0.032, 10.5, 14);
+  ctx.font = `700 ${Math.round(subSize)}px ${SANS}`;
+  while (sub && subSize > 9 && ctx.measureText(sub).width > maxTextW) {
+    subSize -= 1;
+    ctx.font = `700 ${Math.round(subSize)}px ${SANS}`;
+  }
+  const sw = sub ? ctx.measureText(sub).width : 0;
+  const bw = Math.min(w - 20, Math.max(190, Math.max(tw, sw) + 52));
+  const bh = sub ? 78 : 58;
+  const bx = (w - bw) / 2;
+  let bg = "#fff7e6";
+  let fg = "#232a33";
+  let subFg = "#4a5866";
+  let accent = TEAM_COLORS[activeTeam]!;
+  if (kind === "winner") {
+    bg = "#ffcc01";
+    fg = "#232a33";
+    subFg = "#3b3524";
+    accent = "#232a33";
+  } else if (kind === "powerup") {
+    bg = TEAM_COLORS[activeTeam]!;
+    fg = "#ffffff";
+    subFg = "rgba(255,255,255,0.92)";
+    accent = "rgba(255,255,255,0.85)";
+  }
+  fillRoundRect(ctx, bx + 3, topY + 4, bw, bh, 14, "rgba(0,0,0,0.2)");
+  fillRoundRect(ctx, bx, topY, bw, bh, 14, bg);
+  fillRoundRect(ctx, bx + 10, topY + 12, 6, bh - 24, 3, accent);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `${Math.round(titleSize)}px ${BANGERS}`;
+  ctx.fillStyle = fg;
+  ctx.fillText(title, w / 2, topY + (sub ? 28 : bh / 2 + 1), bw - 34);
+  if (sub) {
+    ctx.font = `700 ${Math.round(subSize)}px ${SANS}`;
+    ctx.fillStyle = subFg;
+    ctx.fillText(sub, w / 2, topY + 55, bw - 34);
+  }
+}
+
+function drawCompactTutorialCard(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  topY: number,
+  title: string,
+  text: string,
+  atBottom: boolean,
+): void {
+  const bw = Math.min(w - 20, 340);
+  const bh = 52;
+  const bx = (w - bw) / 2;
+  const by = atBottom ? h - 166 : topY;
+  fillRoundRect(ctx, bx + 2, by + 3, bw, bh, 12, "rgba(0,0,0,0.18)");
+  fillRoundRect(ctx, bx, by, bw, bh, 12, "#fff7e6");
+  fillRoundRect(ctx, bx, by + 10, 6, bh - 20, 3, "#e2a62c");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `18px ${BANGERS}`;
+  ctx.fillStyle = "#232a33";
+  ctx.fillText(title, w / 2, by + 17, bw - 24);
+  ctx.font = `700 11px ${SANS}`;
+  ctx.fillStyle = "#4a5866";
+  ctx.fillText(text, w / 2, by + 37, bw - 24);
+}
+
+function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time: number): void {
+  const L = compactHudLayout(w);
+  const ck = L.ck;
+  const flipped = Boolean(snap.sidesFlipped);
+  const scoreA = snap.scoreA ?? 0;
+  const scoreB = snap.scoreB ?? 0;
+  const activeTeam = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
+  const timer = clamp(Number(snap.timer ?? 0), 0, MAX_TURN_TIME);
+
+  ctx.save();
+  ctx.textBaseline = "middle";
+
+  for (const team of [0, 1] as const) {
+    const left = teamSideLeft(team, flipped);
+    const hx = left ? L.margin : w - L.margin - L.headerW;
+    fillRoundRect(ctx, hx, L.headerY + 3, L.headerW, L.headerH, 10, "rgba(16,24,32,0.22)");
+    fillRoundRect(ctx, hx, L.headerY, L.headerW, L.headerH, 10, "#232a33");
+    fillRoundRect(ctx, hx + 2, L.headerY + 2, L.headerW - 4, L.headerH - 4, 8, TEAM_COLORS[team]!);
+    fillRoundRect(
+      ctx,
+      hx + 7,
+      L.headerY + 5,
+      L.headerW - 14,
+      Math.max(4, L.headerH * 0.14),
+      3,
+      "rgba(255,255,255,0.18)",
+    );
+    const padX = Math.max(6, Math.round(8 * ck));
+    const tx = left ? hx + padX : hx + L.headerW - padX;
+    const chars = teamChars(snap, team);
+    const aliveCount = chars.filter((c) => c.alive).length;
+    ctx.textAlign = left ? "left" : "right";
+    ctx.font = `${Math.round(clamp(L.headerW * 0.155, 13, 21))}px ${BANGERS}`;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), tx, L.headerY + L.headerH * 0.35);
+    ctx.font = `700 ${Math.round(clamp(L.headerW * 0.085, 9, 12))}px ${SANS}`;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillText(`${aliveCount} STANDING`, tx, L.headerY + L.headerH * 0.72);
+    if (team === activeTeam) {
+      const dotX = left ? hx + L.headerW - padX * 0.55 : hx + padX * 0.55;
+      fillCircle(ctx, dotX, L.headerY + L.headerH * 0.33, Math.max(2.5, 3 * ck), "#ffcc01");
+    }
+
+    for (let j = 0; j < 6; j++) {
+      const c = chars[j];
+      const bx = left ? L.leftFirstBadgeX + j * L.badgeStep : L.rightFirstBadgeX - j * L.badgeStep;
+      const by = L.badgeY;
+      const r = L.badgeRadius;
+      const bScale = r / 24;
+      if (!c) {
+        fillCircle(ctx, bx, by, r, "rgba(0,0,0,0.14)");
+        ctx.beginPath();
+        ctx.arc(bx, by, r, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,255,255,0.35)";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        continue;
+      }
+      if (!c.alive) {
+        fillCircle(ctx, bx, by, r, "#14171d");
+        ctx.beginPath();
+        ctx.arc(bx, by, r - 1.5 * bScale, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,255,255,0.22)";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        drawSkull(ctx, bx, by + 1, r * 0.66, "#f4f4ef");
+        continue;
+      }
+      const charIdx = Math.max(0, CHAR_IDS.indexOf(c.charId));
+      if (c.active) {
+        const pulse = 1 + Math.sin(time * 4.2) * 0.035;
+        fillCircle(ctx, bx, by, (r + 4.5 * bScale + 1.5) * pulse, "rgba(255,204,1,0.28)");
+        fillCircle(ctx, bx, by, r + 3 * bScale, "#ffcc01");
+        drawHeadPortrait(ctx, charIdx, bx, by, r, {
+          bg: TEAM_LIGHT[team]!,
+          ring: "#fff8d0",
+          ringWidth: 1.8 * bScale,
+          time,
+        });
+      } else {
+        fillCircle(ctx, bx, by, r + 2 * bScale, "rgba(255,255,255,0.92)");
+        drawHeadPortrait(ctx, charIdx, bx, by, r, {
+          bg: TEAM_LIGHT[team]!,
+          time,
+        });
+      }
+    }
+  }
+
+  // Compact center scoreboard card.
+  const sx = L.scoreX;
+  const sy = L.scoreY;
+  const sw = L.scoreW;
+  const sh = L.scoreH;
+  fillRoundRect(ctx, sx, sy + 3, sw, sh, 10, "rgba(16,24,32,0.22)");
+  fillRoundRect(ctx, sx, sy, sw, sh, 10, "#232a33");
+  fillRoundRect(ctx, sx + 2, sy + 2, sw - 4, sh - 4, 8, "#ffffff");
+  const innerPad = Math.max(6, Math.round(8 * ck));
+  ctx.textAlign = "left";
+  ctx.font = `${Math.round(clamp(sw * 0.085, 9, 12))}px ${BANGERS}`;
+  ctx.fillStyle = "#465361";
+  ctx.fillText(
+    modePennant(String(snap.mode ?? "bo5")).toUpperCase(),
+    sx + innerPad,
+    sy + Math.round(sh * 0.18),
+  );
+  const timerText = `${Math.max(0, Math.ceil(timer - 0.001))}s`;
+  ctx.textAlign = "right";
+  ctx.fillStyle = timer <= 5 ? "#d13b2e" : "#232a33";
+  ctx.fillText(timerText, sx + sw - innerPad, sy + Math.round(sh * 0.18));
+  const scoreY = sy + Math.round(sh * 0.54);
+  const scoreSize = Math.round(clamp(sw * 0.21, 18, 32));
+  ctx.font = `${scoreSize}px ${BANGERS}`;
+  const cx = w / 2;
+  ctx.textAlign = "right";
+  ctx.fillStyle = TEAM_COLORS[0]!;
+  ctx.fillText(String(scoreA), cx - 8, scoreY);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#2b3540";
+  ctx.fillText("-", cx, scoreY - 1);
+  ctx.textAlign = "left";
+  ctx.fillStyle = TEAM_COLORS[1]!;
+  ctx.fillText(String(scoreB), cx + 8, scoreY);
+  const barX = sx + innerPad;
+  const barW = sw - innerPad * 2;
+  const barH = Math.max(4, Math.round(5 * ck));
+  const barY = sy + sh - Math.round(9 * ck) - barH;
+  fillRoundRect(ctx, barX, barY, barW, barH, barH / 2, "rgba(35,42,51,0.14)");
+  const frac = clamp(timer / MAX_TURN_TIME, 0, 1);
+  if (frac > 0.01) {
+    fillRoundRect(
+      ctx,
+      barX,
+      barY,
+      Math.max(barH, barW * frac),
+      barH,
+      barH / 2,
+      TEAM_COLORS[activeTeam]!,
+    );
+  }
+
+  if (snap.activePlayerName && L.centerGapW > 44) {
+    const maxW = Math.min(L.centerGapW - 2, 112);
+    const nameFull = String(snap.activePlayerName).toUpperCase();
+    const fontSize = Math.round(clamp(maxW * 0.12, 9, 12));
+    ctx.font = `${fontSize}px ${BANGERS}`;
+    let name = nameFull.slice(0, 14);
+    while (name.length > 1 && ctx.measureText(name).width > maxW - 12) {
+      name = name.slice(0, -1);
+    }
+    const tw = ctx.measureText(name).width;
+    const pillW = Math.max(34, Math.min(maxW, tw + 12));
+    const pillH = Math.max(18, Math.round(22 * ck));
+    const pillX = cx - pillW / 2;
+    const pillY = L.badgeY - pillH / 2;
+    fillRoundRect(ctx, pillX, pillY + 2, pillW, pillH, 6, "rgba(16,24,32,0.18)");
+    fillRoundRect(ctx, pillX, pillY, pillW, pillH, 6, "#232a33");
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffcc01";
+    ctx.fillText(name, cx, L.badgeY + 1);
+  }
+  ctx.restore();
+
+  const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
+  const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
+
+  ctx.save();
+  ctx.textBaseline = "middle";
+  const banner = !isEndPhase ? snap.banner : null;
+  if (banner && banner.title) {
+    drawCompactBannerCard(
+      ctx,
+      w,
+      L.hudBottom + 10,
+      banner.title,
+      banner.sub ?? "",
+      String(banner.kind ?? "info"),
+      activeTeam,
+    );
+  }
+  if (!isEndPhase && snap.tutorialTitle) {
+    drawCompactTutorialCard(
+      ctx,
+      w,
+      h,
+      L.hudBottom + 10,
+      snap.tutorialTitle,
+      snap.tutorialText ?? "",
+      Boolean(banner && banner.title),
+    );
+  }
+  if (!isEndPhase && snap.triggerHint) {
+    const text = "TAP TO TRIGGER!";
+    const pulse = 1 + Math.sin(time * 9) * 0.03;
+    ctx.font = `20px ${BANGERS}`;
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 32;
+    const bh = 38;
+    const bx = cx - bw / 2;
+    const by = h - 128;
+    ctx.save();
+    ctx.translate(cx, by + bh / 2);
+    ctx.scale(pulse, pulse);
+    ctx.translate(-cx, -(by + bh / 2));
+    fillRoundRect(ctx, bx + 2, by + 3, bw, bh, 19, "rgba(0,0,0,0.28)");
+    fillRoundRect(ctx, bx, by, bw, bh, 19, "#232a33f2");
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffcc01";
+    ctx.fillText(text, cx, by + bh / 2 + 1);
+    ctx.restore();
+  } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
+    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH";
+    ctx.font = `700 10.5px ${SANS}`;
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 24;
+    const bh = 24;
+    fillRoundRect(ctx, cx - bw / 2, h - 116, bw, bh, 12, "rgba(35,42,51,0.5)");
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.fillText(text, cx, h - 116 + bh / 2);
+  }
+  ctx.restore();
+
+  if (!isEndPhase && snap.phase === "countdown" && (snap.countdown ?? 0) > 0) {
+    drawCountdown(ctx, w, h, k, snap, time);
+  }
+  if (snap.paused) {
+    ctx.save();
+    ctx.fillStyle = "rgba(16,24,32,0.45)";
+    ctx.fillRect(0, 0, w, h);
+    const text = "PAUSED";
+    ctx.font = `${Math.round(clamp(w * 0.14, 48, 74))}px ${BANGERS}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#1b2229";
+    ctx.lineWidth = 8;
+    ctx.strokeText(text, w / 2, h / 2);
+    ctx.fillStyle = "#ffcc01";
+    ctx.fillText(text, w / 2, h / 2);
     ctx.restore();
   }
 }

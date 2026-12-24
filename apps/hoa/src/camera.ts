@@ -4,6 +4,7 @@
 // ratio, while cam.zoom remains a relative multiplier on top of the fit.
 
 import { clamp, type ViewTransform } from "./render/common";
+import { hudTopInset, previewBannerBottom } from "./render/hud-layout";
 
 export const GROUND_Y = -41.8;
 export const SIDE_MARGIN_WORLD = 12;
@@ -95,8 +96,7 @@ export interface GlobalFit {
 export function computeGlobalFit(bounds: CameraBounds, cssW: number, cssH: number): GlobalFit {
   const w = Math.max(1, cssW);
   const h = Math.max(1, cssH);
-  const hudK = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
-  const safeTop = clamp(104 * hudK, 58, 126);
+  const safeTop = hudTopInset(w, h);
   const bottomReserve = clamp(h * 0.085, 26, 96);
   const groundScreenY = Math.max(safeTop + 80, h - bottomReserve);
   const usableH = Math.max(80, groundScreenY - safeTop);
@@ -156,8 +156,7 @@ export function makePreviewTransform(
   layout: { minX: number; maxX: number; minY: number; maxY: number },
   groundScreenY: number,
 ): ViewTransform {
-  const hudK = clamp(Math.min(cssW / 1920, cssH / 1080), 0.58, 1.3);
-  const bannerBottom = clamp(104 * hudK, 60, 126);
+  const bannerBottom = previewBannerBottom(Math.max(1, cssW), Math.max(1, cssH));
   const top = bannerBottom + Math.max(18, cssH * 0.035);
   const usableH = Math.max(60, groundScreenY - top);
   const usableW = Math.max(120, cssW * 0.64);

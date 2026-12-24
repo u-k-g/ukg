@@ -112,8 +112,9 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
   CDP (zero npm dependencies): big-screen WASM host lobby with QR + room code,
   two phones connecting over WebRTC P2P via DO signaling, team join, layout
   preview, Blood Mode toggle, match start, P2P aim drag/fire, WebRTC failover
-  to the WS relay, a `?rtc=off` WS-only room, host disconnect/takeover, and
-  offline `?fixture=` pages. All child processes are killed and reaped.
+  to the WS relay, a `?rtc=off` WS-only room, host disconnect/takeover, mobile
+  big-screen portrait/landscape lobby + touch local play, and offline
+  `?fixture=` pages. All child processes are killed and reaped.
   Screenshots go to `/var/tmp/opencode/hoa-e2e-web/`. Browser discovery checks
   `CHROMIUM_BIN`, then `chromium`, `chromium-browser`, `helium`, newest pinned
   `/nix/store/*-chromium-*` / `*-helium-*` builds, and standard `/usr/bin`
@@ -122,6 +123,11 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
   locally and fails the run when `CI=true`.
 
 ### Run the browser E2E locally
+
+The big-screen host page at `/` is responsive on phones: the lobby/end/Blood
+Mode overlays reflow into a scrollable single-column layout in portrait and
+landscape, and both HUD skins switch to a two-row compact layout with touch
+local play (drag on the canvas to aim and release to launch).
 
 ```nu
 pnpm test:hoa:e2e                                            # from repo root

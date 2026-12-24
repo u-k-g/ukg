@@ -27,8 +27,6 @@ export function drawQrToCanvas(canvas: HTMLCanvasElement, text: string, cssSize:
   const px = Math.round(cssSize * dpr);
   canvas.width = px;
   canvas.height = px;
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.fillStyle = "#ffffff";
