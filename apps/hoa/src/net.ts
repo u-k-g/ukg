@@ -761,6 +761,19 @@ export function getRoomParam(): string {
   return ROOM_DEFAULT;
 }
 
+export function getTeamParam(search?: string): 0 | 1 | null {
+  try {
+    const q =
+      search !== undefined ? search : typeof location !== "undefined" ? location.search : "";
+    const raw = (new URLSearchParams(q).get("team") ?? "").trim().toLowerCase();
+    if (raw === "0" || raw === "white") return 0;
+    if (raw === "1" || raw === "red") return 1;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function getFixtureParam(): string | null {
   try {
     const p = new URLSearchParams(location.search).get("fixture");

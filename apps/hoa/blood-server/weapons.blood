@@ -664,14 +664,7 @@ pub fn Game.crate_reward(mut g: Game, b: Body, fallbackTeam: i64) {
     let pid = opts[g.rng.below(opts.len())]
     g.teams[credit].powerups.push(pid)
     let def = powerup_def(pid)
-    let sub = if pid == POWERUP_HAILSTORM {
-        "Breaks on your next turn — hail hits everyone!"
-    } else if pid == POWERUP_UPGRADE {
-        "Next shot gets a boost."
-    } else {
-        ("${if credit == 0u64 { "Green" } else { "Purple" }}: holds for 2 turns").clone()
-    }
-    g.set_banner(def.name.clone(), sub, "powerup", 2.4)
+    g.set_banner(def.name.clone(), "", "powerup", 1.4)
 }
 
 pub fn Game.kill_char(mut g: Game, team: u64, k: u64, killerTeam: i64, cause: str) {
@@ -740,7 +733,8 @@ pub fn Game.detonate_bullet(mut g: Game, bi: u64, px: f64, py: f64) {
         g.push_fx(2u64, px, py, 2.0, 0.0, 0.0, 0.0)
         g.push_sound("triples_hit", 0.6, 1.0)
     } else if kind == BK_TRI_MINI {
-        g.explode(px, py, 4.0, 4500.0, 90.0, team, "triples_hit")
+        g.push_fx(2u64, px, py, 2.0, 0.0, 0.0, 0.0)
+        g.push_sound("triples_hit", 0.65, 1.0)
     } else if kind == BK_GRAN_MAIN {
         g.explode(px, py, 3.0, 850.0, 15.0, team, "granola_boom")
     } else if kind == BK_GRAN_MINI {
@@ -877,6 +871,25 @@ pub fn on_bullet_contact(mut g: Game, bi: u64, otherBid: u32, nx: f64, ny: f64, 
     let bx = body.x
     let by = body.y
     let _ = speed
+    if kind == BK_TRI_MINI {
+        g.kill_bullet(bi)
+        if otherBid != 0u32 {
+            let oi = g.world.find(otherBid)
+            if oi >= 0 {
+                let ou = oi.to_u64()
+                let ob = g.world.bodies[ou]
+                if ob.role == ROLE_CART {
+                    g.rigDamage += 225.0
+                    if g.rigDamage > 150.0 && g.rigActive { g.rig_explode() }
+                } else if !ob.invulnerable {
+                    let _ = g.apply_damage_idx(ou, 225.0, b.team)
+                }
+            }
+        }
+        g.push_fx(2u64, bx, by, 2.0, 0.0, 0.0, 0.0)
+        g.push_sound("triples_hit", 0.65, 1.0)
+        return
+    }
     g.detonate_bullet(bi, bx, by)
 }
 
@@ -919,10 +932,23 @@ pub fn Game.process_boulder_overlaps(mut g: Game) {
         let bu = bodyIdx.to_u64()
         let body = g.world.bodies[bu]
         if !body.alive { continue }
+        // Sensor boulders skip rigid-body contacts, so clamp them to the arena
+        // ground explicitly and damp vertical speed while letting them roll.
+        if body.y < ROOT_Y + body.w {
+            let nb3 = body
+            nb3.y = ROOT_Y + body.w
+            if nb3.vy < 0.0 { nb3.vy = 0.0 }
+            if nb3.vx.abs() < 0.05 && nb3.vy.abs() < 0.05 { nb3.vx = 0.0 }
+            nb3.vx *= 0.985
+            nb3.angVel = nb3.vx / body.w
+            g.world.bodies[bu] = nb3
+            body = nb3
+        }
         let n = g.world.bodies.len()
         for i in 0..n {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { continue }
+            if ob.role == ROLE_GROUND { continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR { continue }
             if projectile_passes_own_structure(b.team, ob) { continue }
             if !circle_overlaps_body(body.x, body.y, body.w, ob) { continue }
@@ -981,6 +1007,12 @@ pub fn Game.process_citation_overlaps(mut g: Game) {
         let body = g.world.bodies[bodyIdx.to_u64()]
         if !body.alive { continue }
         let reach = if b.boosted { 1.25 * 1.8 } else { 1.25 }
+        if body.y <= ROOT_Y + 0.15 {
+            g.push_fx(6u64, body.x, ROOT_Y, 1.4, 0.0, 0.0, 0.0)
+            g.push_sound("citation_hit", 0.7, 1.0)
+            g.kill_bullet(bi)
+            continue
+        }
         let n = g.world.bodies.len()
         let killMe = false
         let triggerRig = false
@@ -1363,6 +1395,12 @@ pub fn Game.process_sensor_bullet_overlaps(mut g: Game) {
         if bidx < 0 { continue }
         let body = g.world.bodies[bidx.to_u64()]
         if !body.alive { continue }
+        let (_, bodyMinY, _, _) = body_aabb(body)
+        if bodyMinY <= ROOT_Y {
+            g.push_fx(3u64, body.x, body.y, 1.4, 0.0, 0.0, 0.0)
+            g.kill_bullet(bi)
+            continue
+        }
         let hit = false
         for i in 0..g.world.bodies.len() {
             let ob = g.world.bodies[i]

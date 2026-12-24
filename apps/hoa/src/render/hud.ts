@@ -34,8 +34,12 @@ export const BANGERS = 'Bangers, "Arial Black", Impact, sans-serif';
 export const SANS = '"Trebuchet MS", "Segoe UI", system-ui, sans-serif';
 
 function teamSideLeft(team: number, sidesFlipped: boolean): boolean {
-  const greenLeft = !sidesFlipped;
-  return team === 0 ? greenLeft : !greenLeft;
+  const whiteLeft = !sidesFlipped;
+  return team === 0 ? whiteLeft : !whiteLeft;
+}
+
+function teamOnColor(team: number): string {
+  return team === 0 ? "#232a33" : "#ffffff";
 }
 
 function teamChars(
@@ -113,6 +117,16 @@ export function drawHud(
     fillPoly(ctx, pts, rgba("#182018", 0.22));
     ctx.restore();
     fillPoly(ctx, pts, color);
+    // Dark ink outline keeps the White team ribbon legible on the sky.
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(pts[0]![0], pts[0]![1]);
+    for (let pi = 1; pi < pts.length; pi++) ctx.lineTo(pts[pi]![0], pts[pi]![1]);
+    ctx.closePath();
+    ctx.strokeStyle = "#1d2a33";
+    ctx.lineWidth = 3 * k;
+    ctx.stroke();
+    ctx.restore();
     // Top sheen and bottom lip.
     const sheen: Array<[number, number]> = left
       ? [
@@ -150,11 +164,11 @@ export function drawHud(
     const labelX = left ? 26 * k : w - 26 * k;
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(28 * k)}px ${BANGERS}`;
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = teamOnColor(team);
     ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), labelX, badgeY - 12 * k);
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.font = `700 ${Math.round(13 * k)}px ${SANS}`;
-    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.fillStyle = team === 0 ? "rgba(35,42,51,0.82)" : "rgba(255,255,255,0.9)";
     ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 15 * k);
 
     for (let j = 0; j < 6; j++) {
@@ -218,9 +232,18 @@ export function drawHud(
       const pillFits = left ? pillX >= badgeEdge + 4 * k : pillX + pillW <= w - badgeEdge - 4 * k;
       if (pillFits) {
         fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 16 * k, "rgba(0,0,0,0.2)");
-        fillRoundRect(ctx, pillX, pillY, pillW, pillH, 16 * k, "#fff8e8");
+        fillRoundRect(
+          ctx,
+          pillX - 2 * k,
+          pillY - 2 * k,
+          pillW + 4 * k,
+          pillH + 4 * k,
+          18 * k,
+          "#1d2a33",
+        );
+        fillRoundRect(ctx, pillX, pillY, pillW, pillH, 16 * k, color);
         ctx.textAlign = "center";
-        ctx.fillStyle = dark;
+        ctx.fillStyle = teamOnColor(team);
         ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
       }
     }
@@ -273,13 +296,18 @@ export function drawHud(
   // Score.
   const scoreY = top + 62 * k;
   ctx.font = `${Math.round(46 * k)}px ${BANGERS}`;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 6 * k;
+  ctx.strokeStyle = "#1d2a33";
   ctx.textAlign = "right";
+  ctx.strokeText(String(scoreA), cx - 20 * k, scoreY);
   ctx.fillStyle = TEAM_COLORS[0]!;
   ctx.fillText(String(scoreA), cx - 20 * k, scoreY);
   ctx.textAlign = "center";
   ctx.fillStyle = "#2b3540";
   ctx.fillText("-", cx, scoreY - 1 * k);
   ctx.textAlign = "left";
+  ctx.strokeText(String(scoreB), cx + 20 * k, scoreY);
   ctx.fillStyle = TEAM_COLORS[1]!;
   ctx.fillText(String(scoreB), cx + 20 * k, scoreY);
 
@@ -300,6 +328,9 @@ export function drawHud(
       barH / 2,
       TEAM_COLORS[activeTeam]!,
     );
+    ctx.strokeStyle = "#1d2a33";
+    ctx.lineWidth = 2 * k;
+    ctx.strokeRect(barX, barY, Math.max(barH, barW * frac), barH);
   }
   // Timer triangle holding integer timer.
   const triY = top + 92 * k;
@@ -308,7 +339,18 @@ export function drawHud(
     [cx + 38 * k, triY],
     [cx, triY + 58 * k],
   ];
-  fillPoly(ctx, tri, activeTeam === 0 ? "#f2faf0" : "#f7f0fc");
+  fillPoly(ctx, tri, activeTeam === 0 ? "#fffaf0" : "#fde3e6");
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(tri[0]![0], tri[0]![1]);
+  ctx.lineTo(tri[1]![0], tri[1]![1]);
+  ctx.lineTo(tri[2]![0], tri[2]![1]);
+  ctx.closePath();
+  ctx.strokeStyle = activeTeam === 0 ? "#232a33" : TEAM_COLORS[1]!;
+  ctx.lineWidth = 3 * k;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  ctx.restore();
   const timerInt = Math.max(0, Math.ceil(timer - 0.001));
   ctx.textAlign = "center";
   ctx.font = `${Math.round(34 * k)}px ${BANGERS}`;
@@ -346,7 +388,7 @@ export function drawHud(
   }
   if (!isEndPhase && snap.triggerHint) {
     const pulse = 1 + Math.sin(time * 9) * 0.03;
-    const text = "SPACE / CLICK  —  TAP TO TRIGGER!";
+    const text = "TAP!";
     ctx.font = `${Math.round(27 * k)}px ${BANGERS}`;
     const tw = ctx.measureText(text).width;
     const bw = tw + 56 * k;
@@ -364,7 +406,7 @@ export function drawHud(
     ctx.fillText(text, cx, by + bh / 2 + 1 * k);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
+    const text = "PULL BACK";
     ctx.font = `700 ${Math.round(13 * k)}px ${SANS}`;
     const tw = ctx.measureText(text).width;
     ctx.fillStyle = "rgba(35,42,51,0.52)";
@@ -434,24 +476,27 @@ function drawBannerCard(
   let subFg = "#4a5866";
   let accent = TEAM_COLORS[activeTeam]!;
   if (kind === "winner") {
-    bg = "#ffcc01";
-    fg = "#232a33";
-    subFg = "#3b3524";
-    accent = "#232a33";
+    const winnerTeam = /^\s*White\b/i.test(title) ? 0 : /^\s*Red\b/i.test(title) ? 1 : activeTeam;
+    bg = TEAM_COLORS[winnerTeam]!;
+    fg = teamOnColor(winnerTeam);
+    subFg = winnerTeam === 0 ? "#3b4a58" : "rgba(255,255,255,0.92)";
+    accent = winnerTeam === 0 ? "#232a33" : "#ffffff";
   } else if (kind === "powerup") {
     bg = TEAM_COLORS[activeTeam]!;
-    fg = "#ffffff";
-    subFg = "rgba(255,255,255,0.92)";
-    accent = "rgba(255,255,255,0.85)";
+    fg = teamOnColor(activeTeam);
+    subFg = activeTeam === 0 ? "#3b4a58" : "rgba(255,255,255,0.92)";
+    accent = activeTeam === 0 ? "#232a33" : "rgba(255,255,255,0.9)";
   }
   fillRoundRect(ctx, bx + 5 * k, by + 6 * k, bw, bh, 18 * k, "rgba(0,0,0,0.2)");
+  fillRoundRect(ctx, bx - 3 * k, by - 3 * k, bw + 6 * k, bh + 6 * k, 20 * k, "#1d2a33");
   fillRoundRect(ctx, bx, by, bw, bh, 18 * k, bg);
   // Accent stripe.
   fillRoundRect(ctx, bx + 14 * k, by + 16 * k, 10 * k, bh - 32 * k, 5 * k, accent);
   // Decorative stars for winners.
   if (kind === "winner") {
-    drawStar(ctx, bx + bw - 46 * k, by + 28 * k, 16 * k, 7 * k, 5, "#ffffff");
-    drawStar(ctx, bx + 56 * k, by + bh - 26 * k, 12 * k, 5 * k, 5, "#ffffff");
+    const starCol = /^\s*White\b/i.test(title) ? "#d21f33" : "#ffffff";
+    drawStar(ctx, bx + bw - 46 * k, by + 28 * k, 16 * k, 7 * k, 5, starCol);
+    drawStar(ctx, bx + 56 * k, by + bh - 26 * k, 12 * k, 5 * k, 5, starCol);
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -552,6 +597,7 @@ function drawPip(
   ctx.save();
   // Frame shadow and white backing.
   fillRoundRect(ctx, x + 4 * k, y + 5 * k, width, height + signH, 14 * k, "rgba(0,0,0,0.22)");
+  fillRoundRect(ctx, x - 8 * k, y - 8 * k, width + 16 * k, height + 16 * k, 16 * k, "#1d2a33");
   fillRoundRect(ctx, x - 5 * k, y - 5 * k, width + 10 * k, height + 10 * k, 14 * k, teamColor);
   // Inset clip.
   ctx.save();
@@ -605,6 +651,7 @@ function drawPip(
     stateIndex: 1,
     time,
     lookAngleDeg: aimAngle,
+    team: activeTeam,
   });
   // Launcher prop rotated to aim.
   drawLauncher(
@@ -654,10 +701,11 @@ function drawPip(
     .slice(0, 12);
   ctx.font = `${Math.round(18 * k)}px ${BANGERS}`;
   const nw = ctx.measureText(name).width + 26 * k;
+  fillRoundRect(ctx, x + 7 * k, y + 7 * k, nw + 6 * k, 34 * k, 17 * k, "#1d2a33");
   fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 28 * k, 14 * k, teamColor);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = teamOnColor(activeTeam);
   ctx.fillText(name, x + 10 * k + nw / 2, y + 25 * k);
   ctx.restore();
 
@@ -735,11 +783,12 @@ export function drawAimAndTraj(
   }
   const team = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
   const color = TEAM_COLORS[team]!;
+  const casing = team === 0 ? "#232a33" : "#ffffff";
   const aim = snap.activeAim;
   const traj = snap.traj ?? [];
   if (aim && aim.visible) {
-    // Trajectory: solid team-colored dots with thin white outline, resampled
-    // in screen space so dots never overlap on narrow viewports.
+    // Trajectory: solid White/Red team dots with contrasting ink/off-white
+    // outline, resampled so dots never overlap on narrow viewports.
     const dotR = trajectoryDotRadius(cssW);
     const dots = layoutTrajectory(traj, t, dotR);
     if (dots.length > 0) {
@@ -750,7 +799,7 @@ export function drawAimAndTraj(
         ctx.arc(dot.x, dot.y, dotR, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.92)";
+        ctx.strokeStyle = casing;
         ctx.lineWidth = outline;
         ctx.stroke();
       }
@@ -772,7 +821,7 @@ export function drawAimAndTraj(
     ctx.save();
     ctx.setLineDash([10 * scaleK, 8 * scaleK]);
     ctx.lineCap = "round";
-    ctx.strokeStyle = "#ffffff";
+    ctx.strokeStyle = casing;
     ctx.lineWidth = 6 * scaleK;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
@@ -785,16 +834,16 @@ export function drawAimAndTraj(
     // Start ring.
     ctx.beginPath();
     ctx.arc(x0, y0, 9 * scaleK, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255,255,255,0.7)";
+    ctx.fillStyle = team === 0 ? "rgba(255,250,240,0.85)" : "rgba(255,255,255,0.7)";
     ctx.fill();
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = team === 0 ? "#232a33" : color;
     ctx.lineWidth = 3 * scaleK;
     ctx.stroke();
     // Knob.
     const knobR = 12 * scaleK;
-    fillCircle(ctx, x1, y1, knobR + 3 * scaleK, color);
-    fillCircle(ctx, x1, y1, knobR, "#ffffff");
-    fillCircle(ctx, x1, y1, knobR * 0.42, color);
+    fillCircle(ctx, x1, y1, knobR + 3 * scaleK, team === 0 ? "#232a33" : color);
+    fillCircle(ctx, x1, y1, knobR, team === 0 ? color : "#ffffff");
+    fillCircle(ctx, x1, y1, knobR * 0.42, team === 0 ? "#232a33" : color);
   }
   if (localDrag) {
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
@@ -977,17 +1026,19 @@ function drawCompactBannerCard(
   let subFg = "#4a5866";
   let accent = TEAM_COLORS[activeTeam]!;
   if (kind === "winner") {
-    bg = "#ffcc01";
-    fg = "#232a33";
-    subFg = "#3b3524";
-    accent = "#232a33";
+    const winnerTeam = /^\s*White\b/i.test(title) ? 0 : /^\s*Red\b/i.test(title) ? 1 : activeTeam;
+    bg = TEAM_COLORS[winnerTeam]!;
+    fg = teamOnColor(winnerTeam);
+    subFg = winnerTeam === 0 ? "#3b4a58" : "rgba(255,255,255,0.92)";
+    accent = winnerTeam === 0 ? "#232a33" : "#ffffff";
   } else if (kind === "powerup") {
     bg = TEAM_COLORS[activeTeam]!;
-    fg = "#ffffff";
-    subFg = "rgba(255,255,255,0.92)";
-    accent = "rgba(255,255,255,0.85)";
+    fg = teamOnColor(activeTeam);
+    subFg = activeTeam === 0 ? "#3b4a58" : "rgba(255,255,255,0.92)";
+    accent = activeTeam === 0 ? "#232a33" : "rgba(255,255,255,0.9)";
   }
   fillRoundRect(ctx, bx + 3, topY + 4, bw, bh, 14, "rgba(0,0,0,0.2)");
+  fillRoundRect(ctx, bx - 2, topY - 2, bw + 4, bh + 4, 15, "#1d2a33");
   fillRoundRect(ctx, bx, topY, bw, bh, 14, bg);
   fillRoundRect(ctx, bx + 10, topY + 12, 6, bh - 24, 3, accent);
   ctx.textAlign = "center";
@@ -1061,10 +1112,10 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(clamp(L.headerW * 0.155, 13, 21))}px ${BANGERS}`;
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = teamOnColor(team);
     ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), tx, L.headerY + L.headerH * 0.35);
     ctx.font = `700 ${Math.round(clamp(L.headerW * 0.085, 9, 12))}px ${SANS}`;
-    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillStyle = team === 0 ? "rgba(35,42,51,0.8)" : "rgba(255,255,255,0.9)";
     ctx.fillText(`${aliveCount} STANDING`, tx, L.headerY + L.headerH * 0.72);
     if (team === activeTeam) {
       const dotX = left ? hx + L.headerW - padX * 0.55 : hx + padX * 0.55;
@@ -1142,13 +1193,18 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
   const scoreSize = Math.round(clamp(sw * 0.21, 18, 32));
   ctx.font = `${scoreSize}px ${BANGERS}`;
   const cx = w / 2;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#1d2a33";
   ctx.textAlign = "right";
+  ctx.strokeText(String(scoreA), cx - 8, scoreY);
   ctx.fillStyle = TEAM_COLORS[0]!;
   ctx.fillText(String(scoreA), cx - 8, scoreY);
   ctx.textAlign = "center";
   ctx.fillStyle = "#2b3540";
   ctx.fillText("-", cx, scoreY - 1);
   ctx.textAlign = "left";
+  ctx.strokeText(String(scoreB), cx + 8, scoreY);
   ctx.fillStyle = TEAM_COLORS[1]!;
   ctx.fillText(String(scoreB), cx + 8, scoreY);
   const barX = sx + innerPad;
@@ -1167,6 +1223,11 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
       barH / 2,
       TEAM_COLORS[activeTeam]!,
     );
+    if (activeTeam === 0) {
+      ctx.strokeStyle = "#1d2a33";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(barX, barY, Math.max(barH, barW * frac), barH);
+    }
   }
 
   if (snap.activePlayerName && L.centerGapW > 44) {
@@ -1220,7 +1281,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     );
   }
   if (!isEndPhase && snap.triggerHint) {
-    const text = "TAP TO TRIGGER!";
+    const text = "TAP!";
     const pulse = 1 + Math.sin(time * 9) * 0.03;
     ctx.font = `20px ${BANGERS}`;
     const tw = ctx.measureText(text).width;
@@ -1239,7 +1300,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     ctx.fillText(text, cx, by + bh / 2 + 1);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH";
+    const text = "PULL BACK";
     ctx.font = `700 10.5px ${SANS}`;
     const tw = ctx.measureText(text).width;
     const bw = tw + 24;

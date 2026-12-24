@@ -2,7 +2,7 @@
 
 Suburban Homeowners Association block battle for ukg.one. Open
 `https://hoa.ukg.one` on any TV or computer browser to host the game itself;
-phones scan the QR code (or open `/play?room=CODE`) and play immediately.
+phones scan one shared QR code (or open `/play?room=CODE`), pick White or Red, and play immediately.
 Original code, layouts, synthesized SFX, and OFL fonts only.
 
 ## How hosting works
@@ -109,12 +109,13 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
 - **Cloud E2E** (`tests/e2e-cloud.test.cjs`) bundles the real Worker with
   esbuild, serves the real `dist/` files and real `HoaRoom` Durable Objects in
   a loopback-spawned `workerd`, then drives headless Chromium or Helium via raw
-  CDP (zero npm dependencies): big-screen WASM host lobby with QR + room code,
+  CDP (zero npm dependencies): passive big-screen WASM host lobby with one QR + room code,
   two phones connecting over WebRTC P2P via DO signaling, team join, layout
   preview, Blood Mode toggle, match start, P2P aim drag/fire, WebRTC failover
   to the WS relay, a `?rtc=off` WS-only room, host disconnect/takeover, mobile
-  big-screen portrait/landscape lobby + touch local play, and offline
-  `?fixture=` pages. All child processes are killed and reaped.
+  big-screen portrait/landscape passive QR board, master-phone Solo vs AI
+  touch play + tap trigger, and offline `?fixture=` pages. All child processes
+  are killed and reaped.
   Screenshots go to `/var/tmp/opencode/hoa-e2e-web/`. Browser discovery checks
   `CHROMIUM_BIN`, then `chromium`, `chromium-browser`, `helium`, newest pinned
   `/nix/store/*-chromium-*` / `*-helium-*` builds, and standard `/usr/bin`
@@ -124,10 +125,9 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
 
 ### Run the browser E2E locally
 
-The big-screen host page at `/` is responsive on phones: the lobby/end/Blood
-Mode overlays reflow into a scrollable single-column layout in portrait and
-landscape, and both HUD skins switch to a two-row compact layout with touch
-local play (pull back on the canvas to aim and release to launch).
+The big-screen host page at `/` is responsive on phones: the passive QR
+board, pause overlay, and end overlay reflow in portrait and landscape, and
+both HUD skins switch to a compact two-row layout. Phones control gameplay.
 
 ```nu
 pnpm test:hoa:e2e                                            # from repo root
@@ -176,18 +176,16 @@ No separate host program or tunnel is used.
   Disconnect starts a 6 second removal grace; reconnecting with the same
   `clientKey` keeps the player's id/team/master status, and only expiry removes
   the player and lets the core reassign master.
-- Big-screen local play works even when phones are connected: **Solo vs AI**
-  always adds `local-screen` (This Screen) on Green as the solo owner, **Start
-  Match** auto-joins This Screen to the side with fewer humans, and **Play here
-  (join Green)** joins explicitly. The TV can pull back to aim, release to launch,
-  Space trigger, K Lawn Chair, M mute; the bridge checks the core's
-  authoritative view for `local-screen` before forwarding TV input so it never
-  hijacks an active phone's turn.
+- The big screen is a passive host and display. Its lobby shows only the logo,
+  room code, and one shared join QR; it never joins as a player or takes turns.
+  The first phone to join is the master controller and controls Settings, Weapons,
+  Layouts, Start, and Solo vs AI. Other phones wait until Start.
+- Teams are White (team 0) and Red (team 1) in both the normal and Blood Mode
+  skins; Blood Mode uses a dark black/white/red palette and is purely visual.
+  The TV has an in-game Pause button and Escape toggle with Resume/Quit overlay.
 - Simulation ticks run on a 16 ms timer (not `requestAnimationFrame`) while the
   renderer still draws on rAF, so hiding or occluding the TV tab does not freeze
   the match or lose the tick loop.
-- The big screen can also play locally (`Solo vs AI`, `This Screen` local player,
-  pull back on canvas to aim/release to launch, Space trigger, K Lawn Chair, M mute).
 - Layout preview: `preview_layout` cycles a slot and sets `previewSlot`; the big
   screen fetches `/layouts/<id>.json`, hides the lobby panel, and draws the
   structure with spawn markers until Back or match start.

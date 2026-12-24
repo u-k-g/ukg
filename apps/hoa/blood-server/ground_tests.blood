@@ -1,0 +1,399 @@
+namespace hoa
+
+// Arena ground collider, sensor-bullet ground handling, and gravity-drop specs.
+
+priv fn gt_team_layout(id: str, spawnY: f64) -> Layout {
+    let l = Layout { id: id.clone(), name: id.clone(), kind: "team" }
+    let all: Vec<str> = ["betty", "ron", "hank", "pete", "chad", "mort", "nora", "gus", "twins"]
+    for i in 0..6u64 {
+        l.spawnPoints.push(LayoutSpawn { x: -10.0 + i.to_f64() * 4.0, y: spawnY, chars: all.clone() })
+    }
+    l
+}
+
+priv fn gt_neutral_layout(id: str, crates: Vec<LayoutCrate>) -> Layout {
+    let l = Layout { id: id.clone(), name: id.clone(), kind: "neutral" }
+    for c in crates { l.crateSpawns.push(c.clone()) }
+    l
+}
+
+priv fn gt_base_game(seed: u64, crates: Vec<LayoutCrate>) -> Game {
+    let g = game_new(seed)
+    let team = gt_team_layout("gt-team", 3.0)
+    let neutral = gt_neutral_layout("gt-neutral", crates)
+    g.layouts.push(team)
+    g.layouts.push(neutral)
+    g.layoutTeamA = "gt-team"
+    g.layoutTeamB = "gt-team"
+    g.layoutCentral = "gt-neutral"
+    g.add_player("p0", "P0")
+    g.add_player("p1", "P1")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let i = 0u64
+    while i < 200u64 && g.subphase == SUB_COUNTDOWN && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+    }
+    g
+}
+
+priv fn gt_ground_id(g: Game) -> u32 {
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && b.role == ROLE_GROUND { return b.id }
+    }
+    0u32
+}
+
+test "arena ground collider spans arena at ROOT_Y and stays out of snapshots" {
+    let g = gt_base_game(4101u64, [])
+    let gid = gt_ground_id(g)
+    assert gid != 0u32
+    let gb = g.world.get(gid)
+    assert gb.alive && gb.role == ROLE_GROUND && gb.kinematic && gb.invulnerable
+    assert gb.team == -1i64
+    assert (gb.y + gb.h * 0.5 - ROOT_Y).abs() < 0.001
+    assert gb.w >= 220.0
+    assert gb.flags & FLAG_STATIC != 0u64
+    assert !is_structure_body(gb)
+    let snap = g.snapshot_json()
+    assert !snap.contains("[${gb.id},")
+    assert !snap.contains("\"layout\":\"gt-team\"") == false
+    let c = std.json.Cursor.new(snap)
+    let cam = c.field("cam")?
+    assert cam.str_or("mode", "")? == "global"
+    assert cam.f64_or("x", 9.0)?.abs() < 0.001
+    assert (cam.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert (cam.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+}
+
+test "arena ground catches characters crates and falling dynamic blocks" {
+    let crates: Vec<LayoutCrate> = []
+    crates.push(LayoutCrate { x: 35.0, y: 12.0, loot: ["upgrade"] })
+    let g = gt_base_game(4102u64, crates)
+    // loose dynamic block high above the arena ground
+    let blockId = g.world.spawn(Body {
+        x: 70.0, y: 8.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 1.0,
+        gravityScale: 1.0, linDrag: 0.0, angDrag: 0.05, friction: 0.6,
+        restitution: 0.0, role: ROLE_BLOCK, matIndex: 3u64, hp: 80.0, maxHp: 80.0,
+        rayBlock: true,
+    })
+    for _ in 0..400 { g.tick() }
+    // all spawned characters landed on the ground and stayed alive
+    assert g.count_alive(0u64) == 6u64
+    assert g.count_alive(1u64) == 6u64
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            assert c.alive
+            let b = g.world.get(c.bid)
+            assert b.alive
+            let def = character_def(c.charIndex)
+            let bottom = b.y - def.height * 0.5
+            assert bottom >= ROOT_Y - 0.08
+            assert bottom < ROOT_Y + 0.9
+            assert b.y > OUT_OF_BOUNDS_Y
+        }
+    }
+    let bb = g.world.get(blockId)
+    assert bb.alive
+    let blockBottom = bb.y - bb.h * 0.5
+    assert blockBottom >= ROOT_Y - 0.08
+    assert blockBottom < ROOT_Y + 0.25
+    // layout crate fell from above and rests on the collider
+    let crateFound = false
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && b.crate {
+            crateFound = true
+            let cb = b.y - b.h * 0.5
+            assert cb >= ROOT_Y - 0.08
+            assert cb < ROOT_Y + 0.25
+        }
+    }
+    assert crateFound
+}
+
+test "projectiles bounce and explode on arena ground; preview clips at ground" {
+    // leafblower drops into bare ground and bursts
+    let g = gt_base_game(4103u64, [])
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, 0.0, -20.0)
+    tk_set_weapon(mut g, 1u64, 0u64)
+    assert g.fire_active(270.0, 0.4)
+    let booms = 0u64
+    for _ in 0..200 {
+        g.tick()
+        for s in g.sounds { if s.id == "leafblower_boom" { booms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert booms == 1u64
+    assert g.bullets.len() == 0u64
+    // flamingo bounces on the arena ground then pops on the fourth contact
+    let g2 = gt_base_game(4104u64, [])
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, 0.0, -20.0)
+    tk_set_weapon(mut g2, 0u64, 0u64)
+    assert g2.fire_active(240.0, 0.3)
+    let bounces = 0u64
+    let pops = 0u64
+    for _ in 0..800 {
+        g2.tick()
+        for s in g2.sounds {
+            if s.id == "flamingo_bounce" { bounces += 1u64 }
+            if s.id == "flamingo_boom" { pops += 1u64 }
+        }
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    assert bounces >= 3u64
+    assert pops == 1u64
+    assert g2.bullets.len() == 0u64
+    // trajectory stops before crossing ROOT_Y on a bare-arena downward shot
+    let g3 = gt_base_game(4105u64, [])
+    tk_only_shooter(mut g3)
+    tk_move_char(mut g3, 0u64, 0u64, -30.0, -38.0)
+    tk_set_weapon(mut g3, 1u64, 0u64)
+    g3.aimAngle = -5.0
+    g3.aimPower = 0.2
+    let pts = gt_traj_points(g3.snapshot_json())?
+    assert pts.len() > 0u64 && pts.len() < 20u64
+    let last = pts[pts.len() - 1u64]
+    assert last.1 >= ROOT_Y - 1e-6
+    assert last.1 < ROOT_Y + 1.2
+    for p in pts { assert p.1 >= ROOT_Y - 1e-6 }
+}
+
+priv fn gt_traj_points(text: str) -> Vec<(f64, f64)> fails { std.json.Bad } {
+    let out: Vec<(f64, f64)> = []
+    let c = std.json.Cursor.new(text)
+    let tr = c.field("traj")?
+    let it = tr
+    while it.next_elem()? is .Some(el) {
+        let x = el.index(0u64)?.as_f64()?
+        let y = el.index(1u64)?.as_f64()?
+        out.push((x, y))
+    }
+    out
+}
+
+test "sensor bullets handle arena ground: citation sparks, drone puffs, boulder clamps and rolls" {
+    // citation spark/vanishes on ground (invulnerable stop, no blast)
+    let g = gt_base_game(4106u64, [])
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, 0.0, -20.0)
+    tk_set_weapon(mut g, 3u64, 0u64)
+    assert g.fire_active(270.0, 0.5)
+    let sparks = 0u64
+    let hits = 0u64
+    for _ in 0..120 {
+        g.tick()
+        for f in g.fx { if f.kind == 6u64 { sparks += 1u64 } }
+        for s in g.sounds { if s.id == "citation_hit" { hits += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert sparks >= 1u64
+    assert hits >= 1u64
+    assert g.bullets.len() == 0u64
+
+    // drone launch arc hits bare ground: small puff, no drone_boom
+    let g2 = gt_base_game(4107u64, [])
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, 0.0, -29.0)
+    tk_set_weapon(mut g2, 8u64, 0u64)
+    assert g2.fire_active(270.0, 0.5)
+    let puffs = 0u64
+    let droneBooms = 0u64
+    for _ in 0..120 {
+        g2.tick()
+        for f in g2.fx { if f.kind == 3u64 { puffs += 1u64 } }
+        for s in g2.sounds { if s.id == "drone_boom" { droneBooms += 1u64 } }
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    assert puffs >= 1u64
+    assert droneBooms == 0u64
+    assert g2.bullets.len() == 0u64
+
+    // boulder sensor clamps above ground and keeps rolling along it
+    let g3 = gt_base_game(4108u64, [])
+    tk_only_shooter(mut g3)
+    tk_move_char(mut g3, 0u64, 0u64, -20.0, -36.0)
+    tk_set_weapon(mut g3, 2u64, 0u64)
+    assert g3.fire_active(0.0, 0.3)
+    let minClearance = 1000.0
+    let sawGround = false
+    let rolled = false
+    let firstVx: f64 = 0.0
+    for _ in 0..180 {
+        g3.tick()
+        if g3.bullets.len() == 0u64 { break }
+        let body = g3.world.get(g3.bullets[0].bid)
+        if !body.alive { break }
+        let clearance = body.y - body.w - ROOT_Y
+        if clearance < minClearance { minClearance = clearance }
+        if clearance <= 0.2 {
+            sawGround = true
+            if firstVx == 0.0 { firstVx = body.vx }
+            if body.vx > 0.5 { rolled = true }
+        }
+        g3.sounds.clear()
+        g3.fx.clear()
+    }
+    assert sawGround
+    assert minClearance >= -0.03
+    assert rolled
+    assert firstVx > 0.0
+}
+
+test "all gravity bullet kinds visibly drop, citation/skyrocket intentional, preview matches flight" {
+    let gravityKinds: [u64; 13] = [0u64, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    for k in 0..gravityKinds.len() {
+        let kind = gravityKinds[k]
+        let g = tk_arena(4200u64 + k)
+        g.bullets = []
+        g.storms = []
+        let bid = spawn_projectile_body(mut g, kind, 0.0, 20.0, 10.0, 10.0, 0i64, 0.0)
+        let _ = g.new_bullet(kind, bid, 0u64, 0u64, 0u64, false, false, 1.0)
+        for _ in 0..50 { g.tick() }
+        let b = g.world.get(bid)
+        assert b.alive
+        let drop = (20.0 + 10.0 * 1.0) - b.y
+        assert drop > 0.25
+    }
+    // citation has tiny intentional gravity 0.05 (measured drop ~0.245 over 1s)
+    let gc = tk_arena(4300u64)
+    gc.bullets = []
+    gc.storms = []
+    let cbid = spawn_projectile_body(mut gc, BK_CITATION, 0.0, 30.0, 10.0, 10.0, 0i64, 0.0)
+    let _ = gc.new_bullet(BK_CITATION, cbid, 0u64, 0u64, 3u64, false, false, 1.0)
+    for _ in 0..50 { gc.tick() }
+    let cb = gc.world.get(cbid)
+    assert cb.alive
+    let cdrop = (30.0 + 10.0) - cb.y
+    assert cdrop > 0.15 && cdrop < 0.36
+    assert bullet_def(BK_CITATION).gravityScale == 0.05
+
+    // exact gravity table values
+    let expected: [f64; 15] = [3.0, 3.0, 3.3, 0.05, 0.0, 1.3, 4.0, 1.3, 3.0, 4.8, 0.2, 3.0, 1.0, 1.0, 1.3]
+    for i in 0..15u64 { assert bullet_def(i).gravityScale == expected[i] }
+    // drone launch uses 3.0, then patrol zeroes gravity (existing patrol test)
+    let gd = tk_arena(4301u64)
+    gd.bullets = []
+    gd.storms = []
+    let dbid = spawn_projectile_body(mut gd, BK_DRONE, 0.0, 20.0, 10.0, 10.0, 0i64, 0.0)
+    let _ = gd.new_bullet(BK_DRONE, dbid, 0u64, 0u64, 8u64, false, true, 1.0)
+    let guard = 0u64
+    while guard < 200u64 && gd.bullets.len() > 0u64 && gd.bullets[0].state == 0u64 {
+        gd.tick()
+        guard += 1u64
+        gd.sounds.clear()
+        gd.fx.clear()
+    }
+    assert gd.bullets.len() == 1u64
+    let patrolBody = gd.world.get(dbid)
+    assert patrolBody.gravityScale == 0.0
+    let py = patrolBody.y
+    for _ in 0..20 {
+        gd.tick()
+        gd.sounds.clear()
+        gd.fx.clear()
+    }
+    let patrolBody2 = gd.world.get(dbid)
+    assert (patrolBody2.y - py).abs() < 0.01
+
+    // preview matches fired flight for boulder (sensor, gravity 3.3) and granola
+    let gp = tk_arena(4310u64)
+    tk_only_shooter(mut gp)
+    tk_move_char(mut gp, 0u64, 0u64, -30.0, -20.0)
+    tk_set_weapon(mut gp, 2u64, 0u64)
+    gp.aimAngle = 55.0
+    gp.aimPower = 0.5
+    let pts = gt_traj_points(gp.snapshot_json())?
+    assert pts.len() == 20u64
+    assert gp.fire_active(55.0, 0.5)
+    let k = 0u64
+    while k < 20u64 {
+        for _ in 0..2 { gp.tick() }
+        let bb = gp.world.get(gp.bullets[0].bid)
+        assert bb.alive
+        assert (bb.x - pts[k].0).abs() < 0.02
+        assert (bb.y - pts[k].1).abs() < 0.02
+        k += 1u64
+    }
+    let gg = tk_arena(4311u64)
+    tk_only_shooter(mut gg)
+    tk_move_char(mut gg, 0u64, 0u64, -30.0, -20.0)
+    tk_set_weapon(mut gg, 6u64, 0u64)
+    gg.aimAngle = 50.0
+    gg.aimPower = 0.3
+    let pts2 = gt_traj_points(gg.snapshot_json())?
+    assert pts2.len() == 15u64
+    assert gg.fire_active(50.0, 0.3)
+    let k2 = 0u64
+    while k2 < 15u64 {
+        for _ in 0..4 { gg.tick() }
+        let bb = gg.world.get(gg.bullets[0].bid)
+        assert bb.alive
+        assert (bb.x - pts2[k2].0).abs() < 0.02
+        assert (bb.y - pts2[k2].1).abs() < 0.02
+        k2 += 1u64
+    }
+}
+
+test "tri_mini is heavy steeps non-explosive 225 impact and passes through other minis" {
+    let td = bullet_def(BK_TRI_MINI)
+    assert td.gravityScale == 4.0
+    assert td.angDrag == 10.0
+    assert td.mass == 1.5
+    assert td.centerDamage == 225.0
+    assert !td.explodesOnImpact
+    assert td.radius == 0.0
+    // direct impact on a granite block deals exactly 225 non-explosive damage
+    let g = tk_arena(4400u64)
+    tk_only_shooter(mut g)
+    let blockId = g.world.spawn(tk_static_block(-6.0, -32.0, 4.0, 8.0, 7u64))
+    g.bullets = []
+    let bid = spawn_projectile_body(mut g, BK_TRI_MINI, -10.0, -30.0, 20.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_TRI_MINI, bid, 0u64, 0u64, 5u64, false, false, 1.0)
+    let booms = 0u64
+    let hits = 0u64
+    for _ in 0..80 {
+        g.tick()
+        for s in g.sounds {
+            if s.id == "triples_hit" { hits += 1u64 }
+            if s.id == "triples_boom" { booms += 1u64 }
+        }
+        for f in g.fx { if f.kind == 1u64 { booms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    let blk = g.world.get(blockId)
+    assert blk.alive
+    assert (blk.hp - (5000000.0 - 225.0)).abs() < 0.001
+    assert hits >= 1u64
+    assert booms == 0u64
+    assert g.bullets.len() == 0u64
+    // two minis pass through each other without colliding
+    let g2 = tk_arena(4401u64)
+    tk_only_shooter(mut g2)
+    g2.bullets = []
+    let b1 = spawn_projectile_body(mut g2, BK_TRI_MINI, -10.0, -10.0, 20.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_TRI_MINI, b1, 0u64, 0u64, 5u64, false, false, 1.0)
+    let b2 = spawn_projectile_body(mut g2, BK_TRI_MINI, -8.0, -10.0, -20.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_TRI_MINI, b2, 0u64, 0u64, 5u64, false, false, 1.0)
+    for _ in 0..8 {
+        g2.tick()
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    assert g2.bullets.len() == 2u64
+    let p1 = g2.world.get(b1)
+    let p2 = g2.world.get(b2)
+    assert p1.alive && p2.alive
+    assert p1.x > p2.x
+}

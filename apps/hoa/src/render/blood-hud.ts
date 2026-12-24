@@ -4,12 +4,17 @@
 import {
   CHAR_IDS,
   MAX_TURN_TIME,
-  TEAM_NAMES,
   clamp as clampProto,
   modePennant,
   type SnapshotMsg,
 } from "../protocol";
-import { BLOOD_COLORS, BLOOD_FONTS } from "../blood-core";
+import {
+  BLOOD_COLORS,
+  BLOOD_FONTS,
+  bloodRemapTeamText,
+  bloodTeamColor,
+  bloodTeamName,
+} from "../blood-core";
 import {
   clamp,
   drawStar,
@@ -129,6 +134,7 @@ export function drawBloodHud(
   const scoreA = snap.scoreA ?? 0;
   const scoreB = snap.scoreB ?? 0;
   const activeTeam = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
+  const activeColor = bloodTeamColor(activeTeam);
   const timer = clamp(Number(snap.timer ?? 0), 0, MAX_TURN_TIME);
 
   ctx.save();
@@ -140,6 +146,7 @@ export function drawBloodHud(
   const ribbonH = 82 * k;
   for (const team of [0, 1] as const) {
     const left = teamSideLeft(team, flipped);
+    const teamColor = bloodTeamColor(team);
     const inner = innerLeft;
     const pts: Array<[number, number]> = left
       ? [
@@ -160,7 +167,7 @@ export function drawBloodHud(
     fillPoly(ctx, pts, "rgba(0,0,0,0.45)");
     ctx.restore();
     fillPoly(ctx, pts, BLOOD_COLORS.panel);
-    strokePoly(ctx, pts, "rgba(220,31,58,0.35)", 1.2 * k);
+    strokePoly(ctx, pts, rgba(teamColor, 0.55), 1.4 * k);
     // Rough crimson stamp strips along top and bottom slanted edges.
     if (left) {
       drawRoughEdge(
@@ -212,11 +219,11 @@ export function drawBloodHud(
     const labelX = left ? 26 * k : w - 26 * k;
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(29 * k)}px ${BLOOD_FONTS.display}`;
-    ctx.fillStyle = BLOOD_COLORS.offwhite;
-    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), labelX, badgeY - 12 * k);
+    ctx.fillStyle = teamColor;
+    ctx.fillText(bloodTeamName(team).toUpperCase(), labelX, badgeY - 12 * k);
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
-    ctx.fillStyle = "#c2bbbb";
+    ctx.fillStyle = team === 0 ? "#cfc9c4" : "#ff8f9c";
     ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 17 * k);
 
     for (let j = 0; j < 6; j++) {
@@ -246,12 +253,12 @@ export function drawBloodHud(
       const charIdx = Math.max(0, CHAR_IDS.indexOf(c.charId));
       if (c.active) {
         const pulse = 1 + Math.sin(time * 4.2) * 0.035;
-        drawGlow(ctx, bx, by, (badgeR + 16 * k) * 2.6, BLOOD_COLORS.redBright, 0.8);
+        drawGlow(ctx, bx, by, (badgeR + 16 * k) * 2.6, teamColor, 0.8);
         ctx.beginPath();
         ctx.arc(bx, by, (badgeR + 6 * k) * pulse, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(BLOOD_COLORS.redBright, 0.32);
+        ctx.fillStyle = rgba(teamColor, 0.32);
         ctx.fill();
-        fillCircle(ctx, bx, by, badgeR + 4.2 * k, BLOOD_COLORS.redBright);
+        fillCircle(ctx, bx, by, badgeR + 4.2 * k, teamColor);
         drawHeadPortrait(ctx, charIdx, bx, by, badgeR, {
           bg: "#3a0d16",
           ring: "#ffe9e6",
@@ -285,11 +292,11 @@ export function drawBloodHud(
       if (pillFits) {
         fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 6 * k, "rgba(0,0,0,0.4)");
         fillRoundRect(ctx, pillX, pillY, pillW, pillH, 6 * k, "#0c0c0c");
-        ctx.strokeStyle = BLOOD_COLORS.red;
+        ctx.strokeStyle = teamColor;
         ctx.lineWidth = 1.6 * k;
         ctx.strokeRect(pillX, pillY, pillW, pillH);
         ctx.textAlign = "center";
-        ctx.fillStyle = BLOOD_COLORS.offwhite;
+        ctx.fillStyle = teamColor;
         ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
       }
     }
@@ -312,8 +319,8 @@ export function drawBloodHud(
   fillPoly(ctx, pennantPts, "rgba(0,0,0,0.45)");
   ctx.restore();
   fillPoly(ctx, pennantPts, "#0b0b0b");
-  strokePoly(ctx, pennantPts, BLOOD_COLORS.red, 2 * k);
-  // Crimson piping accents at the top corners.
+  strokePoly(ctx, pennantPts, activeColor, 2 * k);
+  // Team-accent piping at the top corners.
   fillPoly(
     ctx,
     [
@@ -322,7 +329,7 @@ export function drawBloodHud(
       [cx - 115 * k, top + 9 * k],
       [cx - 150 * k, top + 9 * k],
     ],
-    BLOOD_COLORS.red,
+    activeColor,
   );
   fillPoly(
     ctx,
@@ -332,7 +339,7 @@ export function drawBloodHud(
       [cx + 115 * k, top + 9 * k],
       [cx + 150 * k, top + 9 * k],
     ],
-    BLOOD_COLORS.red,
+    activeColor,
   );
 
   ctx.textAlign = "center";
@@ -350,8 +357,8 @@ export function drawBloodHud(
     cx - 20 * k,
     scoreY,
     scoreFont,
-    BLOOD_COLORS.redText,
-    "rgba(255,32,56,0.85)",
+    BLOOD_COLORS.offwhite,
+    "rgba(244,240,234,0.72)",
     18 * k,
   );
   ctx.textAlign = "center";
@@ -385,10 +392,10 @@ export function drawBloodHud(
       Math.max(barH, barW * frac),
       barH,
       2 * k,
-      timer <= 5 ? BLOOD_COLORS.redText : BLOOD_COLORS.red,
+      timer <= 5 ? BLOOD_COLORS.redText : activeColor,
     );
   }
-  // Black timer triangle with crimson border.
+  // Black timer triangle with active-team border.
   const triY = top + 94 * k;
   const tri: Array<[number, number]> = [
     [cx - 38 * k, triY],
@@ -396,7 +403,7 @@ export function drawBloodHud(
     [cx, triY + 58 * k],
   ];
   fillPoly(ctx, tri, "#080808");
-  strokePoly(ctx, tri, BLOOD_COLORS.red, 2.6 * k);
+  strokePoly(ctx, tri, activeColor, 2.6 * k);
   const timerInt = Math.max(0, Math.ceil(timer - 0.001));
   ctx.textAlign = "center";
   glowText(
@@ -405,7 +412,7 @@ export function drawBloodHud(
     cx,
     triY + 24 * k,
     `${Math.round(36 * k)}px ${BLOOD_FONTS.serif}`,
-    timer <= 5 ? BLOOD_COLORS.redText : BLOOD_COLORS.redBright,
+    timer <= 5 ? BLOOD_COLORS.redText : activeColor,
     "rgba(255,32,56,0.9)",
     14 * k,
   );
@@ -423,16 +430,42 @@ export function drawBloodHud(
   ctx.textBaseline = "middle";
   const banner = !isEndPhase ? snap.banner : null;
   if (banner && banner.title) {
-    drawBloodBanner(ctx, w, k, banner.title, banner.sub ?? "", String(banner.kind ?? "info"));
+    drawBloodBanner(
+      ctx,
+      w,
+      k,
+      bloodRemapTeamText(String(banner.title)),
+      bloodRemapTeamText(String(banner.sub ?? "")),
+      String(banner.kind ?? "info"),
+      activeTeam,
+    );
   }
   if (!isEndPhase && snap.tutorialTitle && (!banner || !banner.title)) {
-    drawBloodTutorial(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", false);
+    drawBloodTutorial(
+      ctx,
+      w,
+      h,
+      k,
+      bloodRemapTeamText(String(snap.tutorialTitle)),
+      bloodRemapTeamText(String(snap.tutorialText ?? "")),
+      false,
+      activeTeam,
+    );
   } else if (!isEndPhase && snap.tutorialTitle) {
-    drawBloodTutorial(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", true);
+    drawBloodTutorial(
+      ctx,
+      w,
+      h,
+      k,
+      bloodRemapTeamText(String(snap.tutorialTitle)),
+      bloodRemapTeamText(String(snap.tutorialText ?? "")),
+      true,
+      activeTeam,
+    );
   }
   if (!isEndPhase && snap.triggerHint) {
     const pulse = 1 + Math.sin(time * 9) * 0.025;
-    const text = "SPACE / CLICK  —  TAP TO TRIGGER!";
+    const text = "TAP!";
     const font = `${Math.round(27 * k)}px ${BLOOD_FONTS.display}`;
     ctx.font = font;
     const tw = ctx.measureText(text).width;
@@ -452,11 +485,11 @@ export function drawBloodHud(
     ctx.fillText(text, cx, by + bh / 2 + 1 * k);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
+    const text = "PULL BACK";
     ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
     const tw = ctx.measureText(text).width;
     fillRoundRect(ctx, cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
-    ctx.strokeStyle = "rgba(220,31,58,0.65)";
+    ctx.strokeStyle = rgba(activeColor, 0.65);
     ctx.lineWidth = 1.2 * k;
     ctx.strokeRect(cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k);
     ctx.textAlign = "center";
@@ -495,8 +528,14 @@ function drawBloodBanner(
   title: string,
   sub: string,
   kind: string,
+  activeTeam = 0,
 ): void {
   const winner = kind === "winner";
+  const accent = /^\s*White\b/i.test(title)
+    ? BLOOD_COLORS.offwhite
+    : /^\s*Red\b/i.test(title)
+      ? BLOOD_COLORS.redBright
+      : bloodTeamColor(activeTeam);
   const titleFont = winner
     ? `${Math.round(54 * k)}px ${BLOOD_FONTS.serif}`
     : `${Math.round(42 * k)}px ${BLOOD_FONTS.display}`;
@@ -516,7 +555,7 @@ function drawBloodBanner(
   if (winner) {
     drawStamp(ctx, bx, by, bw, bh, "#0c0c0c", 31, 3);
     ctx.save();
-    ctx.strokeStyle = "rgba(220,31,58,0.85)";
+    ctx.strokeStyle = rgba(accent, 0.85);
     ctx.lineWidth = 1.5 * k;
     ctx.strokeRect(bx + 9 * k, by + 9 * k, bw - 18 * k, bh - 18 * k);
     ctx.restore();
@@ -529,8 +568,8 @@ function drawBloodBanner(
       w / 2,
       by + (sub ? 46 * k : bh / 2 + 2 * k),
       titleFont,
-      BLOOD_COLORS.redBright,
-      "rgba(255,32,56,0.85)",
+      accent,
+      accent === BLOOD_COLORS.offwhite ? "rgba(244,240,234,0.7)" : "rgba(255,32,56,0.85)",
       18 * k,
     );
     if (sub) {
@@ -540,8 +579,8 @@ function drawBloodBanner(
     }
     ctx.restore();
   } else {
-    drawStamp(ctx, bx, by, bw, bh, BLOOD_COLORS.red, 31, 3);
-    // Decorative off-white star accents.
+    drawStamp(ctx, bx, by, bw, bh, accent, 31, 3);
+    // Decorative dark star accents on the active-team stamp.
     drawStar(ctx, bx + bw - 34 * k, by + 24 * k, 11 * k, 5 * k, 5, "#0a0a0a");
     ctx.save();
     ctx.textAlign = "center";
@@ -566,21 +605,23 @@ function drawBloodTutorial(
   title: string,
   text: string,
   compact: boolean,
+  activeTeam = 0,
 ): void {
+  const accent = bloodTeamColor(activeTeam);
   const bw = 540 * k;
   const bh = 68 * k;
   const bx = w / 2 - bw / 2;
   const by = compact ? h - 126 * k : 190 * k;
   fillRoundRect(ctx, bx + 4 * k, by + 5 * k, bw, bh, 4 * k, "rgba(0,0,0,0.4)");
   fillRoundRect(ctx, bx, by, bw, bh, 4 * k, "#0e0e0e");
-  ctx.strokeStyle = "rgba(220,31,58,0.7)";
+  ctx.strokeStyle = rgba(accent, 0.7);
   ctx.lineWidth = 1.5 * k;
   ctx.strokeRect(bx, by, bw, bh);
-  drawRoughEdge(ctx, bx + 4 * k, by + 1.5, bx + bw - 4 * k, by + 1.5, 3 * k, BLOOD_COLORS.red, 71);
+  drawRoughEdge(ctx, bx + 4 * k, by + 1.5, bx + bw - 4 * k, by + 1.5, 3 * k, accent, 71);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = `${Math.round(23 * k)}px ${BLOOD_FONTS.display}`;
-  ctx.fillStyle = BLOOD_COLORS.redBright;
+  ctx.fillStyle = accent;
   ctx.fillText(title, w / 2, by + 24 * k);
   ctx.font = `700 ${Math.round(13.5 * k)}px ${BLOOD_FONTS.mono}`;
   ctx.fillStyle = BLOOD_COLORS.offwhite;
@@ -639,6 +680,7 @@ function drawBloodPip(
   const width = clamp(w * 0.175, 230, 400);
   const height = Math.round(width * 0.6);
   const signH = Math.round(40 * k);
+  const accent = bloodTeamColor(activeTeam);
   const left = teamSideLeft(activeTeam, flipped);
   const x = left ? 22 * k : w - width - 22 * k;
   const y = 106 * k;
@@ -658,8 +700,8 @@ function drawBloodPip(
     8 * k,
     "rgba(0,0,0,0.4)",
   );
-  // Rough crimson border frame.
-  drawStamp(ctx, x - 8 * k, y - 8 * k, width + 16 * k, height + 16 * k, BLOOD_COLORS.red, 41, 3.2);
+  // Rough team-accent border frame.
+  drawStamp(ctx, x - 8 * k, y - 8 * k, width + 16 * k, height + 16 * k, accent, 41, 3.2);
   // Inner clip.
   ctx.save();
   ctx.beginPath();
@@ -736,6 +778,7 @@ function drawBloodPip(
     lookAngleDeg: aimAngle,
     blood: true,
     active: true,
+    team: activeTeam,
   });
   // Launcher prop.
   drawLauncher(
@@ -748,19 +791,19 @@ function drawBloodPip(
     time,
     true,
   );
-  // Red target reticle.
+  // Team-accent target reticle.
   const pulse = 1 + Math.sin(time * 5) * 0.08;
-  ctx.strokeStyle = BLOOD_COLORS.redBright;
+  ctx.strokeStyle = accent;
   ctx.lineWidth = 2.6 * k;
   ctx.beginPath();
   ctx.arc(tx, ty, 16 * k * pulse, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = BLOOD_COLORS.red;
+  ctx.strokeStyle = rgba(accent, 0.65);
   ctx.lineWidth = 2.2 * k;
   ctx.beginPath();
   ctx.arc(tx, ty, 9.5 * k * pulse, 0, Math.PI * 2);
   ctx.stroke();
-  fillCircle(ctx, tx, ty, 3.2 * k, BLOOD_COLORS.redBright);
+  fillCircle(ctx, tx, ty, 3.2 * k, accent);
   for (const [dx, dy] of [
     [1, 0],
     [-1, 0],
@@ -773,18 +816,18 @@ function drawBloodPip(
       ty + dy * 12 * k * pulse,
       tx + dx * 23 * k * pulse,
       ty + dy * 23 * k * pulse,
-      BLOOD_COLORS.redBright,
+      accent,
       2.6 * k,
     );
   }
-  // Active player name tag: dark pill with crimson hairline.
+  // Active player name tag: dark pill with team hairline.
   const name = String(snap.activePlayerName ?? "PLAYER")
     .toUpperCase()
     .slice(0, 12);
   ctx.font = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
   const nw = ctx.measureText(name).width + 24 * k;
   fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 26 * k, 4 * k, "#0c0c0c");
-  ctx.strokeStyle = BLOOD_COLORS.red;
+  ctx.strokeStyle = accent;
   ctx.lineWidth = 1.4 * k;
   ctx.strokeRect(x + 10 * k, y + 10 * k, nw, 26 * k);
   ctx.textAlign = "center";
@@ -798,7 +841,7 @@ function drawBloodPip(
   const sy = y + height - 2 * k;
   const sw = width + 4 * k;
   fillRoundRect(ctx, sx + 3 * k, sy + 5 * k, sw, signH, 4 * k, "rgba(0,0,0,0.4)");
-  drawStamp(ctx, sx, sy, sw, signH, BLOOD_COLORS.red, 51, 2.6);
+  drawStamp(ctx, sx, sy, sw, signH, accent, 51, 2.6);
   const wname = String(snap.weaponName ?? "").toUpperCase();
   let fontSize = Math.round(23 * k);
   ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
@@ -821,7 +864,13 @@ function drawCompactBloodBanner(
   title: string,
   sub: string,
   kind: string,
+  activeTeam = 0,
 ): void {
+  const accent = /^\s*White\b/i.test(title)
+    ? BLOOD_COLORS.offwhite
+    : /^\s*Red\b/i.test(title)
+      ? BLOOD_COLORS.redBright
+      : bloodTeamColor(activeTeam);
   const maxTextW = Math.max(120, w - 56);
   let titleSize = clamp(w * 0.08, 20, 32);
   const titleFont = (size: number) => `${Math.round(size)}px ${BLOOD_FONTS.display}`;
@@ -845,10 +894,10 @@ function drawCompactBloodBanner(
   fillRoundRect(ctx, bx + 4, topY + 5, bw, bh, 6, "rgba(0,0,0,0.4)");
   const winner = kind === "winner";
   if (winner) {
-    fillRoundRect(ctx, bx, topY, bw, bh, 6, BLOOD_COLORS.red);
+    fillRoundRect(ctx, bx, topY, bw, bh, 6, accent);
     fillRoundRect(ctx, bx + 2, topY + 2, bw - 4, bh - 4, 4, "#0b0b0b");
   } else {
-    drawStamp(ctx, bx, topY, bw, bh, BLOOD_COLORS.red, 31, 2.6);
+    drawStamp(ctx, bx, topY, bw, bh, accent, 31, 2.6);
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -859,8 +908,8 @@ function drawCompactBloodBanner(
       w / 2,
       topY + (sub ? 28 : bh / 2 + 1),
       titleFont(titleSize),
-      BLOOD_COLORS.redBright,
-      "rgba(255,32,56,0.85)",
+      accent,
+      accent === BLOOD_COLORS.offwhite ? "rgba(244,240,234,0.7)" : "rgba(255,32,56,0.85)",
       10,
     );
   } else {
@@ -883,7 +932,9 @@ function drawCompactBloodTutorial(
   title: string,
   text: string,
   atBottom: boolean,
+  activeTeam = 0,
 ): void {
+  const accent = bloodTeamColor(activeTeam);
   const bw = Math.min(w - 20, 340);
   const bh = 52;
   const bx = (w - bw) / 2;
@@ -891,15 +942,15 @@ function drawCompactBloodTutorial(
   fillRoundRect(ctx, bx + 3, by + 4, bw, bh, 5, "rgba(0,0,0,0.4)");
   fillRoundRect(ctx, bx, by, bw, bh, 5, "#0e0e0e");
   ctx.save();
-  ctx.strokeStyle = "rgba(220,31,58,0.7)";
+  ctx.strokeStyle = rgba(accent, 0.7);
   ctx.lineWidth = 1.5;
   ctx.strokeRect(bx, by, bw, bh);
   ctx.restore();
-  fillRoundRect(ctx, bx + 4, by + 1.5, bw - 8, 2.5, 1, BLOOD_COLORS.red);
+  fillRoundRect(ctx, bx + 4, by + 1.5, bw - 8, 2.5, 1, accent);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = `16px ${BLOOD_FONTS.display}`;
-  ctx.fillStyle = BLOOD_COLORS.redBright;
+  ctx.fillStyle = accent;
   ctx.fillText(title, w / 2, by + 17, bw - 24);
   ctx.font = `700 10px ${BLOOD_FONTS.mono}`;
   ctx.fillStyle = BLOOD_COLORS.offwhite;
@@ -920,6 +971,7 @@ function drawCompactBloodHud(
   const scoreA = snap.scoreA ?? 0;
   const scoreB = snap.scoreB ?? 0;
   const activeTeam = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
+  const activeColor = bloodTeamColor(activeTeam);
   const timer = clamp(Number(snap.timer ?? 0), 0, MAX_TURN_TIME);
 
   ctx.save();
@@ -927,9 +979,10 @@ function drawCompactBloodHud(
 
   for (const team of [0, 1] as const) {
     const left = teamSideLeft(team, flipped);
+    const teamColor = bloodTeamColor(team);
     const hx = left ? L.margin : w - L.margin - L.headerW;
     fillRoundRect(ctx, hx, L.headerY + 3, L.headerW, L.headerH, 8, "rgba(0,0,0,0.45)");
-    fillRoundRect(ctx, hx, L.headerY, L.headerW, L.headerH, 8, BLOOD_COLORS.red);
+    fillRoundRect(ctx, hx, L.headerY, L.headerW, L.headerH, 8, teamColor);
     fillRoundRect(
       ctx,
       hx + 1.5,
@@ -937,23 +990,29 @@ function drawCompactBloodHud(
       L.headerW - 3,
       L.headerH - 3,
       6.5,
-      team === 0 ? BLOOD_COLORS.red : "#4c1f2e",
+      team === 0 ? BLOOD_COLORS.offwhite : BLOOD_COLORS.red,
     );
     const padX = Math.max(6, Math.round(8 * ck));
     const tx = left ? hx + padX : hx + L.headerW - padX;
-    const headFg = team === 0 ? "#0a0a0a" : "#f0e6e4";
+    const headFg = team === 0 ? "#0a0a0a" : "#fbf3f0";
     const chars = teamChars(snap, team);
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(clamp(L.headerW * 0.16, 13, 21))}px ${BLOOD_FONTS.display}`;
     ctx.fillStyle = headFg;
-    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), tx, L.headerY + L.headerH * 0.35);
+    ctx.fillText(bloodTeamName(team).toUpperCase(), tx, L.headerY + L.headerH * 0.35);
     ctx.font = `700 ${Math.round(clamp(L.headerW * 0.08, 9, 11.5))}px ${BLOOD_FONTS.mono}`;
-    ctx.fillStyle = team === 0 ? "rgba(10,10,10,0.75)" : "#d9a5ad";
+    ctx.fillStyle = team === 0 ? "rgba(10,10,10,0.75)" : "rgba(251,243,240,0.85)";
     ctx.fillText(`${aliveCount} STANDING`, tx, L.headerY + L.headerH * 0.72);
     if (team === activeTeam) {
       const dotX = left ? hx + L.headerW - padX * 0.55 : hx + padX * 0.55;
-      fillCircle(ctx, dotX, L.headerY + L.headerH * 0.33, Math.max(2.5, 3 * ck), "#0a0a0a");
+      fillCircle(
+        ctx,
+        dotX,
+        L.headerY + L.headerH * 0.33,
+        Math.max(2.5, 3 * ck),
+        team === 0 ? "#0a0a0a" : "#fbf3f0",
+      );
     }
 
     for (let j = 0; j < 6; j++) {
@@ -984,15 +1043,9 @@ function drawCompactBloodHud(
       const charIdx = Math.max(0, CHAR_IDS.indexOf(c.charId));
       if (c.active) {
         const pulse = 1 + Math.sin(time * 4.2) * 0.035;
-        drawGlow(ctx, bx, by, (r + 10 * bScale) * 2.6, BLOOD_COLORS.redBright, 0.7);
-        fillCircle(
-          ctx,
-          bx,
-          by,
-          (r + 3.2 * bScale + 1.5) * pulse,
-          rgba(BLOOD_COLORS.redBright, 0.34),
-        );
-        fillCircle(ctx, bx, by, r + 3 * bScale, BLOOD_COLORS.redBright);
+        drawGlow(ctx, bx, by, (r + 10 * bScale) * 2.6, teamColor, 0.7);
+        fillCircle(ctx, bx, by, (r + 3.2 * bScale + 1.5) * pulse, rgba(teamColor, 0.34));
+        fillCircle(ctx, bx, by, r + 3 * bScale, teamColor);
         drawHeadPortrait(ctx, charIdx, bx, by, r, {
           bg: "#3a0d16",
           ring: "#ffe9e6",
@@ -1045,8 +1098,8 @@ function drawCompactBloodHud(
     cx - 8,
     scoreY,
     scoreFont,
-    BLOOD_COLORS.redText,
-    "rgba(255,32,56,0.85)",
+    BLOOD_COLORS.offwhite,
+    "rgba(244,240,234,0.72)",
     8,
   );
   ctx.textAlign = "center";
@@ -1078,7 +1131,7 @@ function drawCompactBloodHud(
       Math.max(barH, barW * frac),
       barH,
       2,
-      timer <= 5 ? BLOOD_COLORS.redText : BLOOD_COLORS.red,
+      timer <= 5 ? BLOOD_COLORS.redText : activeColor,
     );
   }
 
@@ -1098,11 +1151,11 @@ function drawCompactBloodHud(
     const pillY = L.badgeY - pillH / 2;
     fillRoundRect(ctx, pillX, pillY + 2, pillW, pillH, 4, "rgba(0,0,0,0.4)");
     fillRoundRect(ctx, pillX, pillY, pillW, pillH, 4, "#0c0c0c");
-    ctx.strokeStyle = BLOOD_COLORS.red;
+    ctx.strokeStyle = activeColor;
     ctx.lineWidth = 1.3;
     ctx.strokeRect(pillX, pillY, pillW, pillH);
     ctx.textAlign = "center";
-    ctx.fillStyle = BLOOD_COLORS.offwhite;
+    ctx.fillStyle = activeColor;
     ctx.fillText(name, cx, L.badgeY + 1);
   }
   ctx.restore();
@@ -1116,9 +1169,10 @@ function drawCompactBloodHud(
       ctx,
       w,
       L.hudBottom + 10,
-      banner.title,
-      banner.sub ?? "",
+      bloodRemapTeamText(String(banner.title)),
+      bloodRemapTeamText(String(banner.sub ?? "")),
       String(banner.kind ?? "info"),
+      activeTeam,
     );
   }
   if (!isEndPhase && snap.tutorialTitle) {
@@ -1127,13 +1181,14 @@ function drawCompactBloodHud(
       w,
       h,
       L.hudBottom + 10,
-      snap.tutorialTitle,
-      snap.tutorialText ?? "",
+      bloodRemapTeamText(String(snap.tutorialTitle)),
+      bloodRemapTeamText(String(snap.tutorialText ?? "")),
       Boolean(banner && banner.title),
+      activeTeam,
     );
   }
   if (!isEndPhase && snap.triggerHint) {
-    const text = "TAP TO TRIGGER!";
+    const text = "TAP!";
     const pulse = 1 + Math.sin(time * 9) * 0.025;
     ctx.font = `20px ${BLOOD_FONTS.display}`;
     const tw = ctx.measureText(text).width;
@@ -1153,14 +1208,14 @@ function drawCompactBloodHud(
     ctx.fillText(text, cx, by + bh / 2 + 1);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH";
+    const text = "PULL BACK";
     ctx.font = `700 10px ${BLOOD_FONTS.mono}`;
     const tw = ctx.measureText(text).width;
     const bw = tw + 22;
     const bh = 24;
     fillRoundRect(ctx, cx - bw / 2, h - 116, bw, bh, 3, "#0e0e0e");
     ctx.save();
-    ctx.strokeStyle = "rgba(220,31,58,0.65)";
+    ctx.strokeStyle = rgba(activeColor, 0.65);
     ctx.lineWidth = 1.2;
     ctx.strokeRect(cx - bw / 2, h - 116, bw, bh);
     ctx.restore();
@@ -1205,9 +1260,11 @@ export function drawBloodAimAndTraj(
 ): void {
   const aim = snap.activeAim;
   const traj = snap.traj ?? [];
-  const red = BLOOD_COLORS.redBright;
+  const activeTeam = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
+  const accent = bloodTeamColor(activeTeam);
+  const red = accent;
   if (aim && aim.visible) {
-    // Trajectory: solid crimson dots with thin offwhite outline, resampled in
+    // Trajectory: solid white/red dots with contrasting outlines, resampled in
     // screen space so dots never overlap on narrow viewports.
     const dotR = trajectoryDotRadius(cssW);
     const dots = layoutTrajectory(traj, t, dotR);
@@ -1217,9 +1274,9 @@ export function drawBloodAimAndTraj(
       for (const dot of dots) {
         ctx.beginPath();
         ctx.arc(dot.x, dot.y, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = BLOOD_COLORS.red;
+        ctx.fillStyle = activeTeam === 0 ? BLOOD_COLORS.offwhite : BLOOD_COLORS.red;
         ctx.fill();
-        ctx.strokeStyle = "rgba(227,225,221,0.92)";
+        ctx.strokeStyle = activeTeam === 0 ? "#0a0a0a" : "rgba(244,240,234,0.92)";
         ctx.lineWidth = outline;
         ctx.stroke();
       }

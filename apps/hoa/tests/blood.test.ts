@@ -7,7 +7,11 @@ import {
   bayerAt,
   bayerNormalized,
   bloodRemapColor,
+  bloodTeamColor,
+  bloodTeamName,
+  bloodRemapTeamText,
   bloodToggle,
+  BLOOD_TEAM_COLORS,
   mulberry32,
   parseBloodParam,
   stampPolygon,
@@ -19,7 +23,7 @@ import {
   toggleWeaponSelection,
 } from "../src/controller-core";
 import { fixtureControllerMessages, fixtureLobby, fixtureScreenMessages } from "../src/fixtures";
-import { TEAM_COLORS, WEAPON_IDS, type LobbyMsg } from "../src/protocol";
+import { TEAM_COLORS, TEAM_NAMES, WEAPON_IDS, type LobbyMsg } from "../src/protocol";
 import { BLOOD_BULLET_COLORS, BULLET_COLORS } from "../src/render/bullets";
 
 function lobbyWithoutBloodMode(): LobbyMsg {
@@ -255,5 +259,25 @@ test("bloodRemapColor output never lands in the warm yellow/amber pixel band", (
       `BLOOD_BULLET_COLORS entry "${color}" is warm`,
     );
     assert.equal(bloodRemapColor(color), bloodRemapColor(color));
+  }
+});
+
+test("team identity is White vs Red in both skins", () => {
+  assert.deepEqual([...TEAM_NAMES], ["White", "Red"]);
+  assert.equal(TEAM_COLORS[0], "#f7f3ea");
+  assert.equal(TEAM_COLORS[1], "#d21f33");
+  assert.equal(bloodTeamName(0), "White");
+  assert.equal(bloodTeamName(1), "Red");
+  assert.equal(bloodTeamColor(0), "#f4f0ea");
+  assert.equal(bloodTeamColor(1), "#ff4057");
+  assert.equal(bloodRemapTeamText("Green wins the match!"), "White wins the match!");
+  assert.equal(bloodRemapTeamText("Purple takes the round!"), "Red takes the round!");
+  // Both team palettes stay out of the warm yellow/amber band.
+  for (const color of [...TEAM_COLORS, ...BLOOD_TEAM_COLORS]) {
+    const hex = color.slice(1);
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    assert.equal(r > 190 && g > 150 && b < 110, false, color);
   }
 });

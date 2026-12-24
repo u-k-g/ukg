@@ -11,6 +11,7 @@ import {
   strokeLine,
 } from "./common";
 import { bloodActiveIris, bloodCtx, setBloodActiveIris } from "./blood";
+import { bloodTeamColor } from "../blood-core";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -1271,6 +1272,7 @@ export interface DrawCharOptions {
   lookAngleDeg: number;
   blood?: boolean;
   active?: boolean;
+  team?: number;
 }
 
 export function drawCharacter(ctx: Ctx, charIndex: number, o: DrawCharOptions): void {
@@ -1280,6 +1282,22 @@ export function drawCharacter(ctx: Ctx, charIndex: number, o: DrawCharOptions): 
   if (o.blood) {
     ctx = bloodCtx(ctx);
     setBloodActiveIris(Boolean(o.active));
+  }
+  const pxH = Math.max(8, o.heightWorld * o.pxPerWorld);
+  const teamAccent =
+    o.team === 0 || o.team === 1
+      ? o.blood
+        ? bloodTeamColor(o.team)
+        : o.team === 0
+          ? "#fffaf0"
+          : "#d21f33"
+      : null;
+  if (teamAccent) {
+    // Soft team-colored halo behind the neighbor (White vs Red).
+    ctx.save();
+    ctx.globalAlpha *= o.blood ? 0.2 : 0.16;
+    fillEllipse(ctx, o.x, o.y, pxH * 0.52, pxH * 0.62, teamAccent);
+    ctx.restore();
   }
   ctx.save();
   ctx.translate(o.x, o.y);
@@ -1305,6 +1323,48 @@ export function drawCharacter(ctx: Ctx, charIndex: number, o: DrawCharOptions): 
     ctx.restore();
   }
   ctx.restore();
+  if (teamAccent) {
+    // Team ring at the feet + diamond marker above the head (ink-edged so
+    // White team reads clearly on the bright sky too).
+    const footY = o.y + pxH * 0.48;
+    const ringStroke = o.blood ? teamAccent : "#1d2a33";
+    ctx.save();
+    ctx.globalAlpha *= 0.92;
+    ctx.beginPath();
+    ctx.ellipse(o.x, footY, Math.max(9, pxH * 0.38), Math.max(3.5, pxH * 0.09), 0, 0, Math.PI * 2);
+    ctx.strokeStyle = ringStroke;
+    ctx.lineWidth = Math.max(2.4, pxH * 0.05);
+    ctx.stroke();
+    if (!o.blood) {
+      ctx.beginPath();
+      ctx.ellipse(
+        o.x,
+        footY,
+        Math.max(9, pxH * 0.38) - pxH * 0.05,
+        Math.max(3.5, pxH * 0.09) - pxH * 0.04,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.strokeStyle = teamAccent;
+      ctx.lineWidth = Math.max(1.6, pxH * 0.028);
+      ctx.stroke();
+    }
+    const my = o.y - pxH * 0.62;
+    const mr = Math.max(4, pxH * 0.075);
+    ctx.fillStyle = teamAccent;
+    ctx.strokeStyle = "#0a0a0a";
+    ctx.lineWidth = Math.max(1.4, pxH * 0.02);
+    ctx.beginPath();
+    ctx.moveTo(o.x, my - mr);
+    ctx.lineTo(o.x + mr, my);
+    ctx.lineTo(o.x, my + mr);
+    ctx.lineTo(o.x - mr, my);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
   if (o.blood) setBloodActiveIris(false);
 }
 

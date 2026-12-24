@@ -46,6 +46,7 @@ pub const ROLE_FENCE: u64 = 3
 pub const ROLE_BOUNCE: u64 = 4
 pub const ROLE_CART: u64 = 5
 pub const ROLE_OTHER: u64 = 6
+pub const ROLE_GROUND: u64 = 7
 
 // Shape codes
 pub const SHAPE_BOX: u64 = 0
@@ -143,11 +144,11 @@ pub fn badge_color(i: u64) -> str {
     match i % 8u64 {
         0u64 => "#f67c2b",
         1u64 => "#e5b800",
-        2u64 => "#4be359",
-        3u64 => "#31b8c4",
-        4u64 => "#5468e8",
-        5u64 => "#b24be3",
-        6u64 => "#e84bb4",
+        2u64 => "#39b8c4",
+        3u64 => "#4b7be8",
+        4u64 => "#e84bb4",
+        5u64 => "#d9a441",
+        6u64 => "#8a9bb0",
         _ => "#e04848",
     }
 }
@@ -235,15 +236,15 @@ pub const CHAR_COUNT: u64 = 9
 
 pub fn character_def(i: u64) -> CharacterDef {
     match i {
-        0u64 => CharacterDef { index: 0, id: "betty", name: "Betty", weaponId: "flamingo", weaponIndex: 0, bio: "Prize-winning lawn perfectionist; armed with ceramic pink lawn flamingos.", height: 2.0, width: 1.1 },
-        1u64 => CharacterDef { index: 1, id: "ron", name: "Ron", weaponId: "leafblower", weaponIndex: 1, bio: "Never met a leaf he couldn't blast into next door's yard.", height: 2.3, width: 1.3 },
-        2u64 => CharacterDef { index: 2, id: "hank", name: "Hank", weaponId: "boulder", weaponIndex: 2, bio: "Landscapes with a pickup truck and strong opinions about rocks.", height: 3.2, width: 1.8 },
-        3u64 => CharacterDef { index: 3, id: "pete", name: "Pete", weaponId: "citation", weaponIndex: 3, bio: "Self-appointed street captain with an obsessive ruler-straight arm.", height: 1.65, width: 1.05 },
-        4u64 => CharacterDef { index: 4, id: "chad", name: "Chad", weaponId: "skyrocket", weaponIndex: 4, bio: "Bought a permit for fireworks. Frame was not in the permit.", height: 2.2, width: 1.2 },
-        5u64 => CharacterDef { index: 5, id: "mort", name: "Mort", weaponId: "triples", weaponIndex: 5, bio: "Retired irrigation guy; three streams at once, by habit.", height: 2.5, width: 1.35 },
-        6u64 => CharacterDef { index: 6, id: "nora", name: "Nora", weaponId: "granola", weaponIndex: 6, bio: "Bakes for the block party; her granola clusters crunch dangerously.", height: 2.1, width: 1.25 },
-        7u64 => CharacterDef { index: 7, id: "gus", name: "Gus", weaponId: "squirrel", weaponIndex: 7, bio: "Feeds the backyard squirrels. They have formed a committee.", height: 2.2, width: 1.3 },
-        _ => CharacterDef { index: 8, id: "twins", name: "The Twins", weaponId: "drone", weaponIndex: 8, bio: "Two siblings sharing one very nosy quadcopter.", height: 2.0, width: 1.4 },
+        0u64 => CharacterDef { index: 0, id: "betty", name: "Betty", weaponId: "flamingo", weaponIndex: 0, bio: "Lawn perfectionist", height: 2.0, width: 1.1 },
+        1u64 => CharacterDef { index: 1, id: "ron", name: "Ron", weaponId: "leafblower", weaponIndex: 1, bio: "Leaf blower", height: 2.3, width: 1.3 },
+        2u64 => CharacterDef { index: 2, id: "hank", name: "Hank", weaponId: "boulder", weaponIndex: 2, bio: "Boulder", height: 3.2, width: 1.8 },
+        3u64 => CharacterDef { index: 3, id: "pete", name: "Pete", weaponId: "citation", weaponIndex: 3, bio: "Street captain", height: 1.65, width: 1.05 },
+        4u64 => CharacterDef { index: 4, id: "chad", name: "Chad", weaponId: "skyrocket", weaponIndex: 4, bio: "Fireworks", height: 2.2, width: 1.2 },
+        5u64 => CharacterDef { index: 5, id: "mort", name: "Mort", weaponId: "triples", weaponIndex: 5, bio: "Sprinklers", height: 2.5, width: 1.35 },
+        6u64 => CharacterDef { index: 6, id: "nora", name: "Nora", weaponId: "granola", weaponIndex: 6, bio: "Granola", height: 2.1, width: 1.25 },
+        7u64 => CharacterDef { index: 7, id: "gus", name: "Gus", weaponId: "squirrel", weaponIndex: 7, bio: "Squirrels", height: 2.2, width: 1.3 },
+        _ => CharacterDef { index: 8, id: "twins", name: "The Twins", weaponId: "drone", weaponIndex: 8, bio: "Drone twins", height: 2.0, width: 1.4 },
     }
 }
 
@@ -289,16 +290,16 @@ pub const WEAPON_SELFLAUNCH: u64 = 9
 
 pub fn weapon_def(i: u64) -> WeaponDef {
     match i {
-        0u64 => WeaponDef { index: 0, id: "flamingo", name: "Flamingo Fling", desc: "Launches a bouncy lawn flamingo. Pops on the fourth bounce!", bulletKind: 0, family: "flamingo", minPower: 0.0, maxPower: 80.0, torque: 35.0, dots: 20, predTime: 1.0, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
-        1u64 => WeaponDef { index: 1, id: "leafblower", name: "Leaf Blower Blast", desc: "Launches a high-pressure blast pod that bursts on impact.", bulletKind: 1, family: "leafblower", minPower: 0.0, maxPower: 80.0, torque: 0.0, dots: 20, predTime: 0.85, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
-        2u64 => WeaponDef { index: 2, id: "boulder", name: "Mulch Boulder", desc: "Hurls a heavy yard boulder that plows through structures.", bulletKind: 2, family: "boulder", minPower: 0.0, maxPower: 100.0, torque: 10.0, dots: 20, predTime: 0.8, fingerOffset: 3.5, needsAction: false, maxTaps: 0 },
-        3u64 => WeaponDef { index: 3, id: "citation", name: "Violation Notice", desc: "Fires a razor-flat citation dart that pierces straight through walls.", bulletKind: 3, family: "citation", minPower: 74.0, maxPower: 75.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: false, maxTaps: 0 },
-        4u64 => WeaponDef { index: 4, id: "skyrocket", name: "Skyrocket Loop", desc: "Flies straight, then loops in circles. Tap to straighten and slow down!", bulletKind: 4, family: "skyrocket", minPower: 50.0, maxPower: 50.0, torque: 0.0, dots: 20, predTime: 0.8, fingerOffset: 7.0, needsAction: true, maxTaps: 3 },
-        5u64 => WeaponDef { index: 5, id: "triples", name: "Triple Sprinkler", desc: "Hurls a giant water pod. Tap to split into three heavy droplets!", bulletKind: 5, family: "triples", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 8.5, needsAction: true, maxTaps: 1 },
-        6u64 => WeaponDef { index: 6, id: "granola", name: "Granola Cluster", desc: "Lobs a granola pod. Tap to burst it into bouncing granola bombs!", bulletKind: 7, family: "granola", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 4.0, needsAction: true, maxTaps: 1 },
-        7u64 => WeaponDef { index: 7, id: "squirrel", name: "Angry Squirrel", desc: "Hurls a squirrel. Tap up to three times to make it hop and drop nut bombs!", bulletKind: 9, family: "squirrel", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 20, predTime: 1.0, fingerOffset: 4.0, needsAction: true, maxTaps: 3 },
-        8u64 => WeaponDef { index: 8, id: "drone", name: "Nosey Drone", desc: "Flies over the yard and hovers back and forth. Tap to drop up to five packages!", bulletKind: 11, family: "drone", minPower: 20.0, maxPower: 70.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: true, maxTaps: 5 },
-        _ => WeaponDef { index: 9, id: "selflaunch", name: "Lawn Chair Launch", desc: "Strap into the patio cannon! One giant blast — and one less neighbor.", bulletKind: 14, family: "lawnchair", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 7, predTime: 1.3, fingerOffset: 14.5, needsAction: false, maxTaps: 0 },
+        0u64 => WeaponDef { index: 0, id: "flamingo", name: "Flamingo Fling", desc: "Bouncy flamingo", bulletKind: 0, family: "flamingo", minPower: 0.0, maxPower: 80.0, torque: 35.0, dots: 20, predTime: 1.0, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
+        1u64 => WeaponDef { index: 1, id: "leafblower", name: "Leaf Blower Blast", desc: "Blast pod", bulletKind: 1, family: "leafblower", minPower: 0.0, maxPower: 80.0, torque: 0.0, dots: 20, predTime: 0.85, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
+        2u64 => WeaponDef { index: 2, id: "boulder", name: "Mulch Boulder", desc: "Heavy boulder", bulletKind: 2, family: "boulder", minPower: 0.0, maxPower: 100.0, torque: 10.0, dots: 20, predTime: 0.8, fingerOffset: 3.5, needsAction: false, maxTaps: 0 },
+        3u64 => WeaponDef { index: 3, id: "citation", name: "Violation Notice", desc: "Piercing dart", bulletKind: 3, family: "citation", minPower: 74.0, maxPower: 75.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: false, maxTaps: 0 },
+        4u64 => WeaponDef { index: 4, id: "skyrocket", name: "Skyrocket Loop", desc: "Looping rocket", bulletKind: 4, family: "skyrocket", minPower: 50.0, maxPower: 50.0, torque: 0.0, dots: 20, predTime: 0.8, fingerOffset: 7.0, needsAction: true, maxTaps: 3 },
+        5u64 => WeaponDef { index: 5, id: "triples", name: "Triple Sprinkler", desc: "Split triple", bulletKind: 5, family: "triples", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 8.5, needsAction: true, maxTaps: 1 },
+        6u64 => WeaponDef { index: 6, id: "granola", name: "Granola Cluster", desc: "Burst granola", bulletKind: 7, family: "granola", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 4.0, needsAction: true, maxTaps: 1 },
+        7u64 => WeaponDef { index: 7, id: "squirrel", name: "Angry Squirrel", desc: "Hopping squirrel", bulletKind: 9, family: "squirrel", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 20, predTime: 1.0, fingerOffset: 4.0, needsAction: true, maxTaps: 3 },
+        8u64 => WeaponDef { index: 8, id: "drone", name: "Nosey Drone", desc: "Bomb drone", bulletKind: 11, family: "drone", minPower: 20.0, maxPower: 70.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: true, maxTaps: 5 },
+        _ => WeaponDef { index: 9, id: "selflaunch", name: "Lawn Chair Launch", desc: "Self launch", bulletKind: 14, family: "lawnchair", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 7, predTime: 1.3, fingerOffset: 14.5, needsAction: false, maxTaps: 0 },
     }
 }
 
@@ -379,7 +380,7 @@ pub fn bullet_def(k: u64) -> BulletDef {
         3u64 => BulletDef { kind: 3, id: "citation", family: "citation", soundBoom: "citation_hit", mass: 0.2, gravityScale: 0.05, linDrag: 0.0, angDrag: 0.0, shape: SHAPE_BOX, w: 2.5, h: 0.29, friction: 1.0, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 100000.0, maxBounces: -1, ttl: 6.4, sensor: true, explodesOnImpact: false },
         4u64 => BulletDef { kind: 4, id: "skyrocket", family: "skyrocket", soundBoom: "skyrocket_boom", mass: 0.1, gravityScale: 0.0, linDrag: 0.0, angDrag: 0.0, shape: SHAPE_BOX, w: 2.42, h: 1.2, friction: 1.0, restitution: 0.0, radius: 10.0, force: 9500.0, centerDamage: 210.0, hitPoints: 0.0, maxBounces: 0, ttl: 20.0, sensor: false, explodesOnImpact: true },
         5u64 => BulletDef { kind: 5, id: "tri_main", family: "triples", soundBoom: "triples_split", mass: 3.0, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 1.27, h: 1.27, friction: 0.7, restitution: 0.0, radius: 0.0, force: 1000.0, centerDamage: 0.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: false },
-        6u64 => BulletDef { kind: 6, id: "tri_mini", family: "triples", soundBoom: "triples_hit", mass: 0.6, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 0.5, h: 0.5, friction: 0.7, restitution: 0.0, radius: 4.0, force: 4500.0, centerDamage: 90.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
+        6u64 => BulletDef { kind: 6, id: "tri_mini", family: "triples", soundBoom: "triples_hit", mass: 1.5, gravityScale: 4.0, linDrag: 0.05, angDrag: 10.0, shape: SHAPE_CIRCLE, w: 0.5, h: 0.5, friction: 0.7, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 225.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: false },
         7u64 => BulletDef { kind: 7, id: "gran_main", family: "granola", soundBoom: "granola_boom", mass: 3.0, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 1.27, h: 1.27, friction: 0.7, restitution: 0.0, radius: 3.0, force: 850.0, centerDamage: 15.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
         8u64 => BulletDef { kind: 8, id: "gran_mini", family: "granola", soundBoom: "granola_mini_boom", mass: 0.05, gravityScale: 3.0, linDrag: 0.05, angDrag: 10.0, shape: SHAPE_CIRCLE, w: 0.54, h: 0.54, friction: 0.0, restitution: 0.9, radius: 3.0, force: 4500.0, centerDamage: 70.0, hitPoints: 1500.0, maxBounces: 1, ttl: 15.0, sensor: false, explodesOnImpact: true },
         9u64 => BulletDef { kind: 9, id: "squirrel", family: "squirrel", soundBoom: "squirrel_boom", mass: 0.4, gravityScale: 4.8, linDrag: 0.0, angDrag: 0.2, shape: SHAPE_CIRCLE, w: 1.21, h: 1.21, friction: 1.0, restitution: 0.0, radius: 8.0, force: 8500.0, centerDamage: 170.0, hitPoints: 0.0, maxBounces: 0, ttl: 8.0, sensor: false, explodesOnImpact: true },
@@ -410,10 +411,10 @@ pub const POWERUP_COUNT: u64 = 4
 
 pub fn powerup_def(i: u64) -> PowerupDef {
     match i {
-        0u64 => PowerupDef { index: 0, id: "fence", name: "Privacy Fence", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
-        1u64 => PowerupDef { index: 1, id: "bouncecastle", name: "Bounce House", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
-        2u64 => PowerupDef { index: 2, id: "hailstorm", name: "Insurance Hailstorm", durationTurns: 1, blockTurnEnd: true, canStack: true, dangerous: true },
-        _ => PowerupDef { index: 3, id: "upgrade", name: "Curb Appeal", durationTurns: 1, blockTurnEnd: false, canStack: false, dangerous: false },
+        0u64 => PowerupDef { index: 0, id: "fence", name: "FENCE!", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        1u64 => PowerupDef { index: 1, id: "bouncecastle", name: "BOUNCE!", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        2u64 => PowerupDef { index: 2, id: "hailstorm", name: "HAIL!", durationTurns: 1, blockTurnEnd: true, canStack: true, dangerous: true },
+        _ => PowerupDef { index: 3, id: "upgrade", name: "BOOST!", durationTurns: 1, blockTurnEnd: false, canStack: false, dangerous: false },
     }
 }
 
@@ -535,10 +536,10 @@ pub struct TutorialBanner {
 
 pub fn tutorial_banner(level: u64) -> TutorialBanner {
     match level {
-        0u64 => TutorialBanner { title: "Round 1: Learn the ropes", text: "Drag to aim, release to launch" },
-        1u64 => TutorialBanner { title: "Two-step launchers added!", text: "Tap your phone after launch to trigger them" },
-        2u64 => TutorialBanner { title: "All launchers unlocked!", text: "Time your taps to steer the special shots" },
-        _ => TutorialBanner { title: "25-second turns are now live", text: "Launch before the bar runs out" },
+        0u64 => TutorialBanner { title: "ROUND 1", text: "AIM" },
+        1u64 => TutorialBanner { title: "ROUND 2", text: "TAP" },
+        2u64 => TutorialBanner { title: "ROUND 3", text: "TAP" },
+        _ => TutorialBanner { title: "ROUND 4", text: "25s" },
     }
 }
 

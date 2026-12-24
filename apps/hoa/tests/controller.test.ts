@@ -27,6 +27,7 @@ import {
   toggleWeaponSelection,
 } from "../src/controller-core";
 import { hasFinderPatterns, makeQrMatrix } from "../src/qr";
+import { getTeamParam } from "../src/net";
 import {
   fixtureControllerMessages,
   fixtureLobby,
@@ -123,7 +124,7 @@ test("all viewIds apply and map to displayed views", () => {
       scoreA: 1,
       scoreB: 2,
       paused: view === "trigger",
-      winnerText: view === "roundended" || view === "gameended" ? "Green takes it!" : "",
+      winnerText: view === "roundended" || view === "gameended" ? "White wins!" : "",
       tutorialTitle: "Tutorial title",
       tutorialText: "Tutorial text",
       progression: 2,
@@ -132,7 +133,7 @@ test("all viewIds apply and map to displayed views", () => {
     assert.equal(displayedView(s), view === "menu" ? "lobby" : view, `view ${view}`);
     assert.equal(s.weaponId, "leafblower");
     assert.equal(s.weaponName, "Leaf Blower Blast");
-    assert.match(s.weaponDesc, /high-pressure blast pod/);
+    assert.match(s.weaponDesc, /blast pod/i);
     assert.equal(s.canKamikaze, view === "yourturn");
     assert.equal(s.timer, 17.5);
     assert.equal(s.scoreA, 1);
@@ -246,7 +247,7 @@ test("kamikaze two-tap confirm with expiry and reset", () => {
   let r = tapKamikaze(k, 1000);
   assert.equal(r.fire, false);
   assert.equal(r.mode, "arm");
-  assert.match(r.hint, /Tap again to confirm/);
+  assert.match(r.hint, /Confirm/);
   k = r.state;
   assert.equal(k.armedAt, 1000);
   // Second tap inside 3s fires exactly once.
@@ -285,7 +286,7 @@ test("action message builders match canonical shapes", () => {
   const longRename = renameMsg("x".repeat(40));
   assert.ok(longRename.t === "rename" && longRename.name.length === 16);
   assert.deepEqual(configMsg({ mode: "bo3" }), { t: "config", mode: "bo3" });
-  assert.deepEqual(configMsg({ stream: true }), { t: "config", stream: true });
+  assert.deepEqual(configMsg({ tutorial: true }), { t: "config", tutorial: true });
   assert.deepEqual(previewDirMsg("central", "up"), {
     t: "preview_layout",
     slot: "central",
@@ -295,8 +296,8 @@ test("action message builders match canonical shapes", () => {
 
 test("host presence banner and link badge text helpers", () => {
   assert.equal(hostBannerText("online"), "");
-  assert.match(hostBannerText("waiting"), /Waiting for big screen/);
-  assert.match(hostBannerText("offline"), /Big screen disconnected/);
+  assert.equal(hostBannerText("waiting"), "Waiting");
+  assert.equal(hostBannerText("offline"), "Offline");
   assert.equal(linkBadgeText("p2p", 4), "P2P · 4 ms");
   assert.equal(linkBadgeText("cloud", 23.4), "Cloud · 23 ms");
   assert.equal(linkBadgeText("p2p", null), "P2P");
@@ -432,4 +433,13 @@ test("fixtures cover screen/controller roles for required names", () => {
     assert.ok(state.id.length > 0);
     assert.ok(state.lobby);
   }
+});
+
+test("team deep-link query parsing accepts 0/white and 1/red", () => {
+  assert.equal(getTeamParam("?team=0"), 0);
+  assert.equal(getTeamParam("?team=1"), 1);
+  assert.equal(getTeamParam("?team=white"), 0);
+  assert.equal(getTeamParam("?team=red"), 1);
+  assert.equal(getTeamParam("?team=2"), null);
+  assert.equal(getTeamParam(""), null);
 });

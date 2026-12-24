@@ -39,7 +39,6 @@ priv fn jcheck_lobby(g: Game) fails { std.json.Bad } {
     assert c.str_or("room", "")? == g.room
     let mode = c.str_or("mode", "")?
     assert mode == "bo3" || mode == "bo5" || mode == "infinite"
-    let _ = c.bool_or("stream", false)?
     let _ = c.bool_or("mirror", false)?
     let _ = c.bool_or("tutorial", false)?
     let _ = c.str_or("masterId", "")?
@@ -211,8 +210,14 @@ test "lobby json schema and lobby state transitions" {
     assert c.str_or("joinPath", "")? == "/play?room=HOME"
     g.on_message("p1", "{\"t\":\"join_team\",\"team\":0}")
     let c2 = std.json.Cursor.new(g.lobby_json())
-    assert c2.bool_or("canStart", false)? == true
-    if c2.get_field("previewSlot")? is .Some(ps) {
+    assert c2.bool_or("canStart", true)? == false
+    g.on_message("p1", "{\"t\":\"start_game\"}")
+    assert g.phase == PHASE_LOBBY
+    g.on_message("p2", "{\"t\":\"join_team\",\"team\":1}")
+    let c2b = std.json.Cursor.new(g.lobby_json())
+    assert c2b.bool_or("canStart", false)? == true
+    let _ = c2
+    if c2b.get_field("previewSlot")? is .Some(ps) {
         assert ps.kind()? is .Null
     }
     g.set_layouts_selection("mansion", "mansion", "garden-maze")
@@ -301,7 +306,7 @@ test "controller view ids and schema across phases" {
     let v486 = jview(g, "p2")?
     assert v486 == "gameended"
     let ve = std.json.Cursor.new(g.controller_view_json("p2"))
-    assert ve.str_or("winnerText", "")? == "Green wins the match!"
+    assert ve.str_or("winnerText", "")? == "White wins!"
     assert ve.u64_or("scoreA", 0u64)? == 3u64
     // quit -> lobby again
     g.quit_match()

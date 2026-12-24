@@ -212,7 +212,6 @@ export function previewDirMsg(slot: "teamA" | "teamB" | "central", dir: PreviewD
 
 export function configMsg(partial: {
   mode?: "bo3" | "bo5" | "infinite";
-  stream?: boolean;
   mirror?: boolean;
   tutorial?: boolean;
   bloodMode?: boolean;
@@ -259,21 +258,21 @@ export function tapKamikaze(
         state: { armedAt: null, fired: true },
         fire: true,
         mode: "fire",
-        hint: "Lawn Chair away!",
+        hint: "Launch",
       };
     }
     return {
       state: { armedAt: now, fired: false },
       fire: false,
       mode: "expired",
-      hint: "Tap again to confirm Lawn Chair!",
+      hint: "Confirm",
     };
   }
   return {
     state: { armedAt: now, fired: false },
     fire: false,
     mode: "arm",
-    hint: "Tap again to confirm Lawn Chair!",
+    hint: "Confirm",
   };
 }
 
@@ -285,21 +284,21 @@ export function sortedWeapons(ids: readonly string[]): string[] {
 }
 
 export function playerCounts(lobby: LobbyMsg | null): {
-  green: number;
-  purple: number;
+  white: number;
+  red: number;
   humans: number;
 } {
-  if (!lobby) return { green: 0, purple: 0, humans: 0 };
-  let green = 0;
-  let purple = 0;
+  if (!lobby) return { white: 0, red: 0, humans: 0 };
+  let white = 0;
+  let red = 0;
   let humans = 0;
   for (const p of lobby.players) {
     if (p.ai) continue;
     humans++;
-    if (p.team === 0) green++;
-    else if (p.team === 1) purple++;
+    if (p.team === 0) white++;
+    else if (p.team === 1) red++;
   }
-  return { green, purple, humans };
+  return { white, red, humans };
 }
 
 // ---------- Transport status helpers ----------
@@ -308,8 +307,8 @@ export type HostStatus = "online" | "waiting" | "offline";
 export type LinkTransport = "p2p" | "cloud";
 
 export function hostBannerText(status: HostStatus): string {
-  if (status === "waiting") return "Waiting for big screen to open this room…";
-  if (status === "offline") return "Big screen disconnected — waiting for host to return…";
+  if (status === "waiting") return "Waiting";
+  if (status === "offline") return "Offline";
   return "";
 }
 

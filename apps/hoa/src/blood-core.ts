@@ -298,3 +298,26 @@ export function bloodToggle(current: boolean | undefined): { next: boolean; msg:
   const next = !current;
   return { next, msg: { t: "config", bloodMode: next } };
 }
+
+// ---------- Blood Mode team identity: White (team 0) vs Red (team 1) ----------
+
+export const BLOOD_TEAM_NAMES = ["White", "Red"] as const;
+export const BLOOD_TEAM_COLORS = ["#f4f0ea", "#ff4057"] as const;
+
+export function bloodTeamName(team: number): string {
+  return team === 1 ? BLOOD_TEAM_NAMES[1] : BLOOD_TEAM_NAMES[0];
+}
+
+export function bloodTeamColor(team: number): string {
+  return team === 1 ? BLOOD_TEAM_COLORS[1] : BLOOD_TEAM_COLORS[0];
+}
+
+// Purely visual text mapping for Blood Mode: core winner/banner strings keep
+// Green/Purple gameplay identity, while the skin shows White/Red.
+export function bloodRemapTeamText(text: string): string {
+  return String(text ?? "")
+    .replace(/\bGREEN\b/g, "WHITE")
+    .replace(/\bPURPLE\b/g, "RED")
+    .replace(/\bGreen\b/g, "White")
+    .replace(/\bPurple\b/g, "Red");
+}

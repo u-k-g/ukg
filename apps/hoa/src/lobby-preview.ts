@@ -50,8 +50,8 @@ export const MATERIAL_INDEX: Readonly<Record<string, number>> = {
 };
 
 export function previewSlotLabel(slot: LayoutSlot): string {
-  if (slot === "teamA") return "Green House";
-  if (slot === "teamB") return "Purple House";
+  if (slot === "teamA") return "White House";
+  if (slot === "teamB") return "Red House";
   return "Middle";
 }
 

@@ -368,13 +368,13 @@ function charRow(
 function baseSnapshot(overrides: Partial<SnapshotMsg> = {}): SnapshotMsg {
   const bodies = buildBodies();
   const chars = [
-    // Team 0 (Green) living neighbors, active Betty aiming.
+    // Team 0 (White) living neighbors, active Betty aiming.
     charRow("ron", -30.5, -40.3, 0, 1, 0, 0, 0),
     charRow("betty", -27.2, -40.65, 0, 1, 1, 0, 1),
     charRow("hank", -23.6, -40.0, 0, 1, 8, 0, 0),
     charRow("pete", -20.6, -40.75, 0, 1, 0, 0, 0),
     charRow("nora", -34.6, -40.55, 0, 1, 5, 0, 0),
-    // Team 1 (Purple) living neighbors.
+    // Team 1 (Red) living neighbors.
     charRow("twins", 20.6, -40.55, 0, -1, 0, 1, 0),
     charRow("mort", 23.8, -40.3, 0, -1, 3, 1, 0),
     charRow("gus", 27.2, -40.45, 0, -1, 7, 1, 0),
@@ -522,8 +522,8 @@ export function fixtureSnapshot(kind: string): SnapshotMsg {
       timer: 0,
       countdown: 0,
       banner: {
-        title: "Green takes the round!",
-        sub: "Betty popped the last crate with a flamingo",
+        title: "White wins!",
+        sub: "",
         kind: "winner",
       },
     });
@@ -568,12 +568,12 @@ export function fixtureSnapshot(kind: string): SnapshotMsg {
   if (kind === "banner") {
     return baseSnapshot({
       banner: {
-        title: "Insurance Hailstorm!",
-        sub: "Hail hits everyone on the block",
+        title: "HAIL!",
+        sub: "",
         kind: "powerup",
       },
-      tutorialTitle: "All launchers unlocked!",
-      tutorialText: "Time your taps to steer the special shots",
+      tutorialTitle: "ROUND 3",
+      tutorialText: "TAP",
     });
   }
   if (kind === "gameEnd") {
@@ -582,8 +582,8 @@ export function fixtureSnapshot(kind: string): SnapshotMsg {
       scoreA: 3,
       scoreB: 1,
       banner: {
-        title: "Green wins the series!",
-        sub: "The block is safe... for now",
+        title: "White wins!",
+        sub: "",
         kind: "winner",
       },
     });
@@ -664,7 +664,6 @@ export function fixtureLobby(): LobbyMsg {
     phase: "lobby",
     room: "HOME",
     mode: "bo5",
-    stream: false,
     mirror: false,
     tutorial: false,
     masterId: "p1",
@@ -695,7 +694,7 @@ function view(partial: Partial<ViewMsg> & { view: ViewMsg["view"] }): ViewMsg {
     team: 0,
     weaponId: "flamingo",
     weaponName: "Flamingo Fling",
-    weaponDesc: "Launches a bouncy lawn flamingo. Pops on the fourth bounce!",
+    weaponDesc: "Bounces four times",
     canKamikaze: false,
     timer: 18,
     scoreA: 0,
@@ -735,7 +734,7 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "yourturn",
           weaponId: "flamingo",
           weaponName: "Flamingo Fling",
-          weaponDesc: "Launches a bouncy lawn flamingo. Pops on the fourth bounce!",
+          weaponDesc: "Bounces four times",
           canKamikaze: true,
           timer: 18,
           scoreA: 1,
@@ -749,7 +748,7 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "trigger",
           weaponId: "skyrocket",
           weaponName: "Skyrocket Loop",
-          weaponDesc: "Flies straight, then loops in circles. Tap to straighten and slow down!",
+          weaponDesc: "Straight, then loops",
           timer: 9,
           scoreA: 1,
           scoreB: 1,
@@ -770,7 +769,7 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "roundended",
           scoreA: 2,
           scoreB: 1,
-          winnerText: "Green takes the round!",
+          winnerText: "White wins!",
           timer: 0,
         }),
       ];
@@ -783,7 +782,7 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "gameended",
           scoreA: 3,
           scoreB: 1,
-          winnerText: "Green wins the series!",
+          winnerText: "White wins!",
           timer: 0,
         }),
       ];
@@ -804,8 +803,8 @@ export function fixtureScreenMessages(kind: string): ServerMsg[] {
           weaponId: "boulder",
           weaponName: "Mulch Boulder",
           banner: {
-            title: "Preview: Driveway Ramp",
-            sub: "Middle layout — host is choosing on a phone",
+            title: "PREVIEW",
+            sub: "",
             kind: "info",
           },
         }),

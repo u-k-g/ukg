@@ -15,13 +15,22 @@
       <div id="fixture-badge" class="float-pill hidden">OFFLINE DEMO</div>
       <button id="sound-badge" class="float-pill hidden" type="button">TAP FOR SOUND</button>
       <button id="mute-btn" class="float-pill" type="button">SOUND ON</button>
+      <button id="pause-btn" class="float-pill hidden" type="button" aria-label="Pause match" aria-pressed="false">II · PAUSE</button>
       <div id="lobby-overlay" class="overlay hidden"></div>
       <div id="end-overlay" class="overlay hidden"></div>
+      <div id="pause-overlay" class="overlay pause-overlay hidden" role="dialog" aria-modal="true" aria-label="Paused" aria-hidden="true">
+        <div class="pause-panel">
+          <h2 class="pause-title">PAUSED</h2>
+          <div class="pause-actions">
+            <button class="btn primary" id="pause-resume" type="button">Resume</button>
+            <button class="btn" id="pause-quit" type="button">Quit</button>
+          </div>
+        </div>
+      </div>
       <div id="replaced-overlay" class="replaced-overlay hidden" role="dialog" aria-live="polite">
         <div class="replaced-panel">
-          <h2 class="replaced-title">Another tab is hosting this room</h2>
-          <p class="replaced-note">This tab paused its game ticks so both tabs do not fight over the room.</p>
-          <button id="take-back-btn" class="btn primary" type="button">Take back hosting</button>
+          <h2 class="replaced-title">Another tab is hosting</h2>
+          <button id="take-back-btn" class="btn primary" type="button">Take back</button>
         </div>
       </div>
     </div>

@@ -3,18 +3,18 @@
 
 export type Team = 0 | 1;
 
-export const TEAM_NAMES: readonly string[] = ["Green", "Purple"];
-export const TEAM_COLORS: readonly string[] = ["#3fae3a", "#8e3cc9"];
-export const TEAM_DARK: readonly string[] = ["#2b7f28", "#632a9c"];
-export const TEAM_LIGHT: readonly string[] = ["#dff3da", "#ecdcf7"];
+export const TEAM_NAMES: readonly string[] = ["White", "Red"];
+export const TEAM_COLORS: readonly string[] = ["#f7f3ea", "#d21f33"];
+export const TEAM_DARK: readonly string[] = ["#232a33", "#8e1322"];
+export const TEAM_LIGHT: readonly string[] = ["#ffffff", "#fde3e6"];
 export const PLAYER_COLORS: readonly string[] = [
   "#f67c2b",
   "#e5b800",
-  "#4be359",
-  "#31b8c4",
-  "#5468e8",
-  "#b24be3",
+  "#39b8c4",
+  "#4b7be8",
   "#e84bb4",
+  "#d9a441",
+  "#8a9bb0",
   "#e04848",
 ];
 
@@ -37,7 +37,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "betty",
     name: "Betty",
     defaultWeapon: "flamingo",
-    bio: "Prize-winning lawn perfectionist; armed with ceramic pink lawn flamingos.",
+    bio: "Lawn perfectionist",
     height: 2.0,
     width: 1.1,
   },
@@ -45,7 +45,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "ron",
     name: "Ron",
     defaultWeapon: "leafblower",
-    bio: "Never met a leaf he couldn't blast into next door's yard.",
+    bio: "Leaf blower",
     height: 2.3,
     width: 1.3,
   },
@@ -53,7 +53,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "hank",
     name: "Hank",
     defaultWeapon: "boulder",
-    bio: "Landscapes with a pickup truck and strong opinions about rocks.",
+    bio: "Boulder",
     height: 3.2,
     width: 1.8,
   },
@@ -61,7 +61,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "pete",
     name: "Pete",
     defaultWeapon: "citation",
-    bio: "Self-appointed street captain with an obsessive ruler-straight arm.",
+    bio: "Street captain",
     height: 1.65,
     width: 1.05,
   },
@@ -69,7 +69,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "chad",
     name: "Chad",
     defaultWeapon: "skyrocket",
-    bio: "Bought a permit for fireworks. Frame was not in the permit.",
+    bio: "Fireworks",
     height: 2.2,
     width: 1.2,
   },
@@ -77,7 +77,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "mort",
     name: "Mort",
     defaultWeapon: "triples",
-    bio: "Retired irrigation guy; three streams at once, by habit.",
+    bio: "Sprinklers",
     height: 2.5,
     width: 1.35,
   },
@@ -85,7 +85,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "nora",
     name: "Nora",
     defaultWeapon: "granola",
-    bio: "Bakes for the block party; her granola clusters crunch dangerously.",
+    bio: "Granola",
     height: 2.1,
     width: 1.25,
   },
@@ -93,7 +93,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "gus",
     name: "Gus",
     defaultWeapon: "squirrel",
-    bio: "Feeds the backyard squirrels. They have formed a committee.",
+    bio: "Squirrels",
     height: 2.2,
     width: 1.3,
   },
@@ -101,7 +101,7 @@ export const CHARACTERS: readonly CharacterDef[] = [
     id: "twins",
     name: "The Twins",
     defaultWeapon: "drone",
-    bio: "Two siblings sharing one very nosy quadcopter.",
+    bio: "Drone twins",
     height: 2.0,
     width: 1.4,
   },
@@ -133,52 +133,52 @@ export const WEAPONS: Readonly<Record<string, WeaponDef>> = {
   flamingo: {
     id: "flamingo",
     name: "Flamingo Fling",
-    desc: "Launches a bouncy lawn flamingo. Pops on the fourth bounce!",
+    desc: "Bouncy flamingo",
   },
   leafblower: {
     id: "leafblower",
     name: "Leaf Blower Blast",
-    desc: "Launches a high-pressure blast pod that bursts on impact.",
+    desc: "Blast pod",
   },
   boulder: {
     id: "boulder",
     name: "Mulch Boulder",
-    desc: "Hurls a heavy yard boulder that plows through structures.",
+    desc: "Heavy boulder",
   },
   citation: {
     id: "citation",
     name: "Violation Notice",
-    desc: "Fires a razor-flat citation dart that pierces straight through walls.",
+    desc: "Piercing dart",
   },
   skyrocket: {
     id: "skyrocket",
     name: "Skyrocket Loop",
-    desc: "Flies straight, then loops in circles. Tap to straighten and slow down!",
+    desc: "Looping rocket",
   },
   triples: {
     id: "triples",
     name: "Triple Sprinkler",
-    desc: "Hurls a giant water pod. Tap to split into three heavy droplets!",
+    desc: "Split triple",
   },
   granola: {
     id: "granola",
     name: "Granola Cluster",
-    desc: "Lobs a granola pod. Tap to burst it into bouncing granola bombs!",
+    desc: "Burst granola",
   },
   squirrel: {
     id: "squirrel",
     name: "Angry Squirrel",
-    desc: "Hurls a squirrel. Tap up to three times to make it hop and drop nut bombs!",
+    desc: "Hopping squirrel",
   },
   drone: {
     id: "drone",
     name: "Nosey Drone",
-    desc: "Flies over the yard and hovers back and forth. Tap to drop up to five packages!",
+    desc: "Bomb drone",
   },
   selflaunch: {
     id: "selflaunch",
     name: "Lawn Chair Launch",
-    desc: "Strap into the patio cannon! One giant blast — and one less neighbor.",
+    desc: "Self launch",
   },
 };
 
@@ -422,7 +422,6 @@ export interface StartGameMsg {
 export interface ConfigMsg {
   t: "config";
   mode?: "bo3" | "bo5" | "infinite";
-  stream?: boolean;
   mirror?: boolean;
   tutorial?: boolean;
   bloodMode?: boolean;
@@ -493,6 +492,10 @@ export interface LocalJoinMsg {
   team?: Team;
 }
 
+export interface LocalLeaveMsg {
+  t: "local_leave";
+}
+
 export type ClientMsg =
   | HelloMsg
   | JoinTeamMsg
@@ -511,7 +514,8 @@ export type ClientMsg =
   | NextRoundMsg
   | QuitMatchMsg
   | PingMsg
-  | LocalJoinMsg;
+  | LocalJoinMsg
+  | LocalLeaveMsg;
 
 // ---- Server -> Client messages ----
 
@@ -537,7 +541,6 @@ export interface LobbyMsg {
   phase: LobbyPhase;
   room: string;
   mode: GameMode;
-  stream: boolean;
   mirror: boolean;
   tutorial: boolean;
   masterId: string;

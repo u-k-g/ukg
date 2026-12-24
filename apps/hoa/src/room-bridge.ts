@@ -92,11 +92,6 @@ export class RoomBridge {
   private lastLobbyStr = "";
   private accumulator = 0;
 
-  private localJoined = false;
-  private localPlayerAdded = false;
-  private localPlayerId = "";
-  private readonly localScreenId = "local-screen";
-
   constructor(deps: RoomBridgeDeps) {
     this.core = deps.core;
     this.opts = deps.opts;
@@ -292,29 +287,31 @@ export class RoomBridge {
       return;
     }
     if (t === "hello") return;
-
-    if (t === "local_join") {
-      this.handleLocalJoin(msg);
-      return;
-    }
-    if (t === "start_solo") {
-      this.handleLocalStartSolo();
-      return;
-    }
-    if (t === "start_game") {
-      this.handleLocalStartGame();
-      return;
-    }
-    if (t === "aim") {
-      this.handleLocalAim(msg);
-      return;
-    }
-    if (t === "trigger" || t === "kamikaze") {
-      this.handleLocalAction(t, msg);
+    // The TV is a passive QR / game display. It cannot join as a player,
+    // start matches, aim, trigger, or toggle lobby settings.
+    if (
+      t === "local_join" ||
+      t === "local_leave" ||
+      t === "start_game" ||
+      t === "start_solo" ||
+      t === "aim" ||
+      t === "trigger" ||
+      t === "kamikaze"
+    ) {
       return;
     }
     if (t === "config") {
       this.handleLocalConfig(msg);
+      return;
+    }
+    if (t === "pause") {
+      // The big screen may pause/resume from its own UI or the Escape key
+      // regardless of which phone currently owns master.
+      const clean = stripKeys(msg, ["fromScreen"]);
+      this.lobbyDirty = true;
+      const reply = this.forwardToCore("__screen__", clean);
+      if (reply) this.deliverLocalReply(reply);
+      this.flushLobbyIfDirty();
       return;
     }
     if (!ADMIN_TYPES.has(t)) return;
@@ -327,90 +324,8 @@ export class RoomBridge {
     this.flushLobbyIfDirty();
   }
 
-  private ensureLocalPlayer(): void {
-    if (this.localPlayerAdded) return;
-    this.core.addPlayer(this.localScreenId, "This Screen");
-    this.localPlayerAdded = true;
-    this.localPlayerId = this.localScreenId;
-    this.lobbyDirty = true;
-  }
-
-  private handleLocalJoin(msg: Record<string, unknown>): void {
-    const team = msg.team === 1 ? 1 : 0;
-    this.ensureLocalPlayer();
-    this.localJoined = true;
-    const reply = this.forwardToCore(this.localPlayerId, { t: "join_team", team });
-    if (reply) this.deliverLocalReply(reply);
-    this.lobbyDirty = true;
-    this.flushLobbyIfDirty();
-  }
-
-  /**
-   * Pick a team for the local screen: keep its current team, otherwise the
-   * side with fewer humans (Green on ties).
-   */
-  private joinLocalToOpenTeam(): void {
-    this.ensureLocalPlayer();
-    const L = this.readCoreLobby();
-    const players = Array.isArray(L.players) ? (L.players as Array<Record<string, unknown>>) : [];
-    const me = players.find((p) => p.id === this.localScreenId);
-    if (me && typeof me.team === "number" && me.team >= 0) {
-      this.localJoined = true;
-      return;
-    }
-    let green = 0;
-    let purple = 0;
-    for (const p of players) {
-      if (p.ai === true || p.id === this.localScreenId) continue;
-      if (p.team === 0) green++;
-      else if (p.team === 1) purple++;
-    }
-    const team = green <= purple ? 0 : 1;
-    this.localJoined = true;
-    const reply = this.forwardToCore(this.localPlayerId, { t: "join_team", team });
-    if (reply) this.deliverLocalReply(reply);
-    this.lobbyDirty = true;
-  }
-
-  private handleLocalStartSolo(): void {
-    // Solo always belongs to the big screen: ensure local-screen exists and
-    // joins team 0, then make it the solo owner even when phones are present.
-    this.ensureLocalPlayer();
-    this.localJoined = true;
-    this.forwardToCore(this.localPlayerId, { t: "join_team", team: 0 });
-    this.lobbyDirty = true;
-    const reply = this.forwardToCore(this.localPlayerId, { t: "start_solo" });
-    if (reply) this.deliverLocalReply(reply);
-    this.flushLobbyIfDirty();
-  }
-
-  private handleLocalStartGame(): void {
-    this.joinLocalToOpenTeam();
-    const masterId = this.currentMasterId();
-    const pid = masterId !== "" ? masterId : this.localPlayerId || this.localScreenId;
-    const reply = this.forwardToCore(pid, { t: "start_game" });
-    if (reply) this.deliverLocalReply(reply);
-    this.flushLobbyIfDirty();
-  }
-
-  private handleLocalAim(msg: Record<string, unknown>): void {
-    if (!this.screenMayControl()) return;
-    const pid = this.localJoined ? this.localPlayerId : this.adminPlayerId();
-    const clean = stripKeys(msg, ["fromScreen"]);
-    this.forwardToCore(pid, clean);
-  }
-
-  private handleLocalAction(t: string, msg: Record<string, unknown>): void {
-    if (!this.screenMayControl()) return;
-    const pid = this.localJoined ? this.localPlayerId : this.adminPlayerId();
-    const clean = stripKeys(msg, ["fromScreen"]);
-    this.lobbyDirty = true;
-    const reply = this.forwardToCore(pid, { ...clean, t });
-    if (reply) this.deliverLocalReply(reply);
-    this.flushLobbyIfDirty();
-  }
-
   private handleLocalConfig(msg: Record<string, unknown>): void {
+    // Legacy dev/debug path; normal Blood Mode toggling lives on master phone.
     let changed = false;
     if (typeof msg.bloodMode === "boolean") {
       const next = msg.bloodMode;
@@ -426,30 +341,9 @@ export class RoomBridge {
     else this.flushLobbyIfDirty();
   }
 
-  /** Public gate used by the big-screen input overlay during aim. */
+  /** Big-screen local aim/trigger is disabled: phones control all gameplay. */
   canLocalControl(): boolean {
-    return this.screenMayControl();
-  }
-
-  private screenMayControl(): boolean {
-    if (this.localPlayerAdded) {
-      // Revalidate against the core's authoritative view for the local player
-      // instead of trusting cached phone views.
-      try {
-        const raw = this.core.viewJson(this.localScreenId);
-        const view = parseObject(raw);
-        const v = view && typeof view.view === "string" ? view.view : "";
-        return v === "yourturn" || v === "trigger";
-      } catch {
-        return false;
-      }
-    }
-    // No local player: avoid hijacking a phone's active turn.
-    for (const view of this.lastViewObj.values()) {
-      const viewId = typeof view.view === "string" ? view.view : "";
-      if (viewId === "yourturn" || viewId === "trigger") return false;
-    }
-    return true;
+    return false;
   }
 
   // ---------- Frame tick ----------
@@ -574,13 +468,11 @@ export class RoomBridge {
   }
 
   private adminPlayerId(): string {
-    if (this.localJoined) return this.localPlayerId;
     const masterId = this.currentMasterId();
     if (masterId !== "") return masterId;
-    // No human master remains (e.g. all phones left on the end overlay):
-    // promote the local screen player so Next Round / Quit / pause still work.
-    this.ensureLocalPlayer();
-    return this.localPlayerId;
+    // No phone master remains (e.g. all phones left on the end overlay):
+    // route host display actions as the synthetic screen id; never add a player.
+    return "__screen__";
   }
 
   private forwardToCore(playerId: string, msg: Record<string, unknown>): string {

@@ -7,7 +7,6 @@ import {
   WEAPONS,
   WEAPON_IDS,
   layoutName,
-  modeLabel,
   type LayoutSlot,
   type PreviewDir,
   type ServerMsg,
@@ -35,10 +34,23 @@ import {
   type PageId,
 } from "./controller-core";
 import { AimThrottle, aimDegree, CANCEL_DISTANCE } from "./aim-core";
-import { Net, getBloodParam, getFixtureParam, getRoomParam, type NetLinkStatus } from "./net";
+import {
+  Net,
+  getBloodParam,
+  getFixtureParam,
+  getRoomParam,
+  getTeamParam,
+  type NetLinkStatus,
+} from "./net";
 import { fixtureControllerMessages } from "./fixtures";
 import { drawHeadPortrait } from "./render/characters";
-import { BLOOD_COLORS, applyForcedBlood, bloodToggle } from "./blood-core";
+import {
+  BLOOD_COLORS,
+  applyForcedBlood,
+  bloodRemapTeamText,
+  bloodTeamColor,
+  bloodToggle,
+} from "./blood-core";
 import { paintAllBloodDrops } from "./render/blood";
 
 const WEAPON_CHAR: Record<string, string> = {};
@@ -98,6 +110,29 @@ let cleanupView: (() => void) | null = null;
 let toastTimer = 0;
 let hostStatus: HostStatus = "online";
 let linkStatus: NetLinkStatus = { transport: "cloud", rttMs: null };
+// Deep link ?team=0|1 auto-joins once the server welcomes this controller.
+let pendingTeam: 0 | 1 | null = getTeamParam();
+let autoJoinSent = false;
+
+function teamDisplayName(team: number): string {
+  return team === 0 || team === 1 ? TEAM_NAMES[team]! : "Spectator";
+}
+
+function teamDisplayColor(team: number, blood: boolean): string {
+  if (team !== 0 && team !== 1) return "#52606d";
+  return blood ? bloodTeamColor(team) : TEAM_COLORS[team]!;
+}
+
+function shownText(text: string): string {
+  // Core strings are already White/Red; remap keeps legacy fixtures clean too.
+  return bloodRemapTeamText(text);
+}
+
+function slotLabel(slot: LayoutSlot): string {
+  if (slot === "teamA") return `${teamDisplayName(0)} House`;
+  if (slot === "teamB") return `${teamDisplayName(1)} House`;
+  return "Middle";
+}
 
 const net = new Net({
   role: "controller",
@@ -165,6 +200,23 @@ function handleServerMessage(msg: ServerMsg): void {
     return;
   }
   state = applyServerMessage(state, msg);
+  if (msg.t === "welcome") {
+    if (pendingTeam !== null && !autoJoinSent) {
+      autoJoinSent = true;
+      const team = pendingTeam;
+      state = { ...state, team };
+      net.send(joinTeamMsg(team));
+    }
+  }
+  if (msg.t === "lobby" && pendingTeam !== null) {
+    const me = state.id ? msg.players.find((p) => p.id === state.id) : undefined;
+    if (me && me.team === pendingTeam) {
+      pendingTeam = null;
+    } else {
+      // Keep the optimistic selection until the server lobby reflects it.
+      state = { ...state, team: pendingTeam };
+    }
+  }
   if (msg.t === "hud") {
     updateLive();
     return;
@@ -192,13 +244,19 @@ function currentTeam(): number {
   return state.team === 0 || state.team === 1 ? state.team : -1;
 }
 
+function showScorebar(view: string): boolean {
+  const lobby = state.lobby;
+  return (
+    isPlayingView(view) ||
+    (lobby?.phase === "playing" &&
+      !["lobby", "settings", "weapons", "structures", "roundended", "gameended"].includes(view))
+  );
+}
+
 function topbarHtml(view: string): string {
   const lobby = state.lobby;
   const blood = Boolean(state.lobby?.bloodMode);
-  const showScore =
-    isPlayingView(view) ||
-    (lobby?.phase === "playing" &&
-      !["lobby", "settings", "weapons", "structures", "roundended", "gameended"].includes(view));
+  const showScore = showScorebar(view);
   const canPause =
     state.isMaster && !state.paused && (isPlayingView(view) || lobby?.phase === "playing");
   const rtt = `<span class="rtt-tag${fixture ? "" : " link-badge"}" id="rtt-tag"></span>`;
@@ -229,94 +287,74 @@ function topbarHtml(view: string): string {
   `;
 }
 
-function tutorialStripHtml(): string {
-  if (!state.tutorialTitle) return "";
-  return `<div class="tutorial-strip">${esc(state.tutorialTitle)}<span>${esc(state.tutorialText)}</span></div>`;
-}
-
 function lobbyHtml(): string {
   const lobby = state.lobby;
   if (!lobby) {
     return `
       <main class="view wait-view">
         <div class="wait-card">
-          <div class="wait-mark">…</div>
-          <h1>Joining room ${esc(state.room)}…</h1>
-          <p>${state.connected ? "Waiting for the host." : "Connecting to the big screen."}</p>
+          <h1>JOIN</h1>
+          <p>${esc(state.room)}</p>
         </div>
       </main>
     `;
   }
   const counts = playerCounts(lobby);
   const team = currentTeam();
-  const greenNames = lobby.players.filter((p) => !p.ai && p.team === 0).map((p) => p.name);
-  const purpleNames = lobby.players.filter((p) => !p.ai && p.team === 1).map((p) => p.name);
-  const roster = (names: string[]): string =>
-    names.length > 0 ? names.map((n) => esc(n)).join(", ") : "Open — join this side!";
+  const mode = lobby.mode === "bo3" ? "BO3" : lobby.mode === "infinite" ? "INF" : "BO5";
   const chips = `
     <div class="chips">
-      <span class="chip yellow">ROOM ${esc(lobby.room || state.room)}</span>
-      <span class="chip">MODE ${esc(modeLabel(lobby.mode))}</span>
-      <span class="chip ${lobby.stream ? "green" : ""}">Stream ${lobby.stream ? "On" : "Off"}</span>
-      <span class="chip ${lobby.mirror ? "green" : ""}">Mirror ${lobby.mirror ? "On" : "Off"}</span>
-      <span class="chip ${lobby.tutorial ? "green" : ""}">Tutorial ${lobby.tutorial ? "On" : "Off"}</span>
-      <span class="chip">Launchers ${lobby.weapons.length}/9</span>
-      <span class="chip green">Green: ${esc(layoutName(lobby.layouts.teamA))}</span>
-      <span class="chip">Middle: ${esc(layoutName(lobby.layouts.central))}</span>
-      <span class="chip purple">Purple: ${esc(layoutName(lobby.layouts.teamB))}</span>
-      <span class="chip ${lobby.bloodMode ? "blood on" : "blood"}">Blood Mode ${lobby.bloodMode ? "On" : "Off"}</span>
+      <span class="chip yellow">${esc(lobby.room || state.room)}</span>
+      <span class="chip">${mode}</span>
+      <span class="chip ${lobby.mirror ? "on" : ""}">Mirror ${lobby.mirror ? "On" : "Off"}</span>
+      <span class="chip ${lobby.tutorial ? "on" : ""}">Tutorial ${lobby.tutorial ? "On" : "Off"}</span>
+      <span class="chip ${lobby.bloodMode ? "blood on" : "blood"}">Blood ${lobby.bloodMode ? "On" : "Off"}</span>
+      <span class="chip">${lobby.weapons.length}/9</span>
+      <span class="chip team-white">${esc(teamDisplayName(0))} ${esc(layoutName(lobby.layouts.teamA))}</span>
+      <span class="chip team-red">${esc(teamDisplayName(1))} ${esc(layoutName(lobby.layouts.teamB))}</span>
+      <span class="chip">Mid ${esc(layoutName(lobby.layouts.central))}</span>
     </div>
   `;
   const right = state.isMaster
     ? `
       <section class="card">
-        <h2 class="card-title">Host Panel</h2>
         ${chips}
         <div class="master-panel">
           <div class="nav-row">
             <button class="btn" data-nav="settings" type="button">Settings</button>
-            <button class="btn" data-nav="weapons" type="button">Launchers</button>
+            <button class="btn" data-nav="weapons" type="button">Weapons</button>
             <button class="btn" data-nav="structures" type="button">Layouts</button>
           </div>
           <div class="action-row">
-            <button class="btn primary" id="start-match" type="button" ${lobby.canStart ? "" : "disabled"}>Start Match</button>
-            <button class="btn purple" id="start-solo" type="button">Solo vs AI</button>
+            <button class="btn primary" id="start-match" type="button" ${lobby.canStart ? "" : "disabled"}>Start</button>
+            <button class="btn red" id="start-solo" type="button">Solo</button>
           </div>
         </div>
       </section>
     `
     : `
       <section class="card">
-        <h2 class="card-title">Room Settings</h2>
-        ${chips}
-        <div class="waiting-box">
-          Waiting for host…
-          <span>${team === 0 ? "You're on Green." : team === 1 ? "You're on Purple." : "Pick a side to join a team."}</span>
-        </div>
+        <div class="waiting-box">Waiting<span>${team === 0 || team === 1 ? esc(teamDisplayName(team)) : ""}</span></div>
       </section>
     `;
   return `
     <main class="view lobby-view">
       <div class="lobby-cols">
         <section class="card">
-          <h2 class="card-title">Pick Your Side</h2>
           <div class="team-buttons">
-            <button class="team-btn green ${team === 0 ? "selected" : ""}" data-team="0" type="button">
-              <span class="team-name">GREEN</span>
-              <span class="team-count">${counts.green} ${counts.green === 1 ? "neighbor" : "neighbors"}</span>
+            <button class="team-btn white ${team === 0 ? "selected" : ""}" data-team="0" type="button">
+              <span class="team-name">${esc(teamDisplayName(0).toUpperCase())}</span>
+              <span class="team-count">${counts.white}</span>
               ${team === 0 ? '<span class="team-check">✓</span>' : ""}
             </button>
-            <button class="team-btn purple ${team === 1 ? "selected" : ""}" data-team="1" type="button">
-              <span class="team-name">PURPLE</span>
-              <span class="team-count">${counts.purple} ${counts.purple === 1 ? "neighbor" : "neighbors"}</span>
+            <button class="team-btn red ${team === 1 ? "selected" : ""}" data-team="1" type="button">
+              <span class="team-name">${esc(teamDisplayName(1).toUpperCase())}</span>
+              <span class="team-count">${counts.red}</span>
               ${team === 1 ? '<span class="team-check">✓</span>' : ""}
             </button>
           </div>
-          <div class="roster-line">Green: ${roster(greenNames)}</div>
-          <div class="roster-line">Purple: ${roster(purpleNames)}</div>
-          <label class="field-label" for="nick-input">Nickname</label>
           <div class="nick-row">
-            <input id="nick-input" type="text" maxlength="16" value="${esc(state.nickname)}" autocomplete="off" autocapitalize="words" spellcheck="false" />
+            <input id="nick-input" type="text" maxlength="16" placeholder="Name" value="${esc(state.nickname)}" autocomplete="off" autocapitalize="words" spellcheck="false" />
             <button class="btn" id="nick-save" type="button">OK</button>
           </div>
         </section>
@@ -325,61 +363,42 @@ function lobbyHtml(): string {
     </main>
   `;
 }
-
 function settingsHtml(): string {
   const lobby = state.lobby;
   if (!lobby) return lobbyHtml();
   const disabled = state.isMaster ? "" : "disabled";
   const modeBtn = (m: "bo3" | "bo5" | "infinite", label: string): string =>
     `<button class="seg-btn ${lobby.mode === m ? "on" : ""}" data-mode="${m}" type="button" ${disabled}>${label}</button>`;
-  const toggle = (
-    key: "stream" | "mirror" | "tutorial",
-    label: string,
-    sub: string,
-    on: boolean,
-  ): string => `
+  const toggle = (key: "mirror" | "tutorial", label: string, on: boolean): string => `
     <button class="toggle-row ${on ? "on" : ""}" data-toggle="${key}" type="button" ${disabled} aria-pressed="${on}">
-      <span class="toggle-text">
-        <span class="t-label">${label}</span>
-        <span class="t-sub">${sub}</span>
-      </span>
+      <span class="toggle-text"><span class="t-label">${label}</span></span>
       <span class="toggle-pill">${on ? "ON" : "OFF"}</span>
     </button>
   `;
   return `
     <main class="view subpage settings-view">
       <header class="sub-head">
-        <button class="back-btn" data-nav="lobby" type="button">◀ Back</button>
+        <button class="back-btn" data-nav="lobby" type="button">Back</button>
         <h1>Settings</h1>
-        <span class="sub-note">${state.isMaster ? "Host controls" : "Only the host can change settings"}</span>
       </header>
-      ${tutorialStripHtml()}
       <div class="settings-body">
         <section class="panel">
-          <div class="panel-label">Series Length</div>
+          <div class="panel-label">Mode</div>
           <div class="seg">
             ${modeBtn("bo3", "BO3")}
             ${modeBtn("bo5", "BO5")}
-            ${modeBtn("infinite", "Infinite")}
+            ${modeBtn("infinite", "INF")}
           </div>
           <div class="sub-nav">
-            <button class="btn" data-nav="weapons" type="button">Launchers ▶</button>
-            <button class="btn" data-nav="structures" type="button">Layouts ▶</button>
+            <button class="btn" data-nav="weapons" type="button">Weapons</button>
+            <button class="btn" data-nav="structures" type="button">Layouts</button>
           </div>
         </section>
         <section class="toggles">
-          ${toggle("stream", "Stream mode", "Low-latency: hides Skyrocket & Squirrel", lobby.stream)}
-          ${toggle("mirror", "Mirror houses", "Both teams use the same house layout", lobby.mirror)}
-          ${toggle("tutorial", "Tutorial mode", "Four guided rounds unlock all 9 launchers", lobby.tutorial)}
+          ${toggle("mirror", "Mirror", lobby.mirror)}
+          ${toggle("tutorial", "Tutorial", lobby.tutorial)}
           <button class="toggle-row blood-toggle-row ${lobby.bloodMode ? "on" : ""}" data-toggle="bloodMode" type="button" ${disabled} aria-pressed="${Boolean(lobby.bloodMode)}">
-            <span class="toggle-text">
-              <span class="t-label">${
-                lobby.bloodMode
-                  ? `<canvas class="row-drop" width="22" height="22" data-blood-drop data-drop-color="#ff4057" aria-hidden="true"></canvas>`
-                  : ""
-              }Blood Mode</span>
-              <span class="t-sub">Crimson ink skin for screen &amp; phones</span>
-            </span>
+            <span class="toggle-text"><span class="t-label">Blood</span></span>
             <span class="toggle-pill">${lobby.bloodMode ? "ON" : "OFF"}</span>
           </button>
         </section>
@@ -387,7 +406,6 @@ function settingsHtml(): string {
     </main>
   `;
 }
-
 function weaponsHtml(): string {
   const lobby = state.lobby;
   if (!lobby) return lobbyHtml();
@@ -396,34 +414,26 @@ function weaponsHtml(): string {
   const tiles = WEAPON_IDS.map((id, i) => {
     const w = WEAPONS[id]!;
     const charIdx = WEAPON_CHAR_INDEX[i] ?? 0;
-    const charId = WEAPON_CHAR[id] ?? "";
     const isSel = selected.has(id);
     return `
       <button class="weapon-tile ${isSel ? "selected" : ""}" data-weapon="${id}" type="button" ${disabled} aria-pressed="${isSel}">
         <span class="tick">✓</span>
         <canvas class="w-icon" data-char="${charIdx}" width="44" height="44"></canvas>
         <span class="w-name">${esc(w.name)}</span>
-        <span class="w-char">${esc(CHAR_NAME[charId] ?? "")}</span>
       </button>
     `;
   }).join("");
   return `
     <main class="view subpage weapons-view">
       <header class="sub-head">
-        <button class="back-btn" data-nav="lobby" type="button">◀ Back</button>
-        <h1>Launchers</h1>
-        <span class="sub-note">${state.isMaster ? `${lobby.weapons.length}/9 picked · pick at least one` : "Only the host picks launchers"}</span>
+        <button class="back-btn" data-nav="lobby" type="button">Back</button>
+        <h1>Weapons</h1>
+        <span class="sub-note">${lobby.weapons.length}/9</span>
       </header>
       <div class="weapon-grid">${tiles}</div>
     </main>
   `;
 }
-
-const SLOT_LABEL: Record<LayoutSlot, string> = {
-  teamA: "Green House",
-  teamB: "Purple House",
-  central: "Middle",
-};
 
 function structuresHtml(): string {
   const lobby = state.lobby;
@@ -432,22 +442,15 @@ function structuresHtml(): string {
   const tabs = (["teamA", "central", "teamB"] as LayoutSlot[])
     .map(
       (s) =>
-        `<button class="slot-tab ${slot === s ? "on" : ""}" data-slot="${s}" type="button">${SLOT_LABEL[s]}</button>`,
+        `<button class="slot-tab ${slot === s ? "on" : ""}" data-slot="${s}" type="button">${slotLabel(s)}</button>`,
     )
     .join("");
   const currentId = lobby.layouts[slot];
-  const sub =
-    slot === "central"
-      ? "Central structure between both houses"
-      : slot === "teamA"
-        ? "Green team's house layout"
-        : "Purple team's house layout";
   return `
     <main class="view subpage structures-view">
       <header class="sub-head">
-        <button class="back-btn" data-nav="lobby" type="button">◀ Back</button>
+        <button class="back-btn" data-nav="lobby" type="button">Back</button>
         <h1>Layouts</h1>
-        <span class="sub-note">${state.isMaster ? "Host controls" : "Only the host picks layouts"}</span>
       </header>
       <div class="slot-tabs">${tabs}</div>
       <div class="stage">
@@ -455,9 +458,8 @@ function structuresHtml(): string {
           <span class="arrow-glyph">◀</span><span class="arrow-label">Prev</span>
         </button>
         <div class="layout-box">
-          <small>${SLOT_LABEL[slot]}</small>
+          <small>${slotLabel(slot)}</small>
           <strong>${esc(layoutName(currentId))}</strong>
-          <span>${sub}</span>
         </div>
         <button class="arrow-btn" data-dir="right" type="button" aria-label="Next layout" ${disabled}>
           <span class="arrow-glyph">▶</span><span class="arrow-label">Next</span>
@@ -467,7 +469,6 @@ function structuresHtml(): string {
         <button class="mini-arrow" data-dir="up" type="button" ${disabled}>▲ Prev</button>
         <button class="mini-arrow" data-dir="down" type="button" ${disabled}>▼ Next</button>
       </div>
-      <p class="hint-line">Watch the big screen for live preview</p>
     </main>
   `;
 }
@@ -486,14 +487,14 @@ function waitHtml(mark: string, title: string, sub: string, extra = ""): string 
 }
 
 function kamikazeLabel(): string {
-  if (kamikaze.fired) return "LAUNCHING…";
-  if (kamikaze.armedAt !== null) return "TAP AGAIN TO CONFIRM LAWN CHAIR!";
-  return "LAWN CHAIR LAUNCH";
+  if (kamikaze.fired) return "…";
+  if (kamikaze.armedAt !== null) return "CONFIRM";
+  return "KAMIKAZE";
 }
 
 function yourturnHtml(): string {
   const team = currentTeam();
-  const teamName = team === 0 ? "Green" : team === 1 ? "Purple" : "Spectator";
+  const teamName = teamDisplayName(team);
   const kBtn = state.canKamikaze
     ? `<button class="kamikaze-btn ${kamikaze.armedAt !== null ? "armed" : ""}" id="kamikaze-btn" type="button" ${kamikaze.fired ? "disabled" : ""}>${kamikazeLabel()}</button>`
     : "";
@@ -502,12 +503,10 @@ function yourturnHtml(): string {
       <div class="aim-pad" id="aim-pad">
         <canvas id="aim-canvas"></canvas>
         <div class="pad-copy">
-          <div class="pad-kicker">YOUR TURN · ${esc(state.nickname)} · ${teamName}</div>
+          <div class="pad-kicker">${esc(state.nickname)} · ${teamName}</div>
           <div class="pad-weapon">${esc(state.weaponName || WEAPONS[state.weaponId]?.name || "Launcher")}</div>
-          <div class="pad-desc">${esc(state.weaponDesc || WEAPONS[state.weaponId]?.desc || "")}</div>
-          <div class="pad-hint">Pull back to aim, release to launch</div>
+          <div class="pad-hint">Pull back</div>
         </div>
-        <div class="pad-footnote">Short pull = soft shot · stay inside the ring to cancel</div>
         ${kBtn}
       </div>
     </main>
@@ -518,27 +517,23 @@ function triggerHtml(): string {
   return `
     <main class="view play-view trigger-view">
       <button class="trigger-pad" id="trigger-pad" type="button">
-        <span class="trigger-kicker">${esc(state.weaponName || "SPECIAL SHOT")}</span>
+        <span class="trigger-kicker">${esc(state.weaponName || "")}</span>
         <span class="trigger-big">TAP!</span>
-        <span class="trigger-sub">Tap anywhere to control it!</span>
-        <span class="trigger-note">Hit it fast — every tap changes the shot</span>
       </button>
     </main>
   `;
 }
-
 function endHtml(seriesOver: boolean): string {
-  const winner = state.winnerText || (seriesOver ? "Series complete" : "Round complete");
+  const winner = shownText(state.winnerText) || "Draw!";
   const masterActions = seriesOver
-    ? `<button class="btn primary" id="next-round" type="button">Play Again</button>
+    ? `<button class="btn primary" id="next-round" type="button">Again</button>
        <button class="btn" id="quit-match" type="button">Lobby</button>`
-    : `<button class="btn primary" id="next-round" type="button">Next Round</button>
-       <button class="btn" id="quit-match" type="button">Quit</button>`;
+    : `<button class="btn primary" id="next-round" type="button">Next</button>
+       <button class="btn" id="quit-match" type="button">Lobby</button>`;
   return `
     <main class="view end-view">
       <div class="end-card">
-        <div class="end-kicker">${seriesOver ? "Series Over" : "Round Over"}</div>
-        <h1>${esc(winner)}</h1>
+        <h1>${esc(winner.toUpperCase())}</h1>
         <div class="big-score">
           <span class="g">${state.scoreA}</span>
           <span class="dash">-</span>
@@ -547,7 +542,7 @@ function endHtml(seriesOver: boolean): string {
         ${
           state.isMaster
             ? `<div class="end-actions">${masterActions}</div>`
-            : `<div class="waiting-host">Waiting for host…</div>`
+            : `<div class="waiting-host">Waiting</div>`
         }
       </div>
     </main>
@@ -561,18 +556,16 @@ function pauseOverlayHtml(): string {
         <h1>PAUSED</h1>
         ${
           state.isMaster
-            ? `<p>The block is holding its breath.</p>
-               <div class="pause-actions">
+            ? `<div class="pause-actions">
                  <button class="btn primary" id="resume-btn" type="button">Resume</button>
-                 <button class="btn" id="pause-quit" type="button">Quit Match</button>
+                 <button class="btn" id="pause-quit" type="button">Quit</button>
                </div>`
-            : `<div class="waiting-host">Waiting for host to resume…</div>`
+            : `<div class="waiting-host">Waiting</div>`
         }
       </div>
     </div>
   `;
 }
-
 function viewHtml(view: string): string {
   switch (view) {
     case "settings":
@@ -584,28 +577,18 @@ function viewHtml(view: string): string {
     case "solowaiting":
       return waitHtml(
         "…",
-        "Solo Game In Progress",
-        "A solo game is in progress — join next round!",
-        `<button class="btn" data-nav="lobby" type="button">Back to Lobby</button>`,
+        "Waiting",
+        "",
+        `<button class="btn" data-nav="lobby" type="button">Lobby</button>`,
       );
     case "yourturn":
       return yourturnHtml();
     case "trigger":
       return triggerHtml();
     case "mateturn":
-      return waitHtml(
-        "Z",
-        "Your Neighbor Is Taking This Turn",
-        "Hold tight and watch the big screen.",
-        tutorialStripHtml(),
-      );
+      return waitHtml("…", "Teammate's turn", "");
     case "enemyturn":
-      return waitHtml(
-        "!",
-        "Other Side's Turn — Hold Tight",
-        "Watch the big screen for their shot.",
-        tutorialStripHtml(),
-      );
+      return waitHtml("…", "Their turn", "");
     case "roundended":
       return endHtml(false);
     case "gameended":
@@ -674,6 +657,7 @@ function render(): void {
   if (!app) return;
   document.body.classList.toggle("blood-mode", Boolean(state.lobby?.bloodMode));
   const view = String(displayedView(state));
+  document.body.classList.toggle("score-bar", showScorebar(view));
   const key = makeRenderKey(view);
   if (key === lastRenderKey) {
     updateLive();
@@ -739,7 +723,7 @@ function bindTopbar(): void {
   onEl<HTMLButtonElement>("pause-btn", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "pause", paused: true });
-    showToast("Pausing…", 1000);
+    showToast("Paused", 700);
   });
 }
 
@@ -772,7 +756,9 @@ function bindLobby(): void {
       const team = Number(el.dataset.team) === 1 ? 1 : 0;
       state = { ...state, team };
       net.send(joinTeamMsg(team));
-      showToast(`Joined ${TEAM_NAMES[team]}`);
+      pendingTeam = null;
+      autoJoinSent = true;
+      showToast(teamDisplayName(team), 700);
       render();
     });
   });
@@ -794,16 +780,17 @@ function bindLobby(): void {
   onEl<HTMLButtonElement>("start-match", "click", () => {
     if (!lobby || !state.isMaster) return;
     if (!lobby.canStart) {
-      showToast("Join a team to start");
+      const unassigned = lobby.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1);
+      showToast(unassigned ? "Pick teams" : "Pick team", 800);
       return;
     }
     net.send({ t: "start_game" });
-    showToast("Starting match…", 1400);
+    showToast("Start", 700);
   });
   onEl<HTMLButtonElement>("start-solo", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "start_solo" });
-    showToast("Starting solo match…", 1400);
+    showToast("Solo", 700);
   });
 }
 
@@ -820,7 +807,7 @@ function bindSettings(): void {
   eachEl<HTMLButtonElement>("[data-toggle]", (el) => {
     el.addEventListener("click", () => {
       if (!state.isMaster || !state.lobby) return;
-      const key = el.dataset.toggle as "stream" | "mirror" | "tutorial" | "bloodMode";
+      const key = el.dataset.toggle as "mirror" | "tutorial" | "bloodMode";
       if (key === "bloodMode") {
         const res = bloodToggle(state.lobby.bloodMode);
         if (fixture) {
@@ -849,7 +836,7 @@ function bindWeapons(): void {
     void idx;
     el.addEventListener("click", () => {
       if (!state.isMaster) {
-        showToast("Only the host picks launchers");
+        showToast("Host only", 700);
         return;
       }
       const lobby = state.lobby;
@@ -857,7 +844,7 @@ function bindWeapons(): void {
       const id = el.dataset.weapon ?? "";
       const res = toggleWeaponSelection(lobby.weapons, id);
       if (res.rejected) {
-        showToast("Keep at least one launcher selected!");
+        showToast("Keep 1", 700);
         return;
       }
       state = { ...state, lobby: { ...lobby, weapons: res.ids } };
@@ -881,14 +868,29 @@ function drawWeaponIcons(): void {
     const idx = Number(canvas.dataset.char ?? 0);
     const blood = Boolean(state.lobby?.bloodMode);
     const team = currentTeam();
-    const bg = blood ? "#2a1014" : team === 1 ? "#efe2fb" : team === 0 ? "#e4f5df" : "#f6efe2";
+    const teamColor =
+      team === 0 || team === 1
+        ? teamDisplayColor(team, blood)
+        : blood
+          ? BLOOD_COLORS.offwhite
+          : "#232a33";
+    const bg = blood
+      ? team === 1
+        ? "#2a1014"
+        : "#151315"
+      : team === 1
+        ? "#fde3e6"
+        : team === 0
+          ? "#fffaf0"
+          : "#f6efe2";
     drawHeadPortrait(ctx, idx, size / 2, size / 2, size * 0.47, {
       bg,
-      ring: blood ? "#dc1f3a" : "#232a33",
+      ring: blood ? (team === 1 ? "#ff4057" : "#f4f0ea") : "#232a33",
       ringWidth: Math.max(2, size * 0.045),
       time: 0.5,
       blood,
     });
+    void teamColor;
   });
 }
 
@@ -905,7 +907,7 @@ function bindStructures(): void {
   eachEl<HTMLButtonElement>("[data-dir]", (el) => {
     el.addEventListener("click", () => {
       if (!state.isMaster) {
-        showToast("Only the host picks layouts");
+        showToast("Host only", 700);
         return;
       }
       const lobby = state.lobby;
@@ -942,9 +944,9 @@ function bindYourturn(): void {
       kamikaze = res.state;
       if (res.fire) {
         net.send({ t: "kamikaze" });
-        showToast("Lawn Chair launched!");
+        showToast("Launch", 700);
       } else {
-        showToast(res.hint);
+        showToast(res.hint, 700);
       }
       updateKamikazeBtn();
     });
@@ -1210,12 +1212,12 @@ function bindEnd(): void {
   onEl<HTMLButtonElement>("next-round", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "next_round" });
-    showToast("Starting next round…", 1200);
+    showToast("Next", 700);
   });
   onEl<HTMLButtonElement>("quit-match", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "quit_match" });
-    showToast("Back to lobby…", 1200);
+    showToast("Lobby", 700);
   });
 }
 
@@ -1223,12 +1225,12 @@ function bindPauseOverlay(): void {
   onEl<HTMLButtonElement>("resume-btn", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "pause", paused: false });
-    showToast("Resuming…", 900);
+    showToast("Resumed", 700);
   });
   onEl<HTMLButtonElement>("pause-quit", "click", () => {
     if (!state.isMaster) return;
     net.send({ t: "quit_match" });
-    showToast("Back to lobby…", 900);
+    showToast("Lobby", 700);
   });
 }
 
@@ -1241,7 +1243,6 @@ if (!fixture) {
 
 // Track fixture mode without any music/audio concerns on the controller.
 void fixture;
-void TEAM_COLORS;
 void ({} as PreviewDir);
 
 // Redraw canvas icons and head portraits once webfonts are ready.

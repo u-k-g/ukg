@@ -1542,6 +1542,71 @@ export function drawBodies(
       else drawDamage(ctx, wpx, hpx, id, hpFrac);
       ctx.restore();
     }
+    // Team identity in both skins: White (team 0) vs Red (team 1) accents.
+    // Natural material art stays intact; a bordered tint makes ownership read.
+    if (team === 0 || team === 1) {
+      const accent = blood
+        ? team === 0
+          ? "#f4f0ea"
+          : "#ff4057"
+        : team === 0
+          ? "#fffaf0"
+          : "#d21f33";
+      const outline = blood ? accent : "#1d2a33";
+      const tint = blood
+        ? team === 0
+          ? "rgba(244,240,234,0.10)"
+          : "rgba(220,31,58,0.11)"
+        : team === 0
+          ? "rgba(255,250,240,0.12)"
+          : "rgba(210,31,51,0.10)";
+      const lw = Math.max(1.4, Math.min(wpx, hpx) * 0.05);
+      ctx.save();
+      if (shape === 1) {
+        const rr = w * t.scale;
+        fillCircle(ctx, 0, 0, rr, tint);
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1, rr - lw * 0.5), 0, Math.PI * 2);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = blood ? lw : lw * 2;
+        ctx.stroke();
+        if (!blood) {
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(1, rr - lw * 1.6), 0, Math.PI * 2);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
+      } else {
+        if (!(flags & (8 | 16 | 64 | 128))) {
+          ctx.fillStyle = tint;
+          ctx.fillRect(-wpx / 2, -hpx / 2, wpx, hpx);
+        }
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = blood ? lw : lw * 2;
+        const insetO = blood ? lw * 0.5 : lw;
+        ctx.strokeRect(
+          -wpx / 2 + insetO,
+          -hpx / 2 + insetO,
+          Math.max(1, wpx - insetO * 2),
+          Math.max(1, hpx - insetO * 2),
+        );
+        if (!blood) {
+          const insetI = lw * 2.6;
+          if (wpx > insetI * 2 + 1 && hpx > insetI * 2 + 1) {
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = lw;
+            ctx.strokeRect(
+              -wpx / 2 + insetI,
+              -hpx / 2 + insetI,
+              Math.max(1, wpx - insetI * 2),
+              Math.max(1, hpx - insetI * 2),
+            );
+          }
+        }
+      }
+      ctx.restore();
+    }
     ctx.restore();
   }
   void segH;

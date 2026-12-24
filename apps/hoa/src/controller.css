@@ -37,15 +37,16 @@
   --cream: #f6efe2;
   --paper: #fffaf0;
   --ink: #232a33;
-  --green: #2f8f3b;
-  --green-bg: #3fae3a;
-  --purple: #7b32ad;
-  --purple-bg: #8e3cc9;
+  --accent-ink: #232a33;
+  --accent-red: #d21f33;
+  --red-dark: #8e1322;
+  --white-team-bg: #fffaf0;
+  --red-team-bg: #d21f33;
   --yellow: #ffcc01;
   --red: #e2453c;
   --muted: #5d6873;
   --notice: #efe6d3;
-  --team-color: #2f8f3b;
+  --team-color: #232a33;
 }
 
 * {
@@ -82,7 +83,7 @@ body {
 }
 
 #app.team-1 {
-  --team-color: #7b32ad;
+  --team-color: #d21f33;
 }
 
 /* ---------- Top bar ---------- */
@@ -97,7 +98,7 @@ body {
   padding: 4px 12px;
   background: var(--ink);
   color: #fff;
-  border-bottom: 4px solid var(--yellow);
+  border-bottom: 4px solid var(--team-color);
 }
 
 .top-left {
@@ -145,11 +146,11 @@ body {
 }
 
 .score-mini .g {
-  color: #7bea70;
+  color: #fffaf0;
 }
 
 .score-mini .p {
-  color: #cd97f2;
+  color: #ff8f9c;
 }
 
 .score-mini .dash {
@@ -301,13 +302,13 @@ body {
   background: var(--yellow);
 }
 
-.btn.green {
-  background: var(--green-bg);
+.btn.white {
+  background: var(--accent-red);
   color: #fff;
 }
 
-.btn.purple {
-  background: var(--purple-bg);
+.btn.red {
+  background: var(--accent-red);
   color: #fff;
 }
 
@@ -377,12 +378,16 @@ body {
   touch-action: manipulation;
 }
 
-.team-btn.green {
-  background: var(--green-bg);
+.team-btn.white {
+  background: var(--white-team-bg);
+  color: #232a33;
+  border-color: #232a33;
 }
 
-.team-btn.purple {
-  background: var(--purple-bg);
+.team-btn.red {
+  background: var(--red-team-bg);
+  color: #fffaf0;
+  border-color: #232a33;
 }
 
 .team-btn:active {
@@ -390,9 +395,17 @@ body {
   box-shadow: 0 2px 0 var(--ink);
 }
 
-.team-btn.selected {
-  outline: 4px solid var(--yellow);
+.team-btn.white.selected {
+  outline: 4px solid #d21f33;
   outline-offset: -2px;
+}
+
+.team-btn.red.selected {
+  outline: 4px solid #fffaf0;
+  outline-offset: -2px;
+}
+
+.team-btn.selected {
   box-shadow:
     0 0 0 3px var(--ink),
     0 4px 0 var(--ink);
@@ -417,7 +430,11 @@ body {
   right: 8px;
   font-family: "Bangers", "Arial Black", Impact, sans-serif;
   font-size: 21px;
-  color: var(--yellow);
+  color: #fffaf0;
+}
+
+.team-btn.white .team-check {
+  color: #d21f33;
 }
 
 .roster-line {
@@ -489,16 +506,16 @@ body {
   white-space: nowrap;
 }
 
-.chip.green {
-  background: #e4f5df;
-  border-color: #a9d6a0;
-  color: #256b22;
+.chip.white {
+  background: #fffaf0;
+  border-color: #232a33;
+  color: #232a33;
 }
 
-.chip.purple {
-  background: #f0e3fb;
-  border-color: #c9a8e0;
-  color: #5f2590;
+.chip.red {
+  background: #d21f33;
+  border-color: #8e1322;
+  color: #fffaf0;
 }
 
 .chip.yellow {
@@ -674,7 +691,7 @@ body {
 }
 
 .seg-btn.on {
-  background: var(--green-bg);
+  background: var(--accent-red);
   color: #fff;
 }
 
@@ -756,11 +773,11 @@ body {
 }
 
 .toggle-row.on {
-  background: #e9f7e4;
+  background: #fdecee;
 }
 
 .toggle-row.on .toggle-pill {
-  background: var(--green-bg);
+  background: var(--accent-red);
   color: #fff;
 }
 
@@ -849,7 +866,7 @@ body {
   width: 21px;
   height: 21px;
   border-radius: 50%;
-  background: var(--green-bg);
+  background: var(--accent-red);
   color: #fff;
   font-weight: 900;
   display: none;
@@ -861,10 +878,10 @@ body {
 }
 
 .weapon-tile.selected {
-  background: #eef9ea;
-  border-color: var(--green);
+  background: #fffaf0;
+  border-color: var(--accent-ink);
   box-shadow:
-    0 0 0 2px var(--green),
+    0 0 0 2px var(--accent-ink),
     0 4px 0 var(--ink);
 }
 
@@ -873,15 +890,15 @@ body {
 }
 
 .team-1 .weapon-tile.selected {
-  background: #f4eafd;
-  border-color: var(--purple);
+  background: #fde3e6;
+  border-color: var(--red-dark);
   box-shadow:
-    0 0 0 2px var(--purple),
+    0 0 0 2px var(--red-dark),
     0 4px 0 var(--ink);
 }
 
 .team-1 .weapon-tile.selected .tick {
-  background: var(--purple-bg);
+  background: var(--accent-red);
 }
 
 /* ---------- Structures ---------- */
@@ -1314,11 +1331,20 @@ body {
 }
 
 .big-score .g {
-  color: var(--green-bg);
+  color: #fffaf0;
+  text-shadow:
+    2px 0 #232a33,
+    -2px 0 #232a33,
+    0 2px #232a33,
+    0 -2px #232a33,
+    2px 2px #232a33,
+    -2px -2px #232a33,
+    2px -2px #232a33,
+    -2px 2px #232a33;
 }
 
 .big-score .p {
-  color: var(--purple-bg);
+  color: var(--accent-red);
 }
 
 .big-score .dash {
@@ -1643,6 +1669,10 @@ body {
     padding: 2px 5px;
   }
 
+  body.score-bar .room-badge {
+    display: none;
+  }
+
   .top-center {
     gap: 4px;
   }
@@ -1702,7 +1732,7 @@ body.blood-mode {
 
 body.blood-mode .topbar {
   background: #0c0c0c;
-  border-bottom: 3px solid #dc1f3a;
+  border-bottom: 3px solid var(--team-color);
   color: #e3e1dd;
 }
 
@@ -1834,8 +1864,8 @@ body.blood-mode .btn.primary {
   box-shadow: 0 3px 0 #5e0b17;
 }
 
-body.blood-mode .btn.green,
-body.blood-mode .btn.purple {
+body.blood-mode .btn.white,
+body.blood-mode .btn.red {
   background: #141213;
   color: #ff4057;
   border-color: #dc1f3a;
@@ -1868,12 +1898,12 @@ body.blood-mode .team-btn {
   color: #e3e1dd;
 }
 
-body.blood-mode .team-btn.green {
+body.blood-mode .team-btn.white {
   background: #5e0b17;
   border-color: #7c1424;
 }
 
-body.blood-mode .team-btn.purple {
+body.blood-mode .team-btn.red {
   background: #1c1417;
   border-color: #4c1f2e;
 }
@@ -1931,8 +1961,8 @@ body.blood-mode .chip {
   font-size: 10.5px;
 }
 
-body.blood-mode .chip.green,
-body.blood-mode .chip.purple,
+body.blood-mode .chip.white,
+body.blood-mode .chip.red,
 body.blood-mode .chip.yellow {
   background: #141213;
   border-color: #2c2428;
@@ -2406,4 +2436,86 @@ body.blood-mode .toast-root {
   font-family: "HoaMono", monospace;
   font-weight: 700;
   border-radius: 3px;
+}
+
+/* ---------- White (team 0) vs Red (team 1) team accents ---------- */
+#app {
+  --team-color: #232a33;
+}
+#app.team-1 {
+  --team-color: #d21f33;
+}
+body.blood-mode #app {
+  --team-color: #f4f0ea;
+}
+body.blood-mode #app.team-1 {
+  --team-color: #ff4057;
+}
+
+.chip.on {
+  background: #fdecee;
+  border-color: #e7a0a9;
+  color: #8e1322;
+}
+
+body.blood-mode .chip.white {
+  background: #f4f0ea;
+  border-color: #f4f0ea;
+  color: #0a0a0a;
+}
+body.blood-mode .chip.red {
+  background: #dc1f3a;
+  border-color: #ff4057;
+  color: #0a0a0a;
+}
+body.blood-mode .chip.on {
+  background: #2a0c10;
+  border-color: #dc1f3a;
+  color: #ff9aa5;
+}
+
+body.blood-mode .team-btn.white {
+  background: #f4f0ea;
+  border: 2px solid #f4f0ea;
+  color: #0a0a0a;
+}
+body.blood-mode .team-btn.red {
+  background: #dc1f3a;
+  border: 2px solid #ff4057;
+  color: #fbf3f0;
+}
+body.blood-mode .team-btn.white.selected {
+  outline: 2px solid #ff4057;
+  outline-offset: -2px;
+}
+body.blood-mode .team-btn.red.selected {
+  outline: 2px solid #f4f0ea;
+  outline-offset: -2px;
+}
+body.blood-mode .team-btn.white .team-check {
+  color: #dc1f3a;
+}
+body.blood-mode .team-btn.red .team-check {
+  color: #f4f0ea;
+}
+body.blood-mode .team-btn.white .team-count {
+  color: rgba(10, 10, 10, 0.78);
+}
+body.blood-mode .team-btn.red .team-count {
+  color: rgba(251, 243, 240, 0.9);
+}
+
+body.blood-mode .score-mini .g {
+  color: #f4f0ea;
+}
+body.blood-mode .score-mini .p {
+  color: #ff4057;
+}
+body.blood-mode .big-score .g {
+  color: #f4f0ea;
+  text-shadow: 0 0 18px rgba(244, 240, 234, 0.35);
+}
+body.blood-mode .big-score .p {
+  color: #ff4057;
+  text-shadow: 0 0 18px rgba(255, 32, 56, 0.55);
 }

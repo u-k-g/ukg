@@ -993,7 +993,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         const lobby = window.__hoaHost.lobby();
         const core = window.__hoaHost.core();
         const parsed = JSON.parse(core.lobbyJson());
-        const qr = document.getElementById("qr-public");
+        const qr = document.getElementById("qr-join");
         let dark = 0;
         if (qr) {
           const ctx = qr.getContext("2d");
@@ -1001,14 +1001,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] < 128) dark++;
         }
         const url = new URL(location.href);
+        const overlay = document.getElementById("lobby-overlay");
         return {
           room,
           urlRoom: url.searchParams.get("room"),
           lobbyRoom: lobby.room,
-          inviteCode: document.getElementById("invite-code")?.textContent?.trim() || "",
-          copyBtn: Boolean(document.getElementById("copy-invite")),
+          roomCode: document.getElementById("room-code")?.textContent?.trim() || "",
           qrDark: dark,
           qrW: qr ? qr.width : 0,
+          qrCount: document.querySelectorAll("#lobby-overlay canvas").length,
+          teamQrs: Boolean(document.querySelector("#qr-green, #qr-purple, #qr-white, #qr-red")),
+          actionButtons: Array.from(overlay.querySelectorAll("button")).map((b) => b.id || b.textContent.trim()),
+          overlayText: overlay.textContent.replace(/\\s+/g, " ").trim(),
           coreRoom: parsed.room,
           corePhase: parsed.phase,
           layouts: lobby.layouts,
@@ -1020,9 +1024,17 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.match(lobbyInfo.room, /^[A-Z2-9]{5}$/, `room code format: ${lobbyInfo.room}`);
     assert.equal(lobbyInfo.urlRoom, lobbyInfo.room, "URL ?room= matches host room");
     assert.equal(lobbyInfo.lobbyRoom, lobbyInfo.room);
-    assert.equal(lobbyInfo.inviteCode, lobbyInfo.room, "invite card shows room code");
-    assert.equal(lobbyInfo.copyBtn, true, "invite copy button present");
-    assert.ok(lobbyInfo.qrDark > 100, `QR public canvas empty (dark=${lobbyInfo.qrDark})`);
+    assert.equal(lobbyInfo.roomCode, lobbyInfo.room, "passive board shows room code");
+    assert.equal(lobbyInfo.actionButtons.length, 0, "TV lobby has no buttons");
+    assert.equal(lobbyInfo.teamQrs, false, "single shared QR, no team QR variants");
+    assert.equal(lobbyInfo.qrCount, 1, "exactly one shared join QR canvas");
+    assert.ok(lobbyInfo.qrDark > 100, `join QR canvas empty (dark=${lobbyInfo.qrDark})`);
+    assert.ok(!/stream/i.test(lobbyInfo.overlayText), "no Stream mention on TV lobby");
+    assert.ok(!/Green|Purple/i.test(lobbyInfo.overlayText), "no Green/Purple labels on TV lobby");
+    assert.ok(
+      lobbyInfo.overlayText.length < 40,
+      `TV lobby copy too long: ${lobbyInfo.overlayText}`,
+    );
     assert.equal(lobbyInfo.coreRoom, lobbyInfo.room, "WASM core configured with room");
     assert.equal(lobbyInfo.corePhase, "lobby");
     assert.equal(lobbyInfo.joinPath, `/play?room=${lobbyInfo.room}`);
@@ -1060,7 +1072,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // "first controller is master" is deterministic instead of a network race.
     await waitEval(
       phoneB.sessionId,
-      `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
+      `Boolean(window.__hoaController && document.querySelector(".team-btn.white"))`,
       15000,
       "phone B lobby rendered",
     );
@@ -1091,7 +1103,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     ]) {
       await waitEval(
         page.sessionId,
-        `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
+        `Boolean(window.__hoaController && document.querySelector(".team-btn.white"))`,
         15000,
         `${label} lobby rendered`,
       );
@@ -1153,30 +1165,45 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // c) Phones join teams; master phone is found via DOM
     // ================================================================
     step = "phone join teams";
-    await clickSelector(phoneB.sessionId, ".team-btn.green", "phone B green team");
-    await clickSelector(phoneC.sessionId, ".team-btn.purple", "phone C purple team");
+    // Second phone is connected but unassigned: master Start is disabled.
+    const blockedStart = await evalJs(
+      phoneB.sessionId,
+      `({ disabled: document.getElementById("start-match")?.disabled === true, label: document.querySelector(".team-btn.white .team-name")?.textContent?.trim(), red: document.querySelector(".team-btn.red .team-name")?.textContent?.trim(), text: document.body.textContent.replace(/\\s+/g, " ").trim() })`,
+    );
+    assert.equal(
+      blockedStart.disabled,
+      true,
+      "Start disabled while a connected phone is unassigned",
+    );
+    assert.equal(blockedStart.label, "WHITE");
+    assert.equal(blockedStart.red, "RED");
+    assert.ok(!/stream/i.test(blockedStart.text), "no Stream text in controller lobby");
+    assert.ok(!/Green|Purple/i.test(blockedStart.text), "no Green/Purple text in controller lobby");
+    await clickSelector(phoneB.sessionId, ".team-btn.white", "phone B white team");
+    await clickSelector(phoneC.sessionId, ".team-btn.red", "phone C red team");
     await waitEval(
       screenA.sessionId,
       `(() => {
         const l = window.__hoaHost.lobby();
         const humans = l.players.filter((p) => !p.ai);
-        return humans.length === 2 && humans.some((p) => p.team === 0) && humans.some((p) => p.team === 1);
+        return humans.length === 2 && humans.some((p) => p.team === 0) && humans.some((p) => p.team === 1) && !humans.some((p) => p.id === "local-screen");
       })()`,
       15000,
-      "host lobby has 2 humans on 2 teams",
-    );
-    await waitEval(
-      screenA.sessionId,
-      `document.querySelector("#lobby-overlay .team-card.green .team-head-count")?.textContent.trim().startsWith("1") === true && document.querySelector("#lobby-overlay .team-card.purple .team-head-count")?.textContent.trim().startsWith("1") === true`,
-      15000,
-      "big screen lobby shows players on teams",
+      "host lobby has 2 humans on 2 teams and no host player",
     );
     const masterInfo = {
       b: await evalJs(phoneB.sessionId, "Boolean(document.getElementById('start-match'))"),
       c: await evalJs(phoneC.sessionId, "Boolean(document.getElementById('start-match'))"),
+      bDisabled: await evalJs(
+        phoneB.sessionId,
+        'document.getElementById("start-match")?.disabled === true',
+      ),
+      cStart: await evalJs(phoneC.sessionId, 'Boolean(document.getElementById("start-match"))'),
     };
     assert.equal(masterInfo.b, true, "phone B should be master (first controller)");
     assert.equal(masterInfo.c, false, "phone C should not be master");
+    assert.equal(masterInfo.bDisabled, false, "master Start enabled once both phones picked teams");
+    assert.equal(masterInfo.cStart, false, "non-master sees no Start button");
     const masterPhone = phoneB;
     const otherPhone = phoneC;
 
@@ -1311,12 +1338,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       15000,
       "phone blood skin active",
     );
-    await waitEval(
+    const bloodLobby = await waitEval(
       screenA.sessionId,
-      `Boolean(document.querySelector("#lobby-overlay .blood-stamp-chip")) && document.getElementById("lobby-overlay") && !document.getElementById("lobby-overlay").classList.contains("hidden")`,
+      `(() => {
+        const board = document.querySelector("#lobby-overlay .qr-board-single");
+        if (!board) return null;
+        const st = getComputedStyle(board);
+        return st.backgroundColor === "rgb(12, 12, 12)" && getComputedStyle(document.querySelector("#lobby-overlay #qr-join")).borderTopColor === "rgb(244, 240, 234)" ? { ok: true, bg: st.backgroundColor } : null;
+      })()`,
       15000,
-      "big screen lobby renders blood stamp",
+      "big screen lobby renders blood skin",
     );
+    assert.equal(bloodLobby.bg, "rgb(12, 12, 12)");
     await clickSelector(masterPhone.sessionId, '.settings-view [data-nav="lobby"]', "phone Back");
     await waitEval(
       masterPhone.sessionId,
@@ -1448,6 +1481,125 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     }
     assert.ok(active, "no phone shows the aim pad (yourturn)");
     console.log(`e2e-cloud: active phone is ${active.label}`);
+
+    // ================================================================
+    // c2) Pause via Escape and phone master; overlay sync + timer freeze
+    // ================================================================
+    step = "pause overlay";
+    await cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+      },
+      screenA.sessionId,
+    );
+    await cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+      },
+      screenA.sessionId,
+    );
+    await waitEval(
+      screenA.sessionId,
+      `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden")); })()`,
+      15000,
+      "Escape pauses game and shows big-screen overlay",
+    );
+    const pausedCopy = await evalJs(
+      screenA.sessionId,
+      `document.getElementById("pause-overlay").textContent.replace(/\\s+/g, " ").trim()`,
+    );
+    assert.ok(
+      pausedCopy.length < 30 && /PAUSED/i.test(pausedCopy),
+      `big-screen pause copy too long: ${pausedCopy}`,
+    );
+    const timerAtPause = await evalJs(screenA.sessionId, `Number(window.__hoaHost.snap().timer)`);
+    await sleep(300);
+    const timerStill = await evalJs(screenA.sessionId, `Number(window.__hoaHost.snap().timer)`);
+    assert.equal(timerStill, timerAtPause, "timer frozen while paused");
+    await waitEval(
+      phoneB.sessionId,
+      `Boolean(document.querySelector(".pause-overlay #resume-btn"))`,
+      15000,
+      "master phone pause overlay",
+    );
+    await waitEval(
+      phoneC.sessionId,
+      `Boolean(document.querySelector(".pause-overlay"))`,
+      15000,
+      "other phone pause overlay",
+    );
+    await screenshot(screenA.sessionId, "live-web-paused.png", 10000);
+    await cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+      },
+      screenA.sessionId,
+    );
+    await cdp.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27,
+      },
+      screenA.sessionId,
+    );
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.snap().paused === false && document.getElementById("pause-overlay").classList.contains("hidden")`,
+      15000,
+      "Escape resumes game",
+    );
+    await waitEval(
+      phoneB.sessionId,
+      `!document.querySelector(".pause-overlay")`,
+      15000,
+      "master phone overlay hides on resume",
+    );
+    // Master phone pauses for everyone.
+    await waitEval(
+      phoneB.sessionId,
+      `Boolean(document.getElementById("pause-btn"))`,
+      10000,
+      "master phone pause button",
+    );
+    await clickSelector(phoneB.sessionId, "#pause-btn", "master phone pause");
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.snap().paused === true && !document.getElementById("pause-overlay").classList.contains("hidden")`,
+      15000,
+      "phone master pause syncs to big screen overlay",
+    );
+    await clickSelector(phoneB.sessionId, "#resume-btn", "master phone resume");
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.snap().paused === false`,
+      15000,
+      "phone master resume syncs",
+    );
+    await waitEval(
+      phoneB.sessionId,
+      `!document.querySelector(".pause-overlay")`,
+      15000,
+      "phone overlay hidden",
+    );
 
     // ================================================================
     // d) WebRTC DataChannel carries aim drag + release (P2P proven)
@@ -1937,7 +2089,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await cdp.send("Page.bringToFront", {}, screenWS.sessionId);
     await waitEval(
       phoneWS.sessionId,
-      `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
+      `Boolean(window.__hoaController && document.querySelector(".team-btn.white"))`,
       15000,
       "ws-only phone lobby rendered",
     );
@@ -1953,7 +2105,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     assert.equal(wsOnlyInfo.peer, null, "rtc=off phone has no PeerLink");
     assert.equal(wsOnlyInfo.status.transport, "cloud");
-    await clickSelector(phoneWS.sessionId, ".team-btn.green", "ws-only phone green team");
+    await clickSelector(phoneWS.sessionId, ".team-btn.white", "ws-only phone white team");
     await waitEval(
       screenWS.sessionId,
       `(() => { const l = window.__hoaHost.lobby(); return l.players.filter((p) => !p.ai && p.team === 0).length === 1; })()`,
@@ -1970,233 +2122,331 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // ================================================================
     // e3) Big screen local play works with a phone already connected
     // ================================================================
-    step = "local solo with phone connected";
-    const screenLocal = await openPage("screenLocal", 1920, 1080, false);
-    await navigate(screenLocal.sessionId, `${base}/?room=LOCAL`);
-    await waitEval(
-      screenLocal.sessionId,
-      `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby())`,
-      15000,
-      "local screen host initialized",
-    );
-    const phoneLocal = await openPage("phoneLocal", 844, 390, true);
-    await navigate(phoneLocal.sessionId, `${base}/play?room=LOCAL`);
-    await cdp.send("Page.bringToFront", {}, screenLocal.sessionId);
-    await waitEval(
-      phoneLocal.sessionId,
-      `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
-      15000,
-      "local test phone lobby rendered",
-    );
-    await waitEval(
-      phoneLocal.sessionId,
-      `window.__hoaController.hostPresence() === "online"`,
-      15000,
-      "local test phone host online",
-    );
-    await clickSelector(phoneLocal.sessionId, ".team-btn.green", "local test phone green team");
-    await waitEval(
-      screenLocal.sessionId,
-      `(() => {
-        const l = window.__hoaHost.lobby();
-        return l.players.some((p) => !p.ai && p.team === 0) && !document.getElementById("lobby-overlay").classList.contains("hidden");
-      })()`,
-      15000,
-      "local screen lobby sees phone on Green",
-    );
-    const localButtons = await evalJs(
-      screenLocal.sessionId,
-      `(() => ({
-        startEnabled: Boolean(document.getElementById("btn-start") && !document.getElementById("btn-start").disabled),
-        solo: Boolean(document.getElementById("btn-solo")),
-        playHere: document.getElementById("btn-play-here")?.textContent?.trim() || "",
-      }))()`,
-    );
-    assert.equal(localButtons.startEnabled, true, "big screen Start Match enabled in lobby");
-    assert.equal(localButtons.solo, true, "Solo vs AI button present");
-    assert.match(localButtons.playHere, /Play here \(join Green\)/);
-    await clickSelector(screenLocal.sessionId, "#btn-solo", "big screen Solo vs AI");
-    await waitEval(
-      screenLocal.sessionId,
-      `(() => {
+    {
+      step = "phone master solo + trigger";
+      const screenLocal = await openPage("screenLocal", 1920, 1080, false);
+      await navigate(screenLocal.sessionId, `${base}/?room=LOCAL`);
+      await waitEval(
+        screenLocal.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join"))`,
+        15000,
+        "local screen host initialized",
+      );
+      const phoneLocal = await openPage("phoneLocal", 844, 390, true);
+      await navigate(phoneLocal.sessionId, `${base}/play?room=LOCAL`);
+      await cdp.send("Page.bringToFront", {}, screenLocal.sessionId);
+      await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(window.__hoaController && document.querySelector(".team-btn.white") && document.querySelector(".team-btn.red"))`,
+        15000,
+        "local test phone lobby rendered",
+      );
+      await waitEval(
+        phoneLocal.sessionId,
+        `window.__hoaController.hostPresence() === "online"`,
+        15000,
+        "local test phone host online",
+      );
+      assert.equal(
+        await evalJs(
+          screenLocal.sessionId,
+          `["btn-start","btn-solo","btn-play-here","btn-leave-here","blood-toggle","copy-invite"].filter((id) => document.getElementById(id)).length`,
+        ),
+        0,
+        "passive TV has no lobby action buttons",
+      );
+      // Master phone picks only triples so the tap-trigger view is deterministic.
+      await clickSelector(phoneLocal.sessionId, '[data-nav="weapons"]', "phone Weapons page");
+      await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(document.querySelector(".weapons-view"))`,
+        15000,
+        "weapons view",
+      );
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const hostWeapons = await evalJs(screenLocal.sessionId, "window.__hoaHost.lobby().weapons");
+        const extra = hostWeapons.filter((wid) => wid !== "triples");
+        if (extra.length === 0) break;
+        const wid = extra[0];
+        await clickSelector(phoneLocal.sessionId, `[data-weapon="${wid}"]`, `weapon ${wid} off`);
+        await waitEval(
+          screenLocal.sessionId,
+          `!window.__hoaHost.lobby().weapons.includes(${JSON.stringify(wid)})`,
+          5000,
+          `host lobby weapon ${wid} off`,
+        );
+        // Let the server lobby echo settle on the phone before the next toggle.
+        await sleep(150);
+      }
+      await waitEval(
+        screenLocal.sessionId,
+        `JSON.stringify(window.__hoaHost.lobby().weapons) === JSON.stringify(["triples"])`,
+        15000,
+        "host lobby weapons only triples",
+      );
+      await clickSelector(phoneLocal.sessionId, ".weapons-view .back-btn", "phone weapons Back");
+      await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(document.querySelector(".lobby-view"))`,
+        15000,
+        "back in phone lobby",
+      );
+      await clickSelector(phoneLocal.sessionId, ".team-btn.white", "local test phone white team");
+      await waitEval(
+        screenLocal.sessionId,
+        `(() => { const l = window.__hoaHost.lobby(); return l.players.some((p) => !p.ai && p.team === 0); })()`,
+        15000,
+        "local test phone joined White",
+      );
+      await clickSelector(phoneLocal.sessionId, "#start-solo", "master phone Solo");
+      await waitEval(
+        screenLocal.sessionId,
+        `(() => {
         const l = window.__hoaHost.lobby();
         if (l.phase !== "playing") return false;
-        if (!l.players.some((p) => p.id === "local-screen" && p.team === 0)) return false;
-        if (l.players.some((p) => !p.ai && p.id !== "local-screen" && p.team >= 0)) return false;
+        const humans = l.players.filter((p) => !p.ai);
+        const ai = l.players.filter((p) => p.ai);
+        if (humans.length !== 1 || humans[0].team !== 0) return false;
+        if (humans.some((p) => p.id === "local-screen")) return false;
+        if (ai.length !== 1 || ai[0].team !== 1 || ai[0].name !== "AI Red") return false;
         return true;
       })()`,
-      15000,
-      "local-screen became solo owner on Green even with phone connected",
-    );
-    await waitEval(
-      screenLocal.sessionId,
-      `(() => {
+        15000,
+        "phone master solo has one human White + AI Red, no host player",
+      );
+      const soloAimSnap = await waitEval(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
-        if (!s || s.phase !== "aim" || s.paused) return false;
-        const v = JSON.parse(window.__hoaHost.core().viewJson("local-screen"));
-        return v.view === "yourturn" || v.view === "trigger";
+        if (!s || s.phase !== "aim" || s.paused) return null;
+        return { phase: s.phase, activeTeam: s.activeTeam, activePlayerName: s.activePlayerName, weaponId: s.weaponId, bodies: (s.bodies || []).length, chars: (s.chars || []).length, teams: (s.teams || []).length, room: s.room };
       })()`,
-      15000,
-      "local solo aim phase with local-screen yourturn",
-    );
-    assert.equal(
-      await evalJs(screenLocal.sessionId, "window.__hoaHost.bridge().canLocalControl()"),
-      true,
-      "local screen input allowed on its own solo turn",
-    );
-    const localOwnBefore = await evalJs(
-      screenLocal.sessionId,
-      `(() => {
+        20000,
+        "phone solo aim phase",
+      );
+      assert.equal(soloAimSnap.activeTeam, 0);
+      assert.notEqual(soloAimSnap.activePlayerName, "AI Red");
+      assert.equal(soloAimSnap.weaponId, "triples");
+      assert.ok(soloAimSnap.bodies > 100, "solo snapshot bodies");
+      assert.equal(
+        await evalJs(screenLocal.sessionId, "window.__hoaHost.bridge().canLocalControl()"),
+        false,
+        "passive TV cannot aim during phone solo",
+      );
+      // Install a snapshot capture hook on the host session for fx/sounds checks.
+      await evalJs(
+        screenLocal.sessionId,
+        `(() => {
+        const s = window.__hoaHost.session;
+        if (!s.__e2eHooked) {
+          const orig = s.opts.onMessage;
+          window.__e2eSnaps = [];
+          s.opts.onMessage = (m) => {
+            if (m && m.t === "snapshot") {
+              window.__e2eSnaps.push({ fx: m.fx || [], sounds: m.sounds || [], bullets: m.bullets || [], triggerHint: Boolean(m.triggerHint), phase: m.phase });
+              if (window.__e2eSnaps.length > 200) window.__e2eSnaps.shift();
+            }
+            orig(m);
+          };
+          s.__e2eHooked = true;
+        }
+        return true;
+      })()`,
+      );
+      await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(document.getElementById("aim-pad"))`,
+        15000,
+        "solo phone aim pad visible",
+      );
+      const localOwnBefore = await evalJs(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         const team = Number(s.activeTeam);
         const rows = (s.bodies || []).filter((b) => Array.isArray(b) && Number(b[10]) === team);
-        return {
-          team,
-          ids: rows.map((b) => Number(b[0])),
-          hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])),
-        };
+        return { team, ids: rows.map((b) => Number(b[0])), hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])) };
       })()`,
-    );
-    assert.ok(localOwnBefore.ids.length > 20, `own team blocks ${localOwnBefore.ids.length}`);
-    // Pull back down-left from the anchor so the shot launches up-right (~36 deg).
-    const localDragStart = { x: 1120, y: 430 };
-    const localDragEnd = { x: 860, y: 620 };
-    await cdp.send(
-      "Input.dispatchMouseEvent",
-      { type: "mouseMoved", x: localDragStart.x, y: localDragStart.y, button: "none", buttons: 0 },
-      screenLocal.sessionId,
-    );
-    await cdp.send(
-      "Input.dispatchMouseEvent",
-      {
-        type: "mousePressed",
-        x: localDragStart.x,
-        y: localDragStart.y,
-        button: "left",
-        buttons: 1,
-        clickCount: 1,
-      },
-      screenLocal.sessionId,
-    );
-    for (let i = 1; i <= 5; i++) {
-      const u = i / 5;
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        {
-          type: "mouseMoved",
-          x: localDragStart.x + (localDragEnd.x - localDragStart.x) * u,
-          y: localDragStart.y + (localDragEnd.y - localDragStart.y) * u,
-          button: "left",
-          buttons: 1,
-        },
-        screenLocal.sessionId,
       );
-      await sleep(55);
-    }
-    const localAim = await waitEval(
-      screenLocal.sessionId,
-      `(() => {
+      assert.ok(localOwnBefore.ids.length > 20, `own team blocks ${localOwnBefore.ids.length}`);
+      const padRect = await evalJs(
+        phoneLocal.sessionId,
+        `(() => { const el = document.getElementById("aim-pad"); const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      );
+      const startX = padRect.left + padRect.w * 0.42;
+      const startY = padRect.top + padRect.h * 0.62;
+      const angleRad = (35 * Math.PI) / 180;
+      const dist = 220;
+      const endX = startX - Math.cos(angleRad) * dist;
+      const endY = startY + Math.sin(angleRad) * dist;
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [{ x: startX, y: startY, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
+        },
+        phoneLocal.sessionId,
+      );
+      for (let i = 1; i <= 5; i++) {
+        const u = i / 5;
+        await cdp.send(
+          "Input.dispatchTouchEvent",
+          {
+            type: "touchMove",
+            touchPoints: [
+              {
+                x: startX + (endX - startX) * u,
+                y: startY + (endY - startY) * u,
+                id: 1,
+                radiusX: 8,
+                radiusY: 8,
+                force: 1,
+              },
+            ],
+          },
+          phoneLocal.sessionId,
+        );
+        await sleep(55);
+      }
+      const localAim = await waitEval(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         if (!s || s.phase !== "aim") return null;
         const a = s.activeAim;
         if (!a || !a.visible) return null;
-        if (Number(a.power) <= 0.02 && !(Array.isArray(s.traj) && s.traj.length > 0)) return null;
-        return { angle: Number(a.angle), power: Number(a.power), traj: Array.isArray(s.traj) ? s.traj.length : 0 };
+        const traj = Array.isArray(s.traj) ? s.traj.length : 0;
+        if (Number(a.power) <= 0.02 && traj <= 0) return null;
+        return { angle: Number(a.angle), power: Number(a.power), traj };
       })()`,
-      15000,
-      "big screen snapshot shows aim during local TV drag",
-    );
-    assert.ok(localAim.power > 0.02 || localAim.traj > 0, "local TV drag moved the aim");
-    assert.ok(
-      localAim.angle > 25 && localAim.angle < 50,
-      `pull-back down-left local TV drag should fire up-right (~36deg), got ${localAim.angle}`,
-    );
-    await screenshot(screenLocal.sessionId, "live-web-local-solo-aim.png", 12000);
-    await cdp.send(
-      "Input.dispatchMouseEvent",
-      {
-        type: "mouseReleased",
-        x: localDragEnd.x,
-        y: localDragEnd.y,
-        button: "left",
-        buttons: 0,
-        clickCount: 1,
-      },
-      screenLocal.sessionId,
-    );
-    const localFlight = await waitEval(
-      screenLocal.sessionId,
-      `(() => {
+        15000,
+        "host snapshot shows aim during phone touch drag",
+      );
+      assert.ok(
+        localAim.angle > 25 && localAim.angle < 50,
+        `pull-back down-left fires up-right (~35deg), got ${localAim.angle}`,
+      );
+      await screenshot(screenLocal.sessionId, "live-web-local-solo-aim.png", 15000);
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        phoneLocal.sessionId,
+      );
+      const mainFlight = await waitEval(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
         const rows = Array.isArray(s.bullets) ? s.bullets : [];
         if (s.phase === "flight" || rows.length > 0) {
           const b0 = rows[0];
-          return {
-            phase: s.phase,
-            bullets: rows.length,
-            bx: b0 ? Number(b0[1]) : null,
-            by: b0 ? Number(b0[2]) : null,
-            bang: b0 ? Number(b0[3]) : null,
-          };
+          return { phase: s.phase, bullets: rows.length, kind: b0 ? Number(b0[0]) : null, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null, bang: b0 ? Number(b0[3]) : null };
         }
         return null;
       })()`,
-      15000,
-      "local TV release fires projectile",
-    );
-    assert.ok(
-      localFlight.bullets > 0 || localFlight.phase === "flight",
-      "TV local release launched a projectile",
-    );
-    if (Number.isFinite(localFlight.bang)) {
-      const n = ((localFlight.bang % 360) + 360) % 360;
-      assert.ok(
-        n > 5 && n < 85,
-        `local pulled-back shot should head up-right, bullet angle ${localFlight.bang}`,
+        15000,
+        "phone touch release fires tri_main",
       );
-    }
-    await sleep(120);
-    const localFlightNext = await evalJs(
-      screenLocal.sessionId,
-      `(() => {
+      assert.equal(mainFlight.kind, 5, "tri_main launched");
+      const triggerReady = await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(document.getElementById("trigger-pad") && document.querySelector(".trigger-view"))`,
+        15000,
+        "phone shows TAP trigger pad during tri_main flight",
+      );
+      assert.equal(triggerReady, true);
+      const snapsBeforeTap = await evalJs(screenLocal.sessionId, "window.__e2eSnaps.length");
+      const trigRect = await evalJs(
+        phoneLocal.sessionId,
+        `(() => { const el = document.getElementById("trigger-pad"); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
+      await screenshot(screenLocal.sessionId, "live-web-local-solo-trigger.png", 15000);
+      await screenshot(phoneLocal.sessionId, "live-web-phone-trigger.png", 10000);
+      // Confirm the tap window is still open immediately before the touch tap.
+      await waitEval(
+        screenLocal.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.triggerHint && s.tapPrompt); })()`,
+        5000,
+        "host snapshot triggerHint + tapPrompt",
+      );
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [{ x: trigRect.x, y: trigRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
+        },
+        phoneLocal.sessionId,
+      );
+      await sleep(40);
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        phoneLocal.sessionId,
+      );
+      const splitSnap = await waitEval(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
         const rows = Array.isArray(s.bullets) ? s.bullets : [];
-        const b0 = rows[0];
-        return { phase: s.phase, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null };
+        const minis = rows.filter((b) => Number(b[0]) === 6);
+        if (minis.length === 3 && s.triggerHint === false) {
+          return { bullets: rows.map((b) => Number(b[0])), triggerHint: s.triggerHint, phase: s.phase };
+        }
+        return null;
       })()`,
-    );
-    if (localFlightNext && Number.isFinite(localFlightNext.bx) && Number.isFinite(localFlight.bx)) {
-      assert.ok(
-        localFlightNext.bx > localFlight.bx + 0.3,
-        `local bullet did not travel up-right: ${JSON.stringify({ localFlight, localFlightNext })}`,
+        10000,
+        "real phone touch tap splits tri_main into 3 minis and clears triggerHint",
       );
-    }
-    const localOwnAfter = await evalJs(
-      screenLocal.sessionId,
-      `(() => {
+      assert.deepEqual(splitSnap.bullets, [6, 6, 6]);
+      const captured = await evalJs(
+        screenLocal.sessionId,
+        `(() => {
+        const logs = (window.__e2eSnaps || []).slice(${snapsBeforeTap});
+        const sounds = new Set();
+        let sawSplitFx = false;
+        for (const row of logs) {
+          for (const s of row.sounds) if (Array.isArray(s)) sounds.add(String(s[0]));
+          for (const f of row.fx) if (Array.isArray(f) && Number(f[0]) === 2 && Number(f[3]) >= 2.5) sawSplitFx = true;
+        }
+        return { sounds: Array.from(sounds), sawSplitFx };
+      })()`,
+      );
+      assert.ok(
+        captured.sounds.includes("triples_split"),
+        `missing triples_split sound after tap: ${JSON.stringify(captured.sounds)}`,
+      );
+      assert.equal(captured.sawSplitFx, true, "tap produced split fx row");
+      await waitEval(
+        phoneLocal.sessionId,
+        `Boolean(document.getElementById("aim-pad") || document.getElementById("trigger-pad") || document.querySelector(".wait-view") || document.querySelector(".play-view"))`,
+        10000,
+        "phone remains responsive after trigger tap",
+      );
+      const localOwnAfter = await evalJs(
+        screenLocal.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         const rows = (s.bodies || []).filter((b) => Array.isArray(b));
-        return {
-          hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])),
-          activeTeam: Number(s.activeTeam),
-        };
+        return { hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])), activeTeam: Number(s.activeTeam) };
       })()`,
-    );
-    const missingOwn = localOwnBefore.ids.filter((id) => !(String(id) in localOwnAfter.hp));
-    assert.deepEqual(missingOwn, [], "pull-back shot destroyed own-team blocks");
-    for (const id of localOwnBefore.ids) {
-      assert.ok(
-        localOwnAfter.hp[String(id)] >= localOwnBefore.hp[String(id)] - 0.002,
-        `own-team block ${id} took damage: ${localOwnBefore.hp[String(id)]} -> ${localOwnAfter.hp[String(id)]}`,
       );
+      const missingOwn = localOwnBefore.ids.filter((id) => !(String(id) in localOwnAfter.hp));
+      assert.deepEqual(missingOwn, [], "own-team blocks survived solo shot");
+      for (const id of localOwnBefore.ids) {
+        assert.ok(
+          localOwnAfter.hp[String(id)] >= localOwnBefore.hp[String(id)] - 0.002,
+          `own block ${id} damaged`,
+        );
+      }
+      await screenshot(screenLocal.sessionId, "live-web-local-solo-flight.png", 15000);
+      console.log(
+        "e2e-cloud: phone solo + touch tap trigger ok",
+        JSON.stringify({ aim: localAim, flight: mainFlight, split: splitSnap, captured }),
+      );
+      await closePage(phoneLocal);
+      await closePage(screenLocal);
     }
-    await screenshot(screenLocal.sessionId, "live-web-local-solo-flight.png", 15000);
-    console.log("e2e-cloud: local solo ok", JSON.stringify(localFlight));
-    await closePage(phoneLocal);
-    await closePage(screenLocal);
-
     // ================================================================
     // h) Host disconnect -> phones offline -> new screen takeover
     // ================================================================
@@ -2220,7 +2470,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         banner && !banner.hidden,
         `${label} host offline banner visible: ${JSON.stringify(banner)}`,
       );
-      assert.match(banner.text, /Big screen disconnected/i);
+      assert.equal(banner.text, "Offline");
     }
     await screenshot(phoneB.sessionId, "live-web-host-offline.png", 8000);
     const screenA2 = await openPage("screenA2", 1920, 1080, false);
@@ -2254,14 +2504,14 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.equal(bannerHidden, true, `${label} offline banner hidden after takeover`);
       await waitEval(
         page.sessionId,
-        `Boolean(document.querySelector(".team-btn.green"))`,
+        `Boolean(document.querySelector(".team-btn.white"))`,
         15000,
         `${label} back in clean lobby after takeover`,
       );
     }
     await waitEval(
       screenA2.sessionId,
-      `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
+      `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && Boolean(document.getElementById("qr-join")) && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
       15000,
       "new screen lobby overlay rendered",
     );
@@ -2280,7 +2530,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await navigate(fixtureScreen.sessionId, `${base}/?fixture=lobby&room=FIX1`);
     await waitEval(
       fixtureScreen.sessionId,
-      `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
+      `document.querySelector("#lobby-overlay .logo")?.textContent?.trim() === "THE HOA" && Boolean(document.getElementById("qr-join")) && !document.querySelector("#lobby-overlay").classList.contains("hidden")`,
       15000,
       "fixture screen lobby overlay",
     );
@@ -2348,7 +2598,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await navigate(fixturePhone.sessionId, `${base}/play?fixture=lobby&room=FIX1`);
     await waitEval(
       fixturePhone.sessionId,
-      `Boolean(document.querySelector(".lobby-view") && document.querySelector(".team-btn.green"))`,
+      `Boolean(document.querySelector(".lobby-view") && document.querySelector(".team-btn.white"))`,
       15000,
       "fixture phone lobby rendered",
     );
@@ -2372,7 +2622,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await cdp.send("Page.bringToFront", {}, screenDual1.sessionId);
     await waitEval(
       phoneDual.sessionId,
-      `Boolean(window.__hoaController && document.querySelector(".team-btn.green"))`,
+      `Boolean(window.__hoaController && document.querySelector(".team-btn.white"))`,
       15000,
       "dual test phone lobby rendered",
     );
@@ -2414,8 +2664,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         btn: document.getElementById("take-back-btn")?.textContent?.trim() || "",
       }))()`,
     );
-    assert.match(replacedText.text, /Another tab is hosting this room/i);
-    assert.match(replacedText.btn, /Take back hosting/i);
+    assert.match(replacedText.text, /Another tab is hosting/i);
+    assert.match(replacedText.btn, /Take back/i);
     await screenshot(screenDual1.sessionId, "review-replaced-screen.png", 12000);
     await waitEval(
       phoneDual.sessionId,
@@ -2522,92 +2772,102 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // ================================================================
     // k) Mobile big screen: portrait/landscape lobby, Blood Mode, local play
     // ================================================================
-    step = "mobile big screen lobby";
-    const mobileRoom = "M7K2Q";
-    const mobileScreen = await openPage("mobileScreen", 390, 844, true);
-    await cdp.send(
-      "Emulation.setTouchEmulationEnabled",
-      { enabled: true, maxTouchPoints: 5 },
-      mobileScreen.sessionId,
-    );
-    await navigate(mobileScreen.sessionId, `${base}/?room=${mobileRoom}`);
-    await waitEval(
-      mobileScreen.sessionId,
-      `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby())`,
-      30000,
-      "mobile screen host session + WASM core",
-    );
-    await waitEval(
-      mobileScreen.sessionId,
-      `document.querySelector("#invite-code")?.textContent?.trim() === ${JSON.stringify(mobileRoom)}`,
-      15000,
-      "mobile screen lobby rendered with room code",
-    );
-    const mobileNoRedirect = await evalJs(
-      mobileScreen.sessionId,
-      `({ pathname: location.pathname, search: location.search, room: new URLSearchParams(location.search).get("room"), innerWidth: window.innerWidth, innerHeight: window.innerHeight })`,
-    );
-    assert.equal(mobileNoRedirect.pathname, "/", "mobile / must not redirect");
-    assert.equal(mobileNoRedirect.room, mobileRoom, "mobile room param preserved");
-    assert.equal(mobileNoRedirect.innerWidth, 390, "mobile viewport width");
-    assert.equal(mobileNoRedirect.innerHeight, 844, "mobile viewport height");
-
-    const mobileLayoutExpr = `(() => {
+    {
+      step = "mobile big screen lobby";
+      const mobileRoom = "M7K2Q";
+      const mobileScreen = await openPage("mobileScreen", 390, 844, true);
+      await cdp.send(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 5 },
+        mobileScreen.sessionId,
+      );
+      await navigate(mobileScreen.sessionId, `${base}/?room=${mobileRoom}`);
+      await waitEval(
+        mobileScreen.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby())`,
+        30000,
+        "mobile screen host session + WASM core",
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `document.querySelector("#room-code")?.textContent?.trim() === ${JSON.stringify(mobileRoom)} && Boolean(document.getElementById("qr-join"))`,
+        15000,
+        "mobile screen passive QR board rendered with room code",
+      );
+      const mobileNoRedirect = await evalJs(
+        mobileScreen.sessionId,
+        `({ pathname: location.pathname, search: location.search, room: new URLSearchParams(location.search).get("room"), innerWidth: window.innerWidth, innerHeight: window.innerHeight })`,
+      );
+      assert.equal(mobileNoRedirect.pathname, "/", "mobile / must not redirect");
+      assert.equal(mobileNoRedirect.room, mobileRoom, "mobile room param preserved");
+      assert.equal(mobileNoRedirect.innerWidth, 390, "mobile viewport width");
+      assert.equal(mobileNoRedirect.innerHeight, 844, "mobile viewport height");
+      const mobileBoardExpr = `(() => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const panel = document.querySelector(".lobby-panel");
-      if (!panel) return null;
-      const pr = panel.getBoundingClientRect();
-      const cards = Array.from(document.querySelectorAll(".team-card")).map((el) => {
-        const r = el.getBoundingClientRect();
-        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
-      });
-      const qr = document.getElementById("qr-public");
-      let qrDark = 0;
+      const board = document.querySelector(".qr-board-single");
+      if (!board) return null;
+      const br = board.getBoundingClientRect();
+      const qr = document.getElementById("qr-join");
+      let dark = 0;
       let qrRect = null;
       if (qr) {
         const r = qr.getBoundingClientRect();
-        qrRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, dark: 0 };
+        qrRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
         const ctx = qr.getContext("2d");
         const d = ctx.getImageData(0, 0, qr.width, qr.height).data;
-        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] < 128) qrDark++;
-        qrRect.dark = qrDark;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] < 128) dark++;
       }
-      const invite = document.getElementById("invite-code");
-      let inviteRect = null;
-      if (invite) {
-        const r = invite.getBoundingClientRect();
-        inviteRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, text: invite.textContent.trim() };
-      }
-      const ids = ["btn-start", "btn-solo", "btn-play-here", "blood-toggle"];
-      const buttons = {};
-      for (const id of ids) {
-        const el = document.getElementById(id);
-        if (!el) {
-          buttons[id] = null;
-          continue;
-        }
-        const r = el.getBoundingClientRect();
-        buttons[id] = { width: r.width, height: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: el.textContent.trim().slice(0, 40) };
-      }
+      const code = document.getElementById("room-code");
+      const cr = code ? code.getBoundingClientRect() : null;
       const overlay = document.getElementById("lobby-overlay");
       return {
-        vw,
-        vh,
+        vw, vh,
         docScrollWidth: document.documentElement.scrollWidth,
         bodyScrollWidth: document.body.scrollWidth,
         overlayScrollWidth: overlay ? overlay.scrollWidth : null,
         overlayClientWidth: overlay ? overlay.clientWidth : null,
-        panel: { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom, width: pr.width, height: pr.height },
-        panelBg: getComputedStyle(panel).backgroundColor,
-        cards,
+        board: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height },
         qr: qrRect,
-        invite: inviteRect,
-        buttons,
+        dark,
+        code: code ? { text: code.textContent.trim(), left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom } : null,
+        buttons: Array.from(overlay.querySelectorAll("button")).length,
+        text: overlay.textContent.replace(/\\s+/g, " ").trim(),
+        bg: getComputedStyle(board).backgroundColor,
       };
     })()`;
-
-    const mobileCanvasStatsExpr = `(() => {
+      const assertMobileBoard = (info, label, width) => {
+        assert.ok(info, `${label}: board missing`);
+        assert.ok(
+          info.docScrollWidth <= width + 1,
+          `${label}: doc overflow ${info.docScrollWidth}`,
+        );
+        assert.ok(
+          info.bodyScrollWidth <= width + 1,
+          `${label}: body overflow ${info.bodyScrollWidth}`,
+        );
+        assert.ok(
+          info.overlayScrollWidth <= info.overlayClientWidth + 1,
+          `${label}: overlay overflow`,
+        );
+        assert.ok(
+          info.board.left >= -1 && info.board.right <= width + 1,
+          `${label}: board outside viewport`,
+        );
+        assert.ok(
+          info.qr && info.qr.width >= 120 && info.qr.height >= 120,
+          `${label}: QR too small ${JSON.stringify(info.qr)}`,
+        );
+        assert.ok(
+          info.qr.left >= -1 && info.qr.right <= width + 1 && info.qr.bottom <= info.vh + 1,
+          `${label}: QR outside viewport`,
+        );
+        assert.ok(info.dark > 100, `${label}: QR empty dark=${info.dark}`);
+        assert.equal(info.code?.text, mobileRoom, `${label}: room code`);
+        assert.equal(info.buttons, 0, `${label}: no TV controls`);
+        assert.ok(!/stream|green|purple/i.test(info.text), `${label}: stale copy ${info.text}`);
+      };
+      const mobileCanvasStatsExpr = `(() => {
       const c = document.getElementById("stage");
       if (!c) return null;
       const ctx = c.getContext("2d");
@@ -2622,322 +2882,311 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       }
       return { w: c.width, h: c.height, nonBlank, colors: colors.size, hash };
     })()`;
+      const mobileLobby = await evalJs(mobileScreen.sessionId, mobileBoardExpr);
+      assertMobileBoard(mobileLobby, "mobile portrait lobby", 390);
+      assert.equal(
+        await evalJs(mobileScreen.sessionId, `document.body.classList.contains("in-game")`),
+        false,
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-lobby.png");
+      console.log("e2e-cloud: mobile portrait passive QR board", JSON.stringify(mobileLobby));
 
-    const assertMobileLobbyLayout = (info, label, width) => {
-      assert.ok(info, `${label}: lobby panel missing`);
-      assert.ok(
-        info.docScrollWidth <= width + 1,
-        `${label}: document scrollWidth ${info.docScrollWidth} > ${width + 1}`,
+      // Master phone controls Blood Mode; TV lobby updates immediately.
+      const phoneMobile = await openPage("phoneMobile", 844, 390, true);
+      await navigate(phoneMobile.sessionId, `${base}/play?room=${mobileRoom}`);
+      await cdp.send("Page.bringToFront", {}, mobileScreen.sessionId);
+      await waitEval(
+        phoneMobile.sessionId,
+        `Boolean(window.__hoaController && document.querySelector(".team-btn.white") && document.querySelector(".team-btn.red"))`,
+        15000,
+        "mobile test phone lobby rendered",
       );
-      assert.ok(
-        info.bodyScrollWidth <= width + 1,
-        `${label}: body scrollWidth ${info.bodyScrollWidth} > ${width + 1}`,
+      await waitEval(
+        phoneMobile.sessionId,
+        `window.__hoaController.hostPresence() === "online"`,
+        15000,
+        "mobile test phone online",
       );
-      assert.ok(
-        info.overlayScrollWidth <= info.overlayClientWidth + 1,
-        `${label}: overlay scrollWidth ${info.overlayScrollWidth} > clientWidth ${info.overlayClientWidth}`,
+      await waitEval(
+        phoneMobile.sessionId,
+        `window.__hoaController.state().isMaster === true`,
+        15000,
+        "mobile test phone master",
       );
-      const expectedMax = Math.min(width, 760);
-      assert.ok(
-        info.panel.left >= -1 && info.panel.right <= width + 1,
-        `${label}: panel outside viewport ${JSON.stringify(info.panel)}`,
+      const phoneNames = await evalJs(
+        phoneMobile.sessionId,
+        `({ white: document.querySelector(".team-btn.white .team-name")?.textContent?.trim(), red: document.querySelector(".team-btn.red .team-name")?.textContent?.trim(), text: document.body.textContent.replace(/\\s+/g, " ").trim() })`,
       );
-      assert.ok(
-        info.panel.width >= expectedMax - 48,
-        `${label}: panel too narrow ${info.panel.width}`,
+      assert.equal(phoneNames.white, "WHITE");
+      assert.equal(phoneNames.red, "RED");
+      assert.ok(!/stream/i.test(phoneNames.text), "no Stream text on controller");
+      await clickSelector(phoneMobile.sessionId, '[data-nav="settings"]', "open Settings");
+      await waitEval(
+        phoneMobile.sessionId,
+        `Boolean(document.querySelector('.settings-view [data-toggle="bloodMode"]'))`,
+        15000,
+        "settings open",
       );
-      assert.equal(info.cards.length, 2, `${label}: two team cards`);
-      const [cardA, cardB] = info.cards;
-      for (const [i, card] of info.cards.entries()) {
-        assert.ok(card.width > 80 && card.height > 30, `${label}: team card ${i} size`);
-        assert.ok(
-          card.left >= info.panel.left - 1 && card.right <= info.panel.right + 1,
-          `${label}: team card ${i} outside panel`,
-        );
-      }
-      const cardsOverlap = !(
-        cardA.right <= cardB.left + 0.5 ||
-        cardB.right <= cardA.left + 0.5 ||
-        cardA.bottom <= cardB.top + 0.5 ||
-        cardB.bottom <= cardA.top + 0.5
+      await clickSelector(
+        phoneMobile.sessionId,
+        '.settings-view [data-toggle="bloodMode"]',
+        "Blood toggle on",
       );
-      assert.equal(cardsOverlap, false, `${label}: team cards overlap`);
-      assert.ok(info.qr && info.qr.width > 0 && info.qr.height > 0, `${label}: QR size`);
-      assert.ok(info.qr.dark > 100, `${label}: QR empty (${info.qr.dark})`);
-      assert.ok(
-        info.qr.left >= info.panel.left - 1 && info.qr.right <= info.panel.right + 1,
-        `${label}: QR outside panel`,
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.__hoaHost.lobby().bloodMode === true && document.body.classList.contains("blood-mode")`,
+        15000,
+        "TV receives blood mode from master phone",
       );
-      assert.ok(
-        info.invite && info.invite.width > 0 && info.invite.height > 0,
-        `${label}: invite code size`,
+      await waitEval(
+        phoneMobile.sessionId,
+        `document.body.classList.contains("blood-mode")`,
+        15000,
+        "phone blood skin active",
       );
-      assert.equal(info.invite.text, mobileRoom, `${label}: invite code text`);
-      assert.ok(
-        info.invite.left >= info.panel.left - 1 && info.invite.right <= info.panel.right + 1,
-        `${label}: invite code outside panel`,
+      await sleep(120);
+      const mobileBloodLobby = await evalJs(mobileScreen.sessionId, mobileBoardExpr);
+      assertMobileBoard(mobileBloodLobby, "mobile portrait blood lobby", 390);
+      assert.equal(mobileBloodLobby.bg, "rgb(12, 12, 12)", "mobile blood board dark skin");
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-blood.png");
+      await clickSelector(
+        phoneMobile.sessionId,
+        '.settings-view [data-toggle="bloodMode"]',
+        "Blood toggle off",
       );
-      for (const id of ["btn-start", "btn-solo", "btn-play-here", "blood-toggle"]) {
-        const b = info.buttons[id];
-        assert.ok(b && b.width > 0 && b.height > 0, `${label}: button ${id} missing/zero size`);
-      }
-      for (const id of ["btn-start", "btn-solo", "btn-play-here"]) {
-        assert.ok(info.buttons[id].height >= 44, `${label}: ${id} tap target < 44px`);
-      }
-      assert.ok(info.buttons["blood-toggle"].height >= 28, `${label}: blood toggle too small`);
-    };
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.__hoaHost.lobby().bloodMode === false && !document.body.classList.contains("blood-mode")`,
+        15000,
+        "TV blood mode off",
+      );
+      await clickSelector(phoneMobile.sessionId, '.settings-view [data-nav="lobby"]', "phone Back");
+      await waitEval(
+        phoneMobile.sessionId,
+        `Boolean(document.querySelector(".lobby-view"))`,
+        15000,
+        "phone back in lobby",
+      );
+      // Short landscape TV check.
+      await cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        { width: 844, height: 390, deviceScaleFactor: 1, mobile: true },
+        mobileScreen.sessionId,
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.innerWidth === 844 && window.innerHeight === 390`,
+        5000,
+        "mobile landscape metrics",
+      );
+      await sleep(150);
+      const mobileLandscape = await evalJs(mobileScreen.sessionId, mobileBoardExpr);
+      assertMobileBoard(mobileLandscape, "mobile landscape lobby", 844);
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-landscape.png");
+      console.log("e2e-cloud: mobile landscape passive QR board", JSON.stringify(mobileLandscape));
 
-    const mobileLobbyLayout = await evalJs(mobileScreen.sessionId, mobileLayoutExpr);
-    assertMobileLobbyLayout(mobileLobbyLayout, "mobile portrait lobby", 390);
-    assert.equal(
-      await evalJs(mobileScreen.sessionId, `document.body.classList.contains("in-game")`),
-      false,
-      "portrait rotate hint class stays off in lobby",
-    );
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-lobby.png");
-    console.log("e2e-cloud: mobile portrait lobby", JSON.stringify(mobileLobbyLayout));
-
-    // Real click toggles Blood Mode on, then off.
-    await clickSelector(mobileScreen.sessionId, "#blood-toggle", "mobile Blood Mode toggle");
-    await waitEval(
-      mobileScreen.sessionId,
-      `document.body.classList.contains("blood-mode") === true && window.__hoaHost.lobby().bloodMode === true`,
-      15000,
-      "mobile screen blood mode on",
-    );
-    await evalJs(
-      mobileScreen.sessionId,
-      `(() => { const o = document.getElementById("lobby-overlay"); if (o) o.scrollTop = 0; return true; })()`,
-    );
-    await sleep(150);
-    const mobileBloodLayout = await evalJs(mobileScreen.sessionId, mobileLayoutExpr);
-    assertMobileLobbyLayout(mobileBloodLayout, "mobile portrait blood lobby", 390);
-    assert.equal(
-      mobileBloodLayout.panelBg,
-      "rgb(12, 12, 12)",
-      "mobile blood lobby panel should use blood skin",
-    );
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-blood.png");
-    await clickSelector(mobileScreen.sessionId, "#blood-toggle", "mobile Blood Mode toggle off");
-    await waitEval(
-      mobileScreen.sessionId,
-      `document.body.classList.contains("blood-mode") === false && window.__hoaHost.lobby().bloodMode === false`,
-      15000,
-      "mobile screen blood mode off",
-    );
-    console.log("e2e-cloud: mobile blood lobby ok");
-
-    // Short landscape viewport (844x390).
-    await cdp.send(
-      "Emulation.setDeviceMetricsOverride",
-      { width: 844, height: 390, deviceScaleFactor: 1, mobile: true },
-      mobileScreen.sessionId,
-    );
-    await waitEval(
-      mobileScreen.sessionId,
-      `window.innerWidth === 844 && window.innerHeight === 390`,
-      5000,
-      "mobile landscape metrics",
-    );
-    await evalJs(
-      mobileScreen.sessionId,
-      `(() => { const o = document.getElementById("lobby-overlay"); if (o) o.scrollTop = 0; return true; })()`,
-    );
-    await sleep(200);
-    const mobileLandscape = await evalJs(mobileScreen.sessionId, mobileLayoutExpr);
-    assertMobileLobbyLayout(mobileLandscape, "mobile landscape lobby", 844);
-    const reachChecks = {};
-    for (const id of ["btn-start", "btn-solo", "btn-play-here", "blood-toggle"]) {
-      const rect = await evalJs(
+      // Restore portrait and play via master phone Solo vs AI.
+      await cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
+        mobileScreen.sessionId,
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.innerWidth === 390 && window.innerHeight === 844`,
+        5000,
+        "mobile portrait metrics restored",
+      );
+      step = "mobile big screen local play";
+      await clickSelector(phoneMobile.sessionId, ".team-btn.white", "mobile phone white");
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.__hoaHost.lobby().players.some((p) => !p.ai && p.team === 0)`,
+        15000,
+        "mobile phone joined White",
+      );
+      await clickSelector(phoneMobile.sessionId, "#start-solo", "mobile master Solo");
+      await waitEval(
+        mobileScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const l = window.__hoaHost.lobby(); return Boolean(s && l && l.phase === "playing" && (s.phase === "countdown" || s.phase === "aim") && !l.players.some((p) => p.id === "local-screen")); })()`,
+        20000,
+        "mobile solo match starts from phone with no host player",
+      );
+      const mobileAimSnap = await waitEval(
         mobileScreen.sessionId,
         `(() => {
-          const el = document.getElementById(${JSON.stringify(id)});
-          if (!el) return null;
-          el.scrollIntoView({ block: "center", inline: "center" });
-          const r = el.getBoundingClientRect();
-          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, vw: window.innerWidth, vh: window.innerHeight };
-        })()`,
-      );
-      reachChecks[id] = rect;
-      assert.ok(
-        rect &&
-          rect.width > 0 &&
-          rect.height > 0 &&
-          rect.left >= -1 &&
-          rect.right <= rect.vw + 1 &&
-          rect.top >= -1 &&
-          rect.bottom <= rect.vh + 1,
-        `mobile landscape ${id} not reachable: ${JSON.stringify(rect)}`,
-      );
-    }
-    await evalJs(
-      mobileScreen.sessionId,
-      `(() => { const o = document.getElementById("lobby-overlay"); if (o) o.scrollTop = 0; return true; })()`,
-    );
-    await sleep(150);
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-landscape.png");
-    console.log(
-      "e2e-cloud: mobile landscape lobby",
-      JSON.stringify({ layout: mobileLandscape, reachable: reachChecks }),
-    );
-
-    // Back to portrait, start a local solo match, and touch-drag/fire.
-    await cdp.send(
-      "Emulation.setDeviceMetricsOverride",
-      { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
-      mobileScreen.sessionId,
-    );
-    await waitEval(
-      mobileScreen.sessionId,
-      `window.innerWidth === 390 && window.innerHeight === 844`,
-      5000,
-      "mobile portrait metrics restored",
-    );
-    await evalJs(
-      mobileScreen.sessionId,
-      `(() => { const o = document.getElementById("lobby-overlay"); if (o) o.scrollTop = 0; return true; })()`,
-    );
-
-    step = "mobile big screen local play";
-    await clickSelector(mobileScreen.sessionId, "#btn-solo", "mobile Solo vs AI");
-    await waitEval(
-      mobileScreen.sessionId,
-      `(() => { const s = window.__hoaHost.snap(); const l = window.__hoaHost.lobby(); return Boolean(s && l && l.phase === "playing" && (s.phase === "countdown" || s.phase === "aim")); })()`,
-      20000,
-      "mobile solo match starts",
-    );
-    const mobileAimSnap = await waitEval(
-      mobileScreen.sessionId,
-      `(() => {
         const s = window.__hoaHost.snap();
         if (!s || s.phase !== "aim") return null;
         return {
-          phase: s.phase,
-          activeTeam: s.activeTeam,
-          activePlayerName: s.activePlayerName,
+          phase: s.phase, activeTeam: s.activeTeam, activePlayerName: s.activePlayerName,
           bodies: Array.isArray(s.bodies) ? s.bodies.length : 0,
           chars: Array.isArray(s.chars) ? s.chars.length : 0,
           teams: Array.isArray(s.teams) ? s.teams.length : 0,
           room: s.room,
-          cam: s.cam
-            ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
-            : null,
-          bodyTeams: Array.from(
-            new Set((s.bodies || []).map((b) => (Array.isArray(b) && b.length >= 11 ? Number(b[10]) : NaN))),
-          ),
+          cam: s.cam ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) } : null,
+          bodyTeams: Array.from(new Set((s.bodies || []).map((b) => (Array.isArray(b) && b.length >= 11 ? Number(b[10]) : NaN)))),
         };
       })()`,
-      20000,
-      "mobile solo snapshot aim phase",
-    );
-    await waitEval(
-      mobileScreen.sessionId,
-      `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
-      15000,
-      "mobile lobby overlay hidden during match",
-    );
-    assert.equal(mobileAimSnap.room, mobileRoom);
-    assert.ok(mobileAimSnap.bodies > 100, `mobile solo bodies ${mobileAimSnap.bodies}`);
-    assert.equal(mobileAimSnap.teams, 2);
-    assert.equal(mobileAimSnap.cam.mode, "global", "mobile aim camera global");
-    assert.equal(mobileAimSnap.cam.zoom, 1, "mobile aim camera zoom 1");
-    assert.equal(mobileAimSnap.cam.x, 0, "mobile aim camera x 0");
-    assert.equal(mobileAimSnap.cam.y, -14, "mobile aim camera y -14");
-    assert.ok(
-      mobileAimSnap.bodyTeams.includes(0) &&
-        mobileAimSnap.bodyTeams.includes(1) &&
-        mobileAimSnap.bodyTeams.includes(-1),
-    );
-    const mobileHint = await evalJs(
-      mobileScreen.sessionId,
-      `(() => {
-        const after = getComputedStyle(document.body, "::after");
-        return {
-          inGame: document.body.classList.contains("in-game"),
-          content: after.content,
-          position: after.position,
-          pointerEvents: after.pointerEvents,
-          bottom: after.bottom,
-        };
-      })()`,
-    );
-    assert.equal(mobileHint.inGame, true, "portrait gameplay sets body.in-game");
-    assert.match(String(mobileHint.content), /Rotate phone for a larger arena/);
-    assert.equal(mobileHint.position, "fixed");
-    assert.equal(mobileHint.pointerEvents, "none");
-    const mobileCanvasA = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
-    await sleep(450);
-    const mobileCanvasB = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
-    assert.ok(
-      mobileCanvasA && mobileCanvasA.nonBlank > 100,
-      `mobile game canvas blank: ${JSON.stringify(mobileCanvasA)}`,
-    );
-    assert.ok(
-      mobileCanvasA.colors > 5,
-      `mobile game canvas lacks detail: ${JSON.stringify(mobileCanvasA)}`,
-    );
-    assert.notEqual(
-      mobileCanvasA.hash,
-      mobileCanvasB.hash,
-      "mobile game canvas should change between frames",
-    );
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-game.png");
-    console.log(
-      "e2e-cloud: mobile solo aim",
-      JSON.stringify({ snap: mobileAimSnap, canvasA: mobileCanvasA, canvasB: mobileCanvasB }),
-    );
-
-    const mobileAimBefore = await evalJs(
-      mobileScreen.sessionId,
-      `(() => {
-        const s = window.__hoaHost.snap();
-        const a = s && s.activeAim;
-        return a ? { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj: Array.isArray(s.traj) ? s.traj.length : 0 } : null;
-      })()`,
-    );
-    const mobileVp = await evalJs(
-      mobileScreen.sessionId,
-      `({ w: window.innerWidth, h: window.innerHeight })`,
-    );
-    // Pull back down-left to launch up-right (~40 deg).
-    const touchStartX = mobileVp.w * 0.68;
-    const touchStartY = mobileVp.h * 0.46;
-    const touchEndX = mobileVp.w * 0.32;
-    const touchEndY = mobileVp.h * 0.6;
-    await cdp.send(
-      "Input.dispatchTouchEvent",
-      {
-        type: "touchStart",
-        touchPoints: [
-          { x: touchStartX, y: touchStartY, id: 1, radiusX: 10, radiusY: 10, force: 1 },
-        ],
-      },
-      mobileScreen.sessionId,
-    );
-    for (let i = 1; i <= 5; i++) {
-      const u = i / 5;
+        20000,
+        "mobile solo snapshot aim phase",
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
+        15000,
+        "mobile lobby overlay hidden during match",
+      );
+      assert.equal(mobileAimSnap.room, mobileRoom);
+      assert.ok(mobileAimSnap.bodies > 100, `mobile solo bodies ${mobileAimSnap.bodies}`);
+      assert.equal(mobileAimSnap.teams, 2);
+      assert.equal(mobileAimSnap.cam.mode, "global", "mobile aim camera global");
+      assert.equal(mobileAimSnap.cam.zoom, 1, "mobile aim camera zoom 1");
+      assert.equal(mobileAimSnap.cam.x, 0, "mobile aim camera x 0");
+      assert.equal(mobileAimSnap.cam.y, -14, "mobile aim camera y -14");
+      assert.ok(
+        mobileAimSnap.bodyTeams.includes(0) &&
+          mobileAimSnap.bodyTeams.includes(1) &&
+          mobileAimSnap.bodyTeams.includes(-1),
+      );
+      assert.notEqual(mobileAimSnap.activePlayerName, "AI Red");
+      await waitEval(
+        mobileScreen.sessionId,
+        `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
+        15000,
+        "mobile lobby hidden",
+      );
+      const mobileCanvasA = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
+      assert.ok(
+        mobileCanvasA && mobileCanvasA.nonBlank > 100,
+        `mobile canvas blank: ${JSON.stringify(mobileCanvasA)}`,
+      );
+      assert.ok(
+        mobileCanvasA.colors > 5,
+        `mobile canvas lacks detail: ${JSON.stringify(mobileCanvasA)}`,
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-game.png");
+      // Pause via real touch on big-screen pause pill, then resume via touch.
+      await waitEval(
+        mobileScreen.sessionId,
+        `Boolean(document.getElementById("pause-btn") && !document.getElementById("pause-btn").classList.contains("hidden"))`,
+        10000,
+        "mobile pause pill visible",
+      );
+      const pauseRect = await evalJs(
+        mobileScreen.sessionId,
+        `(() => { const r = document.getElementById("pause-btn").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
       await cdp.send(
         "Input.dispatchTouchEvent",
         {
-          type: "touchMove",
+          type: "touchStart",
           touchPoints: [
-            {
-              x: touchStartX + (touchEndX - touchStartX) * u,
-              y: touchStartY + (touchEndY - touchStartY) * u,
-              id: 1,
-              radiusX: 10,
-              radiusY: 10,
-              force: 1,
-            },
+            { x: pauseRect.x, y: pauseRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 },
           ],
         },
         mobileScreen.sessionId,
       );
-      await sleep(55);
-    }
-    const mobileAimAfter = await waitEval(
-      mobileScreen.sessionId,
-      `(() => {
+      await sleep(40);
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        mobileScreen.sessionId,
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden") && s.bullets.length === 0); })()`,
+        15000,
+        "mobile touch pause freezes game and shows overlay",
+      );
+      const pauseCopy = await evalJs(
+        mobileScreen.sessionId,
+        `document.getElementById("pause-overlay").textContent.replace(/\\s+/g, " ").trim()`,
+      );
+      assert.ok(
+        pauseCopy.length < 30 && /PAUSED/i.test(pauseCopy),
+        `pause overlay copy too long: ${pauseCopy}`,
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-paused.png");
+      const resumeRect = await evalJs(
+        mobileScreen.sessionId,
+        `(() => { const r = document.getElementById("pause-resume").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [
+            { x: resumeRect.x, y: resumeRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 },
+          ],
+        },
+        mobileScreen.sessionId,
+      );
+      await sleep(40);
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        mobileScreen.sessionId,
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && !s.paused && document.getElementById("pause-overlay").classList.contains("hidden")); })()`,
+        15000,
+        "mobile touch resume unpauses",
+      );
+      await waitEval(
+        phoneMobile.sessionId,
+        `Boolean(document.getElementById("aim-pad"))`,
+        15000,
+        "mobile phone aim pad visible",
+      );
+      const mobileAimBefore = await evalJs(
+        mobileScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const a = s && s.activeAim; return a ? { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj: Array.isArray(s.traj) ? s.traj.length : 0 } : null; })()`,
+      );
+      const mPad = await evalJs(
+        phoneMobile.sessionId,
+        `(() => { const r = document.getElementById("aim-pad").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      );
+      const touchStartX = mPad.left + mPad.w * 0.55;
+      const touchStartY = mPad.top + mPad.h * 0.55;
+      const padAngle = (35 * Math.PI) / 180;
+      const padDist = 120;
+      const touchEndX = touchStartX - Math.cos(padAngle) * padDist;
+      const touchEndY = touchStartY + Math.sin(padAngle) * padDist;
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [
+            { x: touchStartX, y: touchStartY, id: 1, radiusX: 10, radiusY: 10, force: 1 },
+          ],
+        },
+        phoneMobile.sessionId,
+      );
+      for (let i = 1; i <= 5; i++) {
+        const u = i / 5;
+        await cdp.send(
+          "Input.dispatchTouchEvent",
+          {
+            type: "touchMove",
+            touchPoints: [
+              {
+                x: touchStartX + (touchEndX - touchStartX) * u,
+                y: touchStartY + (touchEndY - touchStartY) * u,
+                id: 1,
+                radiusX: 10,
+                radiusY: 10,
+                force: 1,
+              },
+            ],
+          },
+          phoneMobile.sessionId,
+        );
+        await sleep(55);
+      }
+      const mobileAimAfter = await waitEval(
+        mobileScreen.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         if (!s || s.phase !== "aim") return null;
         const a = s.activeAim;
@@ -2946,79 +3195,65 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         if (traj <= 0 && !(Number(a.power) > 0.02)) return null;
         const before = ${JSON.stringify(mobileAimBefore)};
         const changed = !before || Number(a.angle) !== before.angle || Number(a.power) !== before.power;
-        if (!changed) return null;
-        return { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj };
+        return changed ? { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj } : null;
       })()`,
-      15000,
-      "mobile touch drag moves aim",
-    );
-    assert.ok(
-      mobileAimAfter.angle > 30 && mobileAimAfter.angle < 50,
-      `pull-back down-left mobile drag should fire up-right (~40deg), got ${mobileAimAfter.angle}`,
-    );
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-aim-pull.png");
-    await cdp.send(
-      "Input.dispatchTouchEvent",
-      { type: "touchEnd", touchPoints: [] },
-      mobileScreen.sessionId,
-    );
-    const mobileFlight = await waitEval(
-      mobileScreen.sessionId,
-      `(() => {
+        15000,
+        "mobile touch drag moves aim",
+      );
+      assert.ok(
+        mobileAimAfter.angle > 30 && mobileAimAfter.angle < 50,
+        `mobile drag fires up-right (~40deg), got ${mobileAimAfter.angle}`,
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-aim-pull.png");
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        phoneMobile.sessionId,
+      );
+      const mobileFlight = await waitEval(
+        mobileScreen.sessionId,
+        `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
         const rows = Array.isArray(s.bullets) ? s.bullets : [];
-        const bullets = rows.length;
-        const fx = Array.isArray(s.fx) ? s.fx.length : 0;
-        const sounds = Array.isArray(s.sounds) ? s.sounds.length : 0;
-        if (s.phase === "flight" || bullets > 0 || fx > 0) {
-          const b0 = rows[0];
-          return { phase: s.phase, bullets, fx, sounds, bang: b0 ? Number(b0[3]) : null };
-        }
+        if (s.phase === "flight" || rows.length > 0 || (s.fx || []).length > 0) return { phase: s.phase, bullets: rows.length, fx: (s.fx || []).length, sounds: (s.sounds || []).length };
         return null;
       })()`,
-      20000,
-      "mobile touch release fires",
-    );
-    assert.ok(
-      mobileFlight.phase === "flight" || mobileFlight.bullets > 0 || mobileFlight.fx > 0,
-      `mobile touch release did not fire: ${JSON.stringify(mobileFlight)}`,
-    );
-    if (Number.isFinite(mobileFlight.bang)) {
-      const n = ((mobileFlight.bang % 360) + 360) % 360;
-      assert.ok(
-        n > 5 && n < 85,
-        `mobile pulled-back shot should head up-right, bullet angle ${mobileFlight.bang}`,
+        20000,
+        "mobile touch release fires",
       );
+      assert.ok(
+        mobileFlight.phase === "flight" || mobileFlight.bullets > 0 || mobileFlight.fx > 0,
+        "mobile touch release fired",
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-flight.png");
+      const mobileCanvasB = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
+      assert.notEqual(
+        mobileCanvasA.hash,
+        mobileCanvasB.hash,
+        "mobile game canvas should change between frames",
+      );
+      // Blood Mode live on mobile TV via master config.
+      await evalJs(
+        phoneMobile.sessionId,
+        `window.__hoaController.net.send({ t: "config", bloodMode: true })`,
+      );
+      await waitEval(
+        mobileScreen.sessionId,
+        `window.__hoaHost.lobby().bloodMode === true && document.body.classList.contains("blood-mode")`,
+        15000,
+        "mobile screen blood mode during game",
+      );
+      await sleep(250);
+      const mobileBloodCanvas = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
+      assert.ok(
+        mobileBloodCanvas && mobileBloodCanvas.nonBlank > 100,
+        `mobile blood game canvas blank`,
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-screen-blood-game.png");
+      await closePage(phoneMobile);
+      await closePage(mobileScreen);
     }
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-flight.png");
-    console.log(
-      "e2e-cloud: mobile touch play",
-      JSON.stringify({
-        aimBefore: mobileAimBefore,
-        aimAfter: mobileAimAfter,
-        flight: mobileFlight,
-      }),
-    );
-
-    // Compact Blood Mode HUD during live play.
-    await evalJs(mobileScreen.sessionId, `window.__hoaHost.send({ t: "config", bloodMode: true })`);
-    await waitEval(
-      mobileScreen.sessionId,
-      `document.body.classList.contains("blood-mode") === true && window.__hoaHost.lobby().bloodMode === true`,
-      15000,
-      "mobile screen blood mode during game",
-    );
-    await sleep(300);
-    const mobileBloodCanvas = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
-    assert.ok(
-      mobileBloodCanvas && mobileBloodCanvas.nonBlank > 100,
-      `mobile blood game canvas blank: ${JSON.stringify(mobileBloodCanvas)}`,
-    );
-    await screenshot(mobileScreen.sessionId, "live-mobile-screen-blood-game.png");
-    console.log("e2e-cloud: mobile blood game", JSON.stringify(mobileBloodCanvas));
-    await closePage(mobileScreen);
-
     // ================================================================
     // i) Hygiene: zero console errors / exceptions, processes alive
     // ================================================================

@@ -26,7 +26,6 @@ class MockGameCore implements GameCoreEngine {
   paused = false;
   solo = false;
   mode: "bo3" | "bo5" | "infinite" = "bo5";
-  stream = false;
   mirror = false;
   tutorial = false;
   weapons: string[] = ["flamingo", "leafblower"];
@@ -142,7 +141,7 @@ class MockGameCore implements GameCoreEngine {
       if (!this.players.some((p) => p.ai)) {
         this.players.push({
           id: "ai-1",
-          name: "AI Purple",
+          name: "AI Red",
           team: 1,
           color: "#888888",
           ai: true,
@@ -157,6 +156,7 @@ class MockGameCore implements GameCoreEngine {
     }
     if (t === "start_game") {
       if (!this.isMaster(playerId)) return "";
+      if (this.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1)) return "";
       const team0 = this.players.find((p) => !p.ai && p.team === 0);
       const team1 = this.players.find((p) => !p.ai && p.team === 1);
       const first = team0 ?? team1;
@@ -173,7 +173,6 @@ class MockGameCore implements GameCoreEngine {
       if (msg.mode === "bo3" || msg.mode === "bo5" || msg.mode === "infinite") {
         this.mode = msg.mode;
       }
-      if (typeof msg.stream === "boolean") this.stream = msg.stream;
       if (typeof msg.mirror === "boolean") this.mirror = msg.mirror;
       if (typeof msg.tutorial === "boolean") this.tutorial = msg.tutorial;
       return "";
@@ -215,17 +214,21 @@ class MockGameCore implements GameCoreEngine {
       return "";
     }
     if (t === "next_round") {
-      if (this.isMaster(playerId) && (this.phase === "roundEnd" || this.phase === "matchEnd")) {
+      if (
+        (this.isMaster(playerId) || playerId === "__screen__") &&
+        (this.phase === "roundEnd" || this.phase === "matchEnd")
+      ) {
         this.phase = "playing";
       }
       return "";
     }
     if (t === "quit_match") {
-      if (this.isMaster(playerId)) {
+      if (this.isMaster(playerId) || playerId === "__screen__") {
         this.phase = "lobby";
         this.paused = false;
         this.solo = false;
         this.activePlayerId = "";
+        this.players = this.players.filter((p) => !p.ai);
         this.uiPages.clear();
       }
       return "";
@@ -254,12 +257,12 @@ class MockGameCore implements GameCoreEngine {
       ai: p.ai,
     }));
     const humansOnTeams = this.players.filter((p) => !p.ai && p.team >= 0).length;
+    const unassigned = this.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1);
     return JSON.stringify({
       t: "lobby",
       phase: this.phase,
       room: this.cfg?.room ?? "",
       mode: this.mode,
-      stream: this.stream,
       mirror: this.mirror,
       tutorial: this.tutorial,
       masterId: this.masterId,
@@ -267,7 +270,7 @@ class MockGameCore implements GameCoreEngine {
       weapons: [...this.weapons],
       layouts: { ...this.layoutsSel },
       previewSlot: this.previewSlot,
-      canStart: this.phase === "lobby" && humansOnTeams >= 1,
+      canStart: this.phase === "lobby" && humansOnTeams >= 1 && !unassigned,
       scoreA: 0,
       scoreB: 0,
       publicOrigin: this.cfg?.publicOrigin ?? "",
@@ -723,31 +726,31 @@ test("bloodMode config is intercepted, stripped, permission-gated, and lobby upd
   h.bridge.handleClientMessage("c1", {
     t: "config",
     bloodMode: true,
-    stream: true,
+    mirror: true,
     msgId: "p:1",
   });
   const configCall = h.core.onMessageCalls.find((c) => c.msg.t === "config")!;
   assert.equal(configCall.playerId, "c1");
-  assert.deepEqual(configCall.msg, { t: "config", stream: true });
+  assert.deepEqual(configCall.msg, { t: "config", mirror: true });
   assert.equal("bloodMode" in configCall.msg, false);
   assert.equal(h.allOfType("lobby").at(-1)!.bloodMode, true);
   assert.equal(h.localOfType("lobby").at(-1)!.bloodMode, true);
   assert.ok(h.allOfType("lobby").length > lobbyBefore);
-  assert.equal(h.core.stream, true);
+  assert.equal(h.core.mirror, true);
 
   // Non-master cannot toggle bloodMode, but stripped config still forwards.
   h.core.onMessageCalls.length = 0;
-  h.core.stream = false;
+  h.core.mirror = false;
   h.bridge.handleClientMessage("c2", {
     t: "config",
     bloodMode: false,
-    stream: true,
+    tutorial: true,
   });
   assert.equal(h.allOfType("lobby").at(-1)!.bloodMode, true);
   const c2call = h.core.onMessageCalls.find((c) => c.msg.t === "config")!;
   assert.equal(c2call.playerId, "c2");
-  assert.deepEqual(c2call.msg, { t: "config", stream: true });
-  assert.equal(h.core.stream, false, "core enforces master for other config keys");
+  assert.deepEqual(c2call.msg, { t: "config", tutorial: true });
+  assert.equal(h.core.tutorial, false, "core enforces master for other config keys");
 
   // Master toggles back off.
   h.bridge.handleClientMessage("c1", { t: "config", bloodMode: false });
@@ -805,114 +808,37 @@ test("tickFrame clamps dt and steps the core at fixed 0.02s (max 5 steps)", () =
   assert.equal(h.core.snapshotCalls, 9, "snapshot runs once for every tickFrame call");
 });
 
-test("local screen Start Match auto-joins This Screen and starts without phones", () => {
+test("passive TV screen never joins as a player or controls gameplay", () => {
   const h = makeHarness("HOME", "http://localhost:8787");
-
-  // start_game with no players auto-adds local-screen on Green (becomes master).
-  h.bridge.handleLocalScreenMessage({ t: "start_game" });
-  assert.deepEqual(h.core.addPlayerCalls.at(-1), { id: "local-screen", name: "This Screen" });
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 0);
-  assert.equal(h.core.masterId, "local-screen");
-  assert.equal(h.core.phase, "playing");
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  assert.equal(h.core.onMessageCalls.at(-1)!.msg.t, "start_game");
-
-  // Back to lobby for the join/solo checks.
-  h.bridge.handleLocalScreenMessage({ t: "quit_match" });
+  for (const msg of [
+    { t: "local_join", team: 0 },
+    { t: "local_leave" },
+    { t: "start_game" },
+    { t: "start_solo" },
+    { t: "aim", distance: 150, degree: 40, cancelled: false, touch: true, fromScreen: true },
+    { t: "trigger" },
+    { t: "kamikaze" },
+  ]) {
+    h.bridge.handleLocalScreenMessage(msg as Record<string, unknown>);
+  }
+  assert.equal(h.core.addPlayerCalls.length, 0, "big screen never adds local-screen");
+  assert.equal(h.core.onMessageCalls.length, 0, "TV control messages are ignored");
+  assert.equal(h.bridge.canLocalControl(), false, "TV local control is always disabled");
   assert.equal(h.core.phase, "lobby");
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
 
-  // local_join keeps the existing local player and joins the chosen team.
-  h.bridge.handleLocalScreenMessage({ t: "local_join", team: 1 });
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 1);
-  assert.equal(h.core.masterId, "local-screen");
-  let lobby = h.allOfType("lobby").at(-1)!;
-  assert.equal(lobby.masterId, "local-screen");
-  assert.equal(lobby.canStart, true);
-  assert.equal((lobby.players as Array<{ id: string }>).length, 1);
-  assert.equal(h.core.addPlayerCalls.filter((c) => c.id === "local-screen").length, 1);
-
-  // Repeat local_join changes team without re-adding player.
-  h.bridge.handleLocalScreenMessage({ t: "local_join", team: 0 });
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 0);
-  assert.equal(h.core.addPlayerCalls.filter((c) => c.id === "local-screen").length, 1);
-
-  // Local screen starts solo, then aims/triggers/kamikazes on its own turn.
-  h.bridge.handleLocalScreenMessage({ t: "start_solo" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  assert.equal(h.core.phase, "playing");
-  assert.equal(h.core.activePlayerId, "local-screen");
-  h.bridge.tickFrame(0.016);
-
-  h.core.onMessageCalls.length = 0;
-  h.bridge.handleLocalScreenMessage({
-    t: "aim",
-    distance: 150,
-    degree: 40,
-    cancelled: false,
-    touch: true,
-    fromScreen: true,
-  });
-  const aimCall = h.core.onMessageCalls.at(-1)!;
-  assert.equal(aimCall.playerId, "local-screen");
-  assert.deepEqual(aimCall.msg, {
-    t: "aim",
-    distance: 150,
-    degree: 40,
-    cancelled: false,
-    touch: true,
-  });
-  assert.equal("fromScreen" in aimCall.msg, false);
-
-  h.bridge.handleLocalScreenMessage({ t: "trigger" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  assert.equal(h.core.onMessageCalls.at(-1)!.msg.t, "trigger");
-  h.bridge.handleLocalScreenMessage({ t: "kamikaze" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  assert.equal(h.core.onMessageCalls.at(-1)!.msg.t, "kamikaze");
-
-  // Local screen bloodMode toggle updates immediately and strips bloodMode.
-  const lobbyCount = h.allOfType("lobby").length;
-  h.bridge.handleLocalScreenMessage({ t: "config", bloodMode: true });
-  assert.equal(h.allOfType("lobby").at(-1)!.bloodMode, true);
-  assert.equal(h.localOfType("lobby").at(-1)!.bloodMode, true);
-  assert.ok(h.allOfType("lobby").length > lobbyCount);
-  assert.deepEqual(h.core.onMessageCalls.at(-1)!.msg, { t: "config" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  lobby = h.allOfType("lobby").at(-1)!;
-  assert.equal(lobby.bloodMode, true);
-});
-
-test("local screen admin routes to master while controller owns the active turn", () => {
-  const h = makeHarness("ROOM", "https://hoa.test");
+  // With a phone master present, TV start_game stays ignored; phone starts.
   joinAndHello(h, "c1", "Alice");
+  h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
   h.core.onMessageCalls.length = 0;
-
-  // Screen UI messages route to masterId when local screen has not joined.
-  h.bridge.handleLocalScreenMessage({ t: "ui_page", page: "settings" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "c1");
-  assert.deepEqual(h.core.onMessageCalls.at(-1)!.msg, { t: "ui_page", page: "settings" });
-  h.bridge.tickFrame(0.016);
-  assert.equal(h.messagesFor("c1", "view").at(-1)!.view, "settings");
-
-  h.bridge.handleLocalScreenMessage({ t: "preview_layout", slot: "central", dir: "right" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "c1");
-  assert.equal(h.core.previewSlot, "central");
-  h.bridge.handleLocalScreenMessage({ t: "pause", paused: true });
-  assert.equal(h.core.paused, true);
-
-  // Screen join_team/start_game admin actions go through master.
-  h.bridge.handleLocalScreenMessage({ t: "join_team", team: 0 });
-  assert.equal(h.core.players.find((p) => p.id === "c1")!.team, 0);
   h.bridge.handleLocalScreenMessage({ t: "start_game" });
-  // Local screen auto-joins the team with fewer humans (Purple) while the
-  // match still starts via controller master c1.
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 1);
+  assert.equal(h.core.onMessageCalls.length, 0, "TV start_game ignored");
+  assert.equal(h.core.phase, "lobby");
+  h.bridge.handleClientMessage("c1", { t: "start_game" });
   assert.equal(h.core.phase, "playing");
-  assert.equal(h.core.activePlayerId, "c1");
-  h.bridge.tickFrame(0.016);
-  assert.equal(h.messagesFor("c1", "view").at(-1)!.view, "yourturn");
-
+  assert.equal(
+    h.core.players.some((p) => p.id === "local-screen"),
+    false,
+  );
   // Screen cannot aim/trigger while controller c1 has the active turn.
   h.core.onMessageCalls.length = 0;
   h.bridge.handleLocalScreenMessage({
@@ -923,124 +849,79 @@ test("local screen admin routes to master while controller owns the active turn"
     touch: true,
     fromScreen: true,
   });
-  assert.equal(h.core.onMessageCalls.length, 0);
   h.bridge.handleLocalScreenMessage({ t: "trigger" });
   assert.equal(h.core.onMessageCalls.length, 0);
-
-  // Controller aim still forwards with seq stripped.
-  h.bridge.handleClientMessage("c1", {
-    t: "aim",
-    distance: 100,
-    degree: 30,
-    cancelled: false,
-    touch: true,
-    seq: 1,
-  });
-  assert.equal(h.core.onMessageCalls.length, 1);
-  assert.equal(h.core.onMessageCalls[0]!.playerId, "c1");
-  assert.equal("seq" in h.core.onMessageCalls[0]!.msg, false);
 });
 
-test("canLocalControl returns true on local screen turn and false during a phone turn", () => {
-  const h = makeHarness();
+test("phone master starts Solo vs AI and Start Match with no host player", () => {
+  const h = makeHarness("ROOM", "https://hoa.test");
   joinAndHello(h, "c1", "Alice");
   h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
-  h.bridge.handleLocalScreenMessage({ t: "local_join", team: 0 });
-  h.bridge.handleLocalScreenMessage({ t: "start_solo" });
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 0);
-  assert.equal(h.core.activePlayerId, "local-screen");
-  assert.equal(h.bridge.canLocalControl(), true, "yourturn allows local aim");
-
-  // trigger view also allows local control (e.g. bouncing special shot).
-  const origViewJson = h.core.viewJson.bind(h.core);
-  h.core.viewJson = (id: string) =>
-    id === "local-screen" ? JSON.stringify({ t: "view", view: "trigger" }) : origViewJson(id);
-  assert.equal(h.bridge.canLocalControl(), true, "trigger view allows local aim");
-  h.core.viewJson = origViewJson;
-
-  // Phone on the same team has the active turn: local screen must not hijack.
-  h.core.players.find((p) => p.id === "c1")!.team = 0;
-  h.core.activeTeam = 0;
-  h.core.activePlayerId = "c1";
-  assert.equal(h.bridge.canLocalControl(), false, "phone turn blocks local aim");
-
-  // No local player: reject when a phone currently has a yourturn/trigger view.
-  const h2 = makeHarness();
-  joinAndHello(h2, "c1", "Alice");
-  h2.core.phase = "playing";
-  h2.core.activeTeam = 0;
-  h2.core.activePlayerId = "c1";
-  h2.bridge.tickFrame(0.016);
-  assert.equal(h2.bridge.canLocalControl(), false, "phone yourturn blocks local aim");
-  h2.core.activePlayerId = "";
-  h2.bridge.tickFrame(0.016);
-  assert.equal(h2.bridge.canLocalControl(), true, "no active phone turn allows local aim");
-});
-
-test("local screen aim with no players promotes local-screen as admin", () => {
-  const h = makeHarness();
-  h.bridge.handleLocalScreenMessage({
-    t: "aim",
-    distance: 80,
-    degree: 20,
-    cancelled: false,
-    touch: true,
-    fromScreen: true,
-  });
-  assert.equal(h.core.onMessageCalls.length, 1);
-  // No phone master exists, so the bridge registers This Screen and routes
-  // admin actions through it instead of the synthetic __screen__ id.
-  assert.deepEqual(h.core.addPlayerCalls.at(-1), { id: "local-screen", name: "This Screen" });
-  assert.equal(h.core.onMessageCalls[0]!.playerId, "local-screen");
-  assert.deepEqual(h.core.onMessageCalls[0]!.msg, {
-    t: "aim",
-    distance: 80,
-    degree: 20,
-    cancelled: false,
-    touch: true,
-  });
-});
-
-test("local Solo vs AI makes This Screen the solo owner even with a phone on Green", () => {
-  const h = makeHarness();
-  joinAndHello(h, "c1", "Alice");
-  h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
-  assert.equal(h.core.masterId, "c1");
-  h.bridge.tickFrame(0.016);
-  assert.equal(h.messagesFor("c1", "view").at(-1)!.view, "lobby");
-
-  h.bridge.handleLocalScreenMessage({ t: "start_solo" });
-  assert.equal(h.core.masterId, "c1", "phone master is unchanged");
+  // Master phone starts Solo vs AI; TV stays pure host.
+  h.bridge.handleClientMessage("c1", { t: "start_solo" });
   assert.equal(h.core.phase, "playing");
   assert.equal(h.core.solo, true);
-  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 0);
-  assert.equal(h.core.players.find((p) => p.id === "c1")!.team, -1);
-  assert.equal(h.core.activePlayerId, "local-screen");
+  assert.equal(h.core.players.find((p) => p.id === "c1")!.team, 0);
+  assert.equal(h.core.players.find((p) => p.id === "c1")!.ai, false);
+  assert.equal(h.core.activePlayerId, "c1");
+  assert.equal(
+    h.core.players.some((p) => p.id === "local-screen"),
+    false,
+  );
+  assert.deepEqual(
+    h.core.players.filter((p) => p.ai).map((p) => p.name),
+    ["AI Red"],
+  );
+  h.bridge.handleClientMessage("c1", { t: "quit_match" });
+  assert.equal(h.core.phase, "lobby");
 
-  // Local aim/trigger work on the big screen's own turn.
-  h.bridge.tickFrame(0.016);
+  // Two phone controllers: unassigned second phone blocks Start Match.
+  joinAndHello(h, "c2", "Bob");
   h.core.onMessageCalls.length = 0;
-  h.bridge.handleLocalScreenMessage({
-    t: "aim",
-    distance: 120,
-    degree: 35,
-    cancelled: false,
-    touch: true,
-    fromScreen: true,
-  });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  h.bridge.handleLocalScreenMessage({ t: "trigger" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
-  assert.equal(h.core.triggerCount, 1);
+  h.bridge.handleClientMessage("c1", { t: "start_game" });
+  assert.equal(h.core.phase, "lobby", "unassigned connected phone blocks start");
+  h.bridge.handleClientMessage("c2", { t: "join_team", team: 1 });
+  h.bridge.handleClientMessage("c1", { t: "start_game" });
+  assert.equal(h.core.phase, "playing");
+  assert.equal(
+    h.core.players.some((p) => p.id === "local-screen"),
+    false,
+  );
+  assert.equal(
+    h.core.players.filter((p) => p.ai).length,
+    0,
+    "both connected phones joined so no AI fills",
+  );
+  assert.equal(h.core.activePlayerId, "c1");
 });
 
-test("end overlay next_round and quit_match work after all phones leave", () => {
+test("big screen pause routes via __screen__ regardless of phone master", () => {
+  const h = makeHarness("ROOM", "https://hoa.test");
+  joinAndHello(h, "c1", "Alice");
+  h.core.onMessageCalls.length = 0;
+  h.bridge.handleLocalScreenMessage({ t: "pause", paused: true });
+  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "__screen__");
+  assert.deepEqual(h.core.onMessageCalls.at(-1)!.msg, { t: "pause", paused: true });
+  assert.equal(h.core.paused, true);
+  h.bridge.handleLocalScreenMessage({ t: "pause", paused: false });
+  assert.equal(h.core.paused, false);
+});
+
+test("canLocalControl stays false on passive big screen", () => {
+  const h = makeHarness();
+  joinAndHello(h, "c1", "Alice");
+  assert.equal(h.bridge.canLocalControl(), false);
+  h.core.phase = "playing";
+  h.core.activePlayerId = "c1";
+  h.bridge.tickFrame(0.016);
+  assert.equal(h.bridge.canLocalControl(), false);
+});
+
+test("end overlay next_round and quit_match work after all phones leave without host player", () => {
   const h = makeHarness();
   joinAndHello(h, "c1", "Alice");
   h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
   assert.equal(h.core.masterId, "c1");
-
-  // Simulate roundEnd then the only phone disconnecting past grace.
   h.core.phase = "roundEnd";
   h.bridge.handlePeerLeave("c1");
   h.advance(6000);
@@ -1048,15 +929,21 @@ test("end overlay next_round and quit_match work after all phones leave", () => 
   assert.deepEqual(h.core.removePlayerCalls, ["c1"]);
   assert.equal(h.core.masterId, "");
 
-  // Big screen Next Round adds local-screen (becomes master) and succeeds.
   h.core.onMessageCalls.length = 0;
   h.bridge.handleLocalScreenMessage({ t: "next_round" });
-  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "local-screen");
+  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "__screen__");
   assert.equal(h.core.phase, "playing");
-  assert.equal(h.core.masterId, "local-screen");
+  assert.equal(
+    h.core.addPlayerCalls.some((c) => c.id === "local-screen"),
+    false,
+  );
 
   h.bridge.handleLocalScreenMessage({ t: "quit_match" });
   assert.equal(h.core.phase, "lobby");
+  assert.equal(
+    h.core.addPlayerCalls.some((c) => c.id === "local-screen"),
+    false,
+  );
 });
 
 test("lobby is emitted on change and diffed across frames", () => {

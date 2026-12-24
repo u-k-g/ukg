@@ -126,7 +126,6 @@ pub struct Game {
     pub players: Vec<Player>
     pub masterId: str = ""
     pub mode: u64 = MODE_BO5
-    pub stream: bool = false
     pub mirror: bool = false
     pub tutorialMode: bool = false
     pub tutorialComplete: bool = false
@@ -288,6 +287,15 @@ pub fn Game.humans_for_team(g: Game, team: u64) -> Vec<u64> {
     out
 }
 
+/// Connected non-AI players who have not picked White or Red yet.
+pub fn Game.unassigned_humans(g: Game) -> u64 {
+    let n: u64 = 0
+    for p in g.players {
+        if p.connected && !p.isAI && p.team != 0 && p.team != 1 { n += 1u64 }
+    }
+    n
+}
+
 pub fn Game.is_master(g: Game, playerId: str) -> bool {
     playerId == g.masterId
 }
@@ -417,8 +425,6 @@ pub fn Game.set_mode(mut g: Game, modeStr: str) {
     if mi >= 0 { g.mode = mi.to_u64() }
 }
 
-pub fn Game.set_stream(mut g: Game, stream: bool) { g.stream = stream }
-
 pub fn Game.set_mirror(mut g: Game, mirror: bool) { g.mirror = mirror }
 
 pub fn Game.set_tutorial_mode(mut g: Game, tutorial: bool) { g.tutorialMode = tutorial }
@@ -438,17 +444,15 @@ pub fn Game.set_allowed_weapons(mut g: Game, ids: Vec<str>) {
     if out.len() > 0 { g.allowedWeapons = out }
 }
 
-/// Base allowed weapon pool after stream filtering (0..8 indices in canonical order).
+/// Base allowed weapon pool (0..8 indices in canonical order).
 pub fn Game.base_pool(g: Game) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..g.allowedWeapons.len() {
         let w = g.allowedWeapons[i]
-        if g.stream && (w == 4u64 || w == 7u64) { continue }
         out.push(w)
     }
     if out.len() == 0 {
         for i in 0..9u64 {
-            if g.stream && (i == 4u64 || i == 7u64) { continue }
             out.push(i)
         }
     }
@@ -464,7 +468,7 @@ pub fn Game.room_progression(g: Game) -> u64 {
     if mx > 3u64 { 3u64 } else { mx }
 }
 
-/// Weapon pool for the current round (stream + tutorial intersections).
+/// Weapon pool for the current round (allowed + tutorial intersections).
 pub fn Game.round_pool(g: Game) -> Vec<u64> {
     let base = g.base_pool()
     if !g.tutorialMode { return base }
@@ -822,7 +826,7 @@ pub fn Game.sync_ai_players(mut g: Game) {
     g.players.retain { p => !p.isAI }
     for t in 0..2u64 {
         if g.humans_for_team(t).len() == 0u64 {
-            let nm = if t == 0u64 { "AI Green" } else { "AI Purple" }
+            let nm = if t == 0u64 { "AI White" } else { "AI Red" }
             let id = if t == 0u64 { "ai-0" } else { "ai-1" }
             g.players.push(Player { id: id.clone(), name: nm.clone(), team: t.to_i64(), colorIndex: t + 4u64, color: badge_color(t + 4u64).clone(), isAI: true, connected: true, progression: 0, uiPage: "lobby" })
         }
@@ -851,6 +855,7 @@ pub fn Game.start_game(mut g: Game, playerId: str) {
     let humans0 = g.humans_for_team(0u64).len()
     let humans1 = g.humans_for_team(1u64).len()
     if humans0 + humans1 == 0u64 { return }
+    if g.unassigned_humans() > 0u64 { return }
     g.previewSlot = ""
     g.solo = false
     g.begin_match()
@@ -909,12 +914,43 @@ pub fn shift_layout_x(mut l: Layout, dx: f64) {
     l.trampBx += dx
 }
 
+pub const ARENA_GROUND_W: f64 = 260.0
+pub const ARENA_GROUND_H: f64 = 2.0
+
+/// Arena-wide ground collider with its top edge at ROOT_Y. Excluded from
+/// snapshots and rendering (role ROLE_GROUND) so camera bounds stay unchanged.
+pub fn Game.spawn_arena_ground(mut g: Game) {
+    let _ = g.world.spawn(Body {
+        x: 0.0,
+        y: ROOT_Y - ARENA_GROUND_H * 0.5,
+        w: ARENA_GROUND_W,
+        h: ARENA_GROUND_H,
+        shape: SHAPE_BOX,
+        mass: 10.0,
+        gravityScale: 0.0,
+        linDrag: 0.0,
+        angDrag: 0.0,
+        friction: 0.7,
+        restitution: 0.0,
+        role: ROLE_GROUND,
+        matIndex: 8u64,
+        hp: 5000000.0,
+        maxHp: 5000000.0,
+        invulnerable: true,
+        flags: FLAG_STATIC,
+        kinematic: true,
+        rayBlock: true,
+        team: -1i64,
+    })
+}
+
 pub fn Game.start_round(mut g: Game) {
     g.round += 1u64
     g.phase = PHASE_PLAYING
     g.previewSlot = ""
     g.paused = false
     g.world = world_new()
+    g.spawn_arena_ground()
     g.bullets = []
     g.effects = []
     g.storms = []
@@ -1056,7 +1092,7 @@ pub fn Game.start_round(mut g: Game) {
     if hsFirst.len() == 0u64 {
         g.activeIsAI = true
         g.activePlayerId = if g.firstTeam == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if g.firstTeam == 0u64 { "AI Green" } else { "AI Purple" }
+        g.activePlayerName = if g.firstTeam == 0u64 { "AI White" } else { "AI Red" }
     } else {
         let pi = hsFirst[0]
         g.activePlayerId = g.players[pi].id.clone()
@@ -1155,7 +1191,7 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     if hs.len() == 0u64 {
         g.activeIsAI = true
         g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if team == 0u64 { "AI Green" } else { "AI Purple" }
+        g.activePlayerName = if team == 0u64 { "AI White" } else { "AI Red" }
         g.aiThink = 1.2
         g.aiFireDelay = 0.0
     } else {
@@ -1187,7 +1223,7 @@ pub fn refresh_active_controller(mut g: Game) {
     if hs.len() == 0u64 {
         g.activeIsAI = true
         g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if team == 0u64 { "AI Green" } else { "AI Purple" }
+        g.activePlayerName = if team == 0u64 { "AI White" } else { "AI Red" }
         g.aiThink = 1.2
         g.aiFirePending = false
     } else {
@@ -1201,7 +1237,7 @@ pub fn refresh_active_controller(mut g: Game) {
 }
 
 pub fn Game.miss_turn(mut g: Game) {
-    g.set_banner("Time's up — turn skipped!", "", "info", 2.2)
+    g.set_banner("TIME'S UP", "", "info", 1.4)
     g.push_sound("alarm", 0.4, 1.0)
     g.aimVisible = false
     g.subphase = SUB_SETTLE
@@ -1237,7 +1273,7 @@ pub fn Game.activate_queued_powerups(mut g: Game, team: u64) {
         } else if pid == POWERUP_HAILSTORM {
             let dur = g.rng.range_f(2.0, 10.0)
             g.storms.push(Storm { active: true, team, duration: dur, elapsed: 0.0, spawned: 0u64, total: 75u64, spawnAcc: 0.0 })
-            g.set_banner("Insurance Hailstorm", "Take cover! Hail hits everyone.", "powerup", 2.5)
+            g.set_banner("HAIL!", "", "powerup", 1.4)
             g.push_sound("alarm", 0.6, 1.0)
             g.blastTimer = 1.5
             g.blastX = 0.0
@@ -1245,7 +1281,7 @@ pub fn Game.activate_queued_powerups(mut g: Game, team: u64) {
             g.blastZoom = 0.82
         } else if pid == POWERUP_UPGRADE {
             g.teams[team].boost = true
-            g.set_banner("Curb Appeal", "Next shot is boosted!", "powerup", 2.2)
+            g.set_banner("BOOST!", "", "powerup", 1.4)
         }
     }
 }
@@ -1497,14 +1533,14 @@ pub fn Game.round_end(mut g: Game) {
     g.storms = []
     if seriesOver {
         let winTeam: i64 = if g.scoreA > g.scoreB { 0 } else if g.scoreB > g.scoreA { 1 } else { -1 }
-        g.winnerText = if winTeam == 0 { "Green wins the match!" } else if winTeam == 1 { "Purple wins the match!" } else { "The match ends in a draw!" }
+        g.winnerText = if winTeam == 0 { "White wins!" } else if winTeam == 1 { "Red wins!" } else { "Draw!" }
     } else {
         if winner == 0 {
-            g.winnerText = "Green takes the round!"
+            g.winnerText = "White wins!"
         } else if winner == 1 {
-            g.winnerText = "Purple takes the round!"
+            g.winnerText = "Red wins!"
         } else {
-            g.winnerText = "Draw! Nobody takes the round!"
+            g.winnerText = "Draw!"
         }
     }
     // winning team dances, losing team panics

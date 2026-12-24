@@ -42,7 +42,6 @@ function lobbyWithPreview(
     phase,
     room: "TEST",
     mode: "bo5",
-    stream: false,
     mirror: false,
     tutorial: false,
     masterId: "p1",
@@ -127,8 +126,8 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   };
   assert.equal(requestedPreviewId(layouts, "teamA"), "mansion");
   assert.equal(requestedPreviewId(layouts, "central"), "random");
-  assert.equal(previewSlotLabel("teamA"), "Green House");
-  assert.equal(previewSlotLabel("teamB"), "Purple House");
+  assert.equal(previewSlotLabel("teamA"), "White House");
+  assert.equal(previewSlotLabel("teamB"), "Red House");
   assert.equal(previewSlotLabel("central"), "Middle");
   assert.equal(
     pickRandomPreviewId("teamA", { team: ["split-level", "mansion"], neutral: [] }),

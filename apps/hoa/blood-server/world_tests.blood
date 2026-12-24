@@ -200,29 +200,20 @@ test "spawn selection guarantees 6 living characters on sparse layouts and tiny 
     // all 8 layouts of the canonical team list must resolve with 6 chars once registered? (fixtures only here)
 }
 
-test "stream mode excludes skyrocket and squirrel characters and weapons" {
+test "stream config ignored and full weapon pool always available" {
     let g = game_new(34u64)
-    g.set_stream(true)
     g.add_player("p0", "A")
     g.add_player("p1", "B")
     g.join_team("p0", 0)
     g.join_team("p1", 1)
-    g.start_game("p0")
+    g.on_message("p0", "{\"t\":\"config\",\"stream\":true}")
     let pool = g.base_pool()
-    assert !pool.contains(4u64) && !pool.contains(7u64)
-    assert pool.len() == 7u64
+    assert pool.len() == 9u64
+    assert pool.contains(4u64) && pool.contains(7u64)
+    g.start_game("p0")
     for t in 0..2u64 {
-        let seen: Vec<u64> = []
-        for k in 0..6u64 {
-            let c = g.teams[t].chars[k]
-            assert c.charIndex != 4u64 && c.charIndex != 7u64
-            assert c.weapon != 4u64 && c.weapon != 7u64
-            assert !seen.contains(c.charIndex)
-            seen.push(c.charIndex)
-        }
         assert g.count_alive(t) == 6u64
     }
-    // non-stream all 9 available in base pool
     let g2 = game_new(35u64)
     assert g2.base_pool().len() == 9u64
 }
@@ -264,9 +255,9 @@ test "tutorial progression pools banners timer and completion" {
     // L0
     assert g.round_pool().len() == 4u64
     assert g.round_pool().contains(3u64) && g.round_pool().contains(1u64) && g.round_pool().contains(2u64) && g.round_pool().contains(0u64)
-    assert g.tutorialTitle == "Round 1: Learn the ropes"
-    assert g.tutorialText == "Drag to aim, release to launch"
-    assert g.bannerTitle == "Round 1: Learn the ropes"
+    assert g.tutorialTitle == "ROUND 1"
+    assert g.tutorialText == "AIM"
+    assert g.bannerTitle == "ROUND 1"
     assert g.tutorialBannerTimer == TUTORIAL_BANNER_DURATION
     for t in 0..2u64 {
         for k in 0..6u64 { assert g.teams[t].chars[k].weapon <= 3u64 }
@@ -288,8 +279,8 @@ test "tutorial progression pools banners timer and completion" {
     assert g.players[1].progression == 1u64
     g.next_round()
     assert g.round_pool().len() == 6u64
-    assert g.tutorialTitle == "Two-step launchers added!"
-    assert g.tutorialText == "Tap your phone after launch to trigger them"
+    assert g.tutorialTitle == "ROUND 2"
+    assert g.tutorialText == "TAP"
     for _ in 0..160 { g.tick() }
     assert !g.timerTimed
     // finish round 2 -> L2
@@ -297,15 +288,15 @@ test "tutorial progression pools banners timer and completion" {
     g.end_turn()
     g.next_round()
     assert g.round_pool().len() == 9u64
-    assert g.tutorialTitle == "All launchers unlocked!"
+    assert g.tutorialTitle == "ROUND 3"
     for _ in 0..160 { g.tick() }
     assert !g.timerTimed
     // finish round 3 -> L3
     for k in 0..6u64 { g.kill_char(1u64, k, 0i64, "blast") }
     g.end_turn()
     g.next_round()
-    assert g.tutorialTitle == "25-second turns are now live"
-    assert g.tutorialText == "Launch before the bar runs out"
+    assert g.tutorialTitle == "ROUND 4"
+    assert g.tutorialText == "25s"
     for _ in 0..160 { g.tick() }
     assert g.timerTimed
     assert g.timer > 20.0

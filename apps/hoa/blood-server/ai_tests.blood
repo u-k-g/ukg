@@ -4,7 +4,7 @@ test "ai schedules taps for two-step weapons and keeps power in weapon bounds" {
     let g = tk_arena(111u64)
     g.activeIsAI = true
     g.activePlayerId = "ai-0"
-    g.activePlayerName = "AI Green"
+    g.activePlayerName = "AI White"
     g.activeWeapon = 5u64
     let c0 = g.teams[0].chars[0]
     let c1 = c0

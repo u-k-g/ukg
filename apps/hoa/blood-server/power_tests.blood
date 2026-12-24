@@ -205,7 +205,7 @@ test "hailstorm storm spawns 75 hail, blocks turn end, and is dangerous to chara
     assert g.storms.len() == 1u64
     let dur = g.storms[0].duration
     assert dur >= 2.0 && dur <= 10.0
-    assert g.bannerTitle == "Insurance Hailstorm" && g.bannerKind == "powerup"
+    assert g.bannerTitle == "HAIL!" && g.bannerKind == "powerup"
     assert g.storm_active()
     assert !g.flight_done()
     let seenUids: Vec<u32> = []

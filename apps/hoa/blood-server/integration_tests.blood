@@ -12,8 +12,8 @@ fn new_two_player_game(move layouts: Vec<Layout>, teamA: str, teamB: str, centra
     let g = game_new(seed)
     g.layouts = layouts
     g.set_layouts_selection(teamA, teamB, central)
-    g.add_player("p0", "Green")
-    g.add_player("p1", "Purple")
+    g.add_player("p0", "White")
+    g.add_player("p1", "Red")
     g.join_team("p0", 0)
     g.join_team("p1", 1)
     g.start_game("p0")

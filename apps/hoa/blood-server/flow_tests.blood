@@ -115,7 +115,7 @@ test "timeout at 25s is a MissTurn that skips the shot and advances" {
     for _ in 0..10 { g.tick() }
     assert g.subphase == SUB_SETTLE
     assert g.bullets.len() == 0u64
-    assert g.bannerTitle == "Time's up — turn skipped!"
+    assert g.bannerTitle == "TIME'S UP"
     assert g.bannerKind == "info"
     // after betweenTurnDelay the other team is up
     for _ in 0..105 { g.tick() }
@@ -157,7 +157,7 @@ test "mode bo3 first to 2 rounds then reset fresh match" {
     g.end_turn()
     assert g.phase == PHASE_ROUND_END
     assert g.scoreA == 1u64 && g.scoreB == 0u64
-    assert g.winnerText == "Green takes the round!"
+    assert g.winnerText == "White wins!"
     assert g.bannerKind == "winner"
     // winner characters dance
     let c0 = g.teams[0].chars[0]
@@ -169,7 +169,7 @@ test "mode bo3 first to 2 rounds then reset fresh match" {
     g.end_turn()
     assert g.phase == PHASE_MATCH_END
     assert g.scoreA == 2u64
-    assert g.winnerText == "Green wins the match!"
+    assert g.winnerText == "White wins!"
     assert series_target(g.mode) == 2u64
     // next_round at matchEnd starts a fresh match
     g.next_round()
@@ -192,7 +192,7 @@ test "mode bo5 first to 3 rounds" {
     }
     assert g.phase == PHASE_MATCH_END
     assert g.scoreA == 3u64 && g.scoreB == 0u64
-    assert g.winnerText == "Green wins the match!"
+    assert g.winnerText == "White wins!"
 }
 
 test "mode infinite never ends series and keeps score" {
@@ -207,12 +207,12 @@ test "mode infinite never ends series and keeps score" {
         assert g.phase == PHASE_PLAYING
         g.tick_to_ready(200u64)
     }
-    // purple can also score
+    // red can also score
     fl_kill_team(mut g, 0u64)
     g.end_turn()
     assert g.phase == PHASE_ROUND_END
     assert g.scoreB == 1u64
-    assert g.winnerText == "Purple takes the round!"
+    assert g.winnerText == "Red wins!"
     assert g.teams[1].chars[0].state == STATE_DANCE
 }
 
@@ -223,7 +223,7 @@ test "simultaneous elimination is a draw with no points" {
     g.end_turn()
     assert g.phase == PHASE_ROUND_END
     assert g.scoreA == 0u64 && g.scoreB == 0u64
-    assert g.winnerText == "Draw! Nobody takes the round!"
+    assert g.winnerText == "Draw!"
     g.next_round()
     assert g.phase == PHASE_PLAYING && g.round == 2u64
     g.tick_to_ready(200u64)
@@ -246,7 +246,7 @@ test "kamikaze last character mutually eliminates for a draw and resets next rou
     }
     assert g.phase == PHASE_ROUND_END
     assert g.scoreA == 0u64 && g.scoreB == 0u64
-    assert g.winnerText.starts_with("Draw")
+    assert g.winnerText == "Draw!"
     assert g.teams[0].chars[0].kamikazeUsed
     assert g.teams[0].chars[0].state == STATE_SUICIDE
     // new round resets kamikaze usage
@@ -312,14 +312,14 @@ test "protocol message handler: lobby config weapons layouts preview and aim flo
     g.on_message("p1", "{\"t\":\"config\",\"mode\":\"bo3\"}")
     assert g.mode == MODE_BO5
     g.on_message("p0", "{\"t\":\"config\",\"mode\":\"bo3\",\"stream\":true}")
-    assert g.mode == MODE_BO3 && g.stream
+    assert g.mode == MODE_BO3 && g.base_pool().len() == 9u64
     g.on_message("p0", "{\"t\":\"config\",\"mirror\":true}")
-    assert g.mode == MODE_BO3 && g.stream && g.mirror && !g.tutorialMode
+    assert g.mode == MODE_BO3 && g.mirror && !g.tutorialMode
     g.on_message("p0", "{\"t\":\"config\",\"tutorial\":true}")
     assert g.tutorialMode
     g.on_message("p0", "{\"t\":\"set_weapons\",\"ids\":[\"flamingo\",\"leafblower\",\"boulder\"]}")
     assert g.allowedWeapons.len() == 3u64
-    // stream filters skyrocket/squirrel only; those are not in pool anyway
+    // stream config is ignored
     g.on_message("p0", "{\"t\":\"config\",\"stream\":false}")
     g.on_message("p0", "{\"t\":\"set_weapons\",\"ids\":[\"skyrocket\",\"flamingo\",\"bogus\"]}")
     assert g.allowedWeapons.len() == 2u64 && g.allowedWeapons[0] == 0u64 && g.allowedWeapons[1] == 4u64
@@ -420,4 +420,63 @@ test "solo owner can next_round and quit_match even when phone is master" {
     g.on_message("tv", "{\"t\":\"quit_match\"}")
     assert g.phase == PHASE_LOBBY
     assert !g.solo
+}
+
+test "two phone controllers: unassigned blocks start; opposite and same teams never replace humans with AI" {
+    let g = game_new(960u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.start_game("p0")
+    assert g.phase == PHASE_LOBBY
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    assert g.phase == PHASE_PLAYING
+    g.tick_to_ready(200u64)
+    let ai0 = 0u64
+    for p in g.players { if p.isAI { ai0 += 1u64 } }
+    assert ai0 == 0u64
+    assert g.activePlayerId == "p0"
+    g.end_turn()
+    assert g.activePlayerId == "p1"
+    g.end_turn()
+    assert g.activePlayerId == "p0"
+    let g2 = game_new(961u64)
+    g2.add_player("p0", "Alice")
+    g2.add_player("p1", "Bob")
+    g2.join_team("p0", 0)
+    g2.join_team("p1", 0)
+    g2.start_game("p0")
+    assert g2.phase == PHASE_PLAYING
+    g2.tick_to_ready(200u64)
+    let aiCount = 0u64
+    let whiteHumans = 0u64
+    for p in g2.players {
+        if p.isAI { aiCount += 1u64; assert p.team == 1i64 && p.name == "AI Red" }
+        else if p.team == 0i64 { whiteHumans += 1u64 }
+    }
+    assert aiCount == 1u64
+    assert whiteHumans == 2u64
+    let whiteTurns: Vec<str> = []
+    for _ in 0..6u64 {
+        if g2.activeTeam == 0u64 { whiteTurns.push(g2.activePlayerId.clone()) }
+        g2.end_turn()
+    }
+    assert whiteTurns.len() == 3u64
+    assert whiteTurns[0] == "p0" && whiteTurns[1] == "p1" && whiteTurns[2] == "p0"
+    let g3 = game_new(962u64)
+    g3.add_player("phone", "Alice")
+    g3.add_player("spectator", "Bob")
+    g3.start_solo("phone")
+    assert g3.phase == PHASE_PLAYING && g3.solo
+    assert g3.activePlayerId == "phone"
+    let ai3 = 0u64
+    let phoneTeam = -9i64
+    for p in g3.players {
+        if p.isAI { ai3 += 1u64; assert p.name == "AI Red" && p.team == 1i64 }
+        if p.id == "phone" { phoneTeam = p.team }
+        assert p.id != "local-screen"
+    }
+    assert ai3 == 1u64
+    assert phoneTeam == 0i64
 }

@@ -3,9 +3,7 @@
 import {
   CHAR_IDS,
   CHARACTERS,
-  TEAM_NAMES,
   layoutName,
-  modeLabel,
   type ClientMsg,
   type LobbyMsg,
   type LayoutSlot,
@@ -16,7 +14,7 @@ import { Net, getBloodParam, getFixtureParam, getRoomParam, type ConnStatus } fr
 import { HostSession } from "./host-session";
 import { AudioEngine, type AudioState } from "./audio";
 import { fixtureScreenMessages, fixtureSnapshot, fixtureTick } from "./fixtures";
-import { BLOOD_COLORS, BLOOD_FONTS, applyForcedBlood, bloodToggle } from "./blood-core";
+import { BLOOD_COLORS, BLOOD_FONTS, applyForcedBlood, bloodRemapTeamText } from "./blood-core";
 import {
   clamp,
   fillCircle,
@@ -95,13 +93,6 @@ function num(v: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function breakableUrl(url: string): string {
-  return url
-    .split(/(?<=[/?&=])/)
-    .map((part) => esc(part))
-    .join("<wbr>");
-}
-
 function joinUrl(origin: string, path: string): string {
   const o = String(origin || "").replace(/\/+$/, "");
   const p = String(path || "/");
@@ -116,6 +107,8 @@ const connPill = document.getElementById("conn-pill") as HTMLDivElement;
 const fixtureBadge = document.getElementById("fixture-badge") as HTMLDivElement;
 const muteBtn = document.getElementById("mute-btn") as HTMLButtonElement;
 const soundBadge = document.getElementById("sound-badge") as HTMLButtonElement;
+const pauseBtn = document.getElementById("pause-btn") as HTMLButtonElement | null;
+const pauseOverlay = document.getElementById("pause-overlay") as HTMLDivElement | null;
 
 const fixtureName = getFixtureParam();
 const forcedBlood = getBloodParam();
@@ -145,6 +138,8 @@ let cam = { x: 0, y: -14, zoom: 1 };
 let camInit = false;
 let shake = 0;
 let localDrag: LocalDrag | null = null;
+type TapRipple = { x: number; y: number; life: number; maxLife: number };
+let tapRipples: TapRipple[] = [];
 let lobbyOverlayKey = "";
 let endOverlayKey = "";
 let bulletRecords: BulletRec[] = [];
@@ -264,7 +259,7 @@ function updateNetStatus(): void {
 }
 
 function syncBloodMode(): void {
-  const next = Boolean(lobby?.bloodMode);
+  const next = forcedBlood || Boolean(lobby?.bloodMode);
   bloodMode = next;
   fx.blood = next;
   document.body.classList.toggle("blood-mode", next);
@@ -500,9 +495,37 @@ function updateBullets(rows: ReadonlyArray<readonly unknown[]>, now: number): vo
 // ---------- HTML overlays ----------
 
 function deriveWinner(kind: "roundEnd" | "matchEnd", scoreA: number, scoreB: number): string {
-  if (scoreA === scoreB) return kind === "matchEnd" ? "Series tied!" : "Round tied — nobody wins!";
-  const team = scoreA > scoreB ? "Green" : "Purple";
-  return kind === "matchEnd" ? `${team} wins the series!` : `${team} takes the round!`;
+  if (scoreA === scoreB) return "Draw!";
+  const team = scoreA > scoreB ? "White" : "Red";
+  return `${team} wins!`;
+}
+
+function isPausedNow(): boolean {
+  return Boolean(snap ? snap.paused : lobby?.paused);
+}
+
+function gameInProgress(): boolean {
+  if (lobby) {
+    if (lobby.phase === "lobby" || lobby.phase === "matchEnd") return false;
+    if (lobby.phase === "roundEnd") return false;
+  }
+  if (snap && (snap.phase === "roundEnd" || snap.phase === "matchEnd")) return false;
+  return Boolean(snap || (lobby && lobby.phase === "playing"));
+}
+
+function updatePauseUi(): void {
+  const inGame = gameInProgress();
+  const paused = isPausedNow();
+  if (pauseBtn) {
+    const showPause = !fixtureName && Boolean(snap) && inGame && !paused;
+    pauseBtn.classList.toggle("hidden", !showPause);
+    pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+  }
+  if (pauseOverlay) {
+    const showOverlay = paused && inGame;
+    pauseOverlay.classList.toggle("hidden", !showOverlay);
+    pauseOverlay.setAttribute("aria-hidden", showOverlay ? "false" : "true");
+  }
 }
 
 function updateOverlays(): void {
@@ -535,7 +558,6 @@ function updateOverlays(): void {
       lobby.phase,
       lobby.room,
       lobby.mode,
-      lobby.stream,
       lobby.mirror,
       lobby.tutorial,
       lobby.masterId,
@@ -563,7 +585,8 @@ function updateOverlays(): void {
     const scoreB = snapIsEnd ? num(snap?.scoreB, lobby.scoreB) : lobby.scoreB;
     const winner = (snap?.banner && snap.banner.title) || deriveWinner(endKind, scoreA, scoreB);
     const roundNo = num(snap?.round, 1);
-    const key = JSON.stringify([endKind, scoreA, scoreB, winner, roundNo]);
+    const blood = Boolean(lobby.bloodMode);
+    const key = JSON.stringify([endKind, scoreA, scoreB, winner, roundNo, blood]);
     if (key !== endOverlayKey) {
       endOverlayKey = key;
       renderEndOverlay(endKind, scoreA, scoreB, winner, roundNo);
@@ -571,131 +594,37 @@ function updateOverlays(): void {
   } else if (mode !== "end") {
     endOverlayKey = "";
   }
+  updatePauseUi();
 }
 
 function renderLobbyOverlay(l: LobbyMsg): void {
-  const teamCard = (team: 0 | 1): string => {
-    const humans = l.players.filter((p) => !p.ai && p.team === team);
-    const pills = humans
-      .map(
-        (p) => `
-          <span class="member-pill">
-            <span class="member-dot" style="background:${esc(p.color)}"></span>
-            ${esc(p.name)}
-            ${p.id === l.masterId ? '<span class="member-host">HOST</span>' : ""}
-          </span>`,
-      )
-      .join("");
-    const countLabel = `${humans.length} ${humans.length === 1 ? "neighbor" : "neighbors"}`;
-    return `
-      <div class="team-card ${team === 0 ? "green" : "purple"}">
-        <div class="team-head">
-          <span class="team-head-name">${TEAM_NAMES[team]!.toUpperCase()}</span>
-          <span class="team-head-count">${countLabel}</span>
-        </div>
-        <div class="team-body">
-          <div class="member-list">${pills || '<span class="empty-note">Open — scan a QR and pick this side!</span>'}</div>
-          <div class="ai-note">${humans.length < 4 ? "AI neighbors fill empty spots at start." : "Full house!"}</div>
-        </div>
-      </div>
-    `;
-  };
-  const publicUrl = joinUrl(l.publicOrigin || "https://hoa.ukg.one", l.joinPath || "/play");
-  const previewChip = l.previewSlot
-    ? `<span class="sum-chip yellow">PREVIEW · ${esc(
-        l.previewSlot === "teamA"
-          ? "Green House"
-          : l.previewSlot === "teamB"
-            ? "Purple House"
-            : "Middle",
-      )}</span>`
-    : "";
-  const blood = Boolean(l.bloodMode);
+  const blood = Boolean(l.bloodMode) || forcedBlood;
+  const join = joinUrl(l.publicOrigin || "https://hoa.ukg.one", l.joinPath || "/play");
+  const room = l.room || "HOME";
   const bloodDrop = blood
-    ? `<canvas class="blood-drop-logo" width="84" height="84" data-blood-drop data-drop-color="#dc1f3a" aria-hidden="true"></canvas>`
+    ? `<canvas class="blood-drop-logo" width="60" height="60" data-blood-drop data-drop-color="#dc1f3a" aria-hidden="true"></canvas>`
     : "";
-  const bloodStampChip = blood ? `<span class="blood-stamp-chip">[BLOOD MODE]</span>` : "";
-  const bloodToggleHtml = `<button class="sum-chip blood-toggle ${blood ? "on" : ""}" id="blood-toggle" type="button" aria-pressed="${blood}">${
-    blood
-      ? `<canvas class="toggle-drop" width="20" height="20" data-blood-drop data-drop-color="#0a0a0a" aria-hidden="true"></canvas>`
-      : ""
-  }[BLOOD MODE · ${blood ? "ON" : "OFF"}]</button>`;
   lobbyOverlay.innerHTML = `
-    <div class="lobby-panel">
-      <div class="lobby-head">
-        <div class="lobby-title-wrap">
+    <div class="qr-board qr-board-single">
+      <div class="qr-board-head">
+        <div class="qr-title-wrap">
           ${bloodDrop}
           <h1 class="logo">THE HOA</h1>
-          ${bloodStampChip}
-          <p class="tagline">Homeowners Association Block Battle</p>
         </div>
-        <div class="room-chip">ROOM <b>${esc(l.room || "HOME")}</b></div>
-      </div>
-      <div class="lobby-grid">
-        <div class="lobby-left">
-          <div class="teams-row">${teamCard(0)}${teamCard(1)}</div>
-          <div class="summary-bar">
-            ${bloodToggleHtml}
-            <span class="sum-chip yellow">MODE · ${esc(modeLabel(l.mode))}</span>
-            <span class="sum-chip">STREAM · ${l.stream ? "ON" : "OFF"}</span>
-            <span class="sum-chip">MIRROR · ${l.mirror ? "ON" : "OFF"}</span>
-            <span class="sum-chip">TUTORIAL · ${l.tutorial ? "ON" : "OFF"}</span>
-            <span class="sum-chip">LAUNCHERS · ${l.weapons.length}/9</span>
-            <span class="sum-chip green">GREEN HOUSE · ${esc(layoutName(l.layouts.teamA))}</span>
-            <span class="sum-chip">MIDDLE · ${esc(layoutName(l.layouts.central))}</span>
-            <span class="sum-chip purple">PURPLE HOUSE · ${esc(layoutName(l.layouts.teamB))}</span>
-            ${previewChip}
-          </div>
-          <div class="play-here-hint">
-            <span class="play-here-tag">PLAY HERE</span>
-            Pull back on the big screen to aim and release to launch · SPACE taps special shots · K fires your Lawn Chair · M mutes
-          </div>
-        </div>
-        <div class="qr-panel">
-          <div class="qr-heading">
-            <h2>Join From Your Phone</h2>
-            <span>Same room · no app</span>
-          </div>
-          <div class="qr-cards">
-            <div class="qr-card">
-              <div class="qr-title">Scan to join</div>
-              <canvas id="qr-public" aria-label="QR code for the join link"></canvas>
-              <div class="qr-url">${breakableUrl(publicUrl)}</div>
-            </div>
-            <div class="qr-card invite-card" id="invite-card">
-              <div class="qr-title">Join with code</div>
-              <div class="invite-code" id="invite-code">${esc(l.room || "HOME")}</div>
-              <button class="invite-copy" id="copy-invite" type="button">Copy invite link</button>
-              <div class="invite-sub">WiFi P2P or cloud · works anywhere</div>
-              <div class="invite-feedback" id="copy-feedback" aria-live="polite"></div>
-            </div>
-          </div>
+        <div class="room-code-block">
+          <span class="room-code-label">ROOM</span>
+          <b id="room-code" class="room-code-value">${esc(room)}</b>
         </div>
       </div>
-      <div class="lobby-actions">
-        <button class="btn primary" id="btn-start" type="button" ${l.phase === "lobby" ? "" : "disabled"}>Start Match</button>
-        <button class="btn purple" id="btn-solo" type="button">Solo vs AI</button>
-        <button class="btn" id="btn-play-here" type="button">Play here (join Green)</button>
-        <span class="net-status" id="net-status"></span>
-        <div class="lobby-note">
-          ${
-            l.canStart
-              ? (() => {
-                  const green = l.players.filter((p) => !p.ai && p.team === 0).length;
-                  const purple = l.players.filter((p) => !p.ai && p.team === 1).length;
-                  return green > 0 && purple > 0
-                    ? "Both sides look ready. Grab a phone or start right here!"
-                    : "Waiting for the other side — AI fills empty spots at start.";
-                })()
-              : "Waiting for players — scan a QR to join the block."
-          }
-        </div>
+      <div class="qr-single">
+        <canvas id="qr-join" aria-label="QR code to join room ${esc(room)}"></canvas>
+        <div class="qr-single-label">SCAN</div>
       </div>
     </div>
   `;
-  const pubCanvas = document.getElementById("qr-public") as HTMLCanvasElement | null;
   try {
-    if (pubCanvas) drawQrToCanvas(pubCanvas, publicUrl, 152);
+    const qr = document.getElementById("qr-join") as HTMLCanvasElement | null;
+    if (qr) drawQrToCanvas(qr, join, 420);
   } catch {
     // QR generation should never crash the screen.
   }
@@ -707,72 +636,6 @@ function renderLobbyOverlay(l: LobbyMsg): void {
   updateNetStatus();
 }
 
-let inviteCopyTimer = 0;
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (
-      typeof navigator !== "undefined" &&
-      navigator.clipboard &&
-      typeof navigator.clipboard.writeText === "function"
-    ) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fall through to the textarea fallback
-  }
-  try {
-    if (typeof document === "undefined") return false;
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.left = "-9999px";
-    ta.style.top = "0";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    let ok = false;
-    try {
-      ok = typeof document.execCommand === "function" && document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-async function copyInviteLink(): Promise<void> {
-  if (!lobby) return;
-  const url = joinUrl(lobby.publicOrigin || "https://hoa.ukg.one", lobby.joinPath || "/play");
-  const ok = await copyTextToClipboard(url);
-  const btn = document.getElementById("copy-invite") as HTMLButtonElement | null;
-  const fb = document.getElementById("copy-feedback");
-  if (btn) btn.textContent = ok ? "Copied!" : "Copy invite link";
-  if (fb) {
-    fb.textContent = ok ? "Invite link copied" : url;
-    fb.classList.toggle("show", true);
-    fb.classList.toggle("error", !ok);
-    fb.title = ok ? "" : "Copy this link manually";
-  }
-  window.clearTimeout(inviteCopyTimer);
-  inviteCopyTimer = window.setTimeout(() => {
-    const b2 = document.getElementById("copy-invite") as HTMLButtonElement | null;
-    const f2 = document.getElementById("copy-feedback");
-    if (b2) b2.textContent = "Copy invite link";
-    if (f2) {
-      f2.textContent = "";
-      f2.classList.remove("show", "error");
-      f2.title = "";
-    }
-  }, 2600);
-}
-
 function renderEndOverlay(
   kind: "roundEnd" | "matchEnd",
   scoreA: number,
@@ -781,48 +644,26 @@ function renderEndOverlay(
   roundNo: number,
 ): void {
   const seriesOver = kind === "matchEnd";
+  const blood = Boolean(lobby?.bloodMode) || forcedBlood;
+  const shownWinner = blood ? bloodRemapTeamText(winner) : winner;
+  const shownUpper = shownWinner.replace(/[!?.]+$/g, "").toUpperCase();
+  void roundNo;
   endOverlay.innerHTML = `
     <div class="end-panel">
-      <div class="end-kicker">${seriesOver ? "Series Complete" : `Round ${roundNo} Complete`}</div>
-      <h2 class="end-title">${esc(winner)}</h2>
+      <div class="end-kicker">${seriesOver ? "MATCH OVER" : "ROUND OVER"}</div>
+      <h2 class="end-title">${esc(shownUpper)}</h2>
       <div class="end-score">
         <span class="g">${scoreA}</span>
         <span class="dash">-</span>
         <span class="p">${scoreB}</span>
       </div>
       <div class="end-actions">
-        <button class="btn primary" data-end-action="next" type="button">${seriesOver ? "Play Again" : "Next Round"}</button>
-        <button class="btn" data-end-action="quit" type="button">${seriesOver ? "Lobby" : "Back to Lobby"}</button>
+        <button class="btn primary" data-end-action="next" type="button">${seriesOver ? "Again" : "Next"}</button>
+        <button class="btn" data-end-action="quit" type="button">Lobby</button>
       </div>
     </div>
   `;
 }
-
-lobbyOverlay.addEventListener("click", (ev) => {
-  const target = (ev.target as HTMLElement | null)?.closest("button");
-  if (!target || !lobby) return;
-  if (target.id === "copy-invite") {
-    void copyInviteLink();
-    return;
-  }
-  if (target.id === "btn-start") {
-    if (!lobby || lobby.phase !== "lobby") return;
-    net.send({ t: "start_game" });
-  } else if (target.id === "btn-solo") {
-    net.send({ t: "start_solo" });
-  } else if (target.id === "btn-play-here") {
-    net.send({ t: "local_join", team: 0 });
-  } else if (target.id === "blood-toggle") {
-    const res = bloodToggle(lobby.bloodMode);
-    if (fixtureName) {
-      // Offline fixtures have no server broadcast; apply the skin locally.
-      lobby = { ...lobby, bloodMode: res.next };
-      syncBloodMode();
-      updateOverlays();
-    }
-    net.send(res.msg);
-  }
-});
 
 endOverlay.addEventListener("click", (ev) => {
   const target = (ev.target as HTMLElement | null)?.closest("button[data-end-action]");
@@ -830,6 +671,29 @@ endOverlay.addEventListener("click", (ev) => {
   const action = target.getAttribute("data-end-action");
   if (action === "next") net.send({ t: "next_round" });
   else if (action === "quit") net.send({ t: "quit_match" });
+});
+
+function sendPause(paused: boolean): void {
+  void audio.unlock();
+  net.send({ t: "pause", paused });
+}
+
+pauseBtn?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  if (fixtureName || !gameInProgress()) return;
+  sendPause(!isPausedNow());
+});
+
+document.getElementById("pause-resume")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  if (fixtureName) return;
+  sendPause(false);
+});
+
+document.getElementById("pause-quit")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  if (fixtureName) return;
+  net.send({ t: "quit_match" });
 });
 
 document.getElementById("take-back-btn")?.addEventListener("click", () => {
@@ -887,18 +751,37 @@ function canvasPoint(ev: PointerEvent): { x: number; y: number } {
   return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
 }
 
-function canLocalAim(): boolean {
+function canLocalControl(): boolean {
   return Boolean(
     snap &&
-    snap.phase === "aim" &&
     !snap.paused &&
     !(lobby && lobby.phase === "lobby") &&
     (hostSession ? hostSession.canLocalAim() : true),
   );
 }
 
+function canLocalAim(): boolean {
+  return Boolean(snap && snap.phase === "aim" && canLocalControl());
+}
+
+function canLocalTrigger(): boolean {
+  return Boolean(snap?.triggerHint && canLocalControl());
+}
+
+function addTapRipple(ev: PointerEvent): void {
+  const p = canvasPoint(ev);
+  tapRipples.push({ x: p.x, y: p.y, life: 0.32, maxLife: 0.32 });
+  if (tapRipples.length > 6) tapRipples.shift();
+}
+
 canvas.addEventListener("pointerdown", (ev) => {
   if (ev.pointerType === "mouse" && ev.button !== 0) return;
+  if (canLocalTrigger()) {
+    ev.preventDefault();
+    addTapRipple(ev);
+    net.send({ t: "trigger" });
+    return;
+  }
   if (!canLocalAim()) return;
   ev.preventDefault();
   const p = canvasPoint(ev);
@@ -941,8 +824,15 @@ canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
 window.addEventListener("keydown", (ev) => {
   if (ev.repeat) return;
+  if (ev.code === "Escape" || ev.key === "Escape") {
+    if (!fixtureName && snap && gameInProgress()) {
+      ev.preventDefault();
+      sendPause(!isPausedNow());
+    }
+    return;
+  }
   if (ev.code === "Space") {
-    if (snap?.triggerHint && !(lobby && lobby.phase === "lobby")) {
+    if (canLocalTrigger()) {
       ev.preventDefault();
       net.send({ t: "trigger" });
     }
@@ -1061,6 +951,7 @@ function drawSceneCharacters(
       lookAngleDeg: lookAngle,
       blood: bloodMode,
       active,
+      team,
     });
   }
 }
@@ -1267,11 +1158,8 @@ function drawPreviewBanner(
     : pv?.error
       ? layoutName(pv.id)
       : "Loading…";
-  const title = `${slotLabel} Preview: ${layoutTitle}`;
-  const baseSub = pv?.error
-    ? `Preview unavailable: ${pv.error}`
-    : "Browse layouts on the controller · Press Back on phone to return";
-  const sub = pv?.random && !pv.error ? `${baseSub} · Random at match start` : baseSub;
+  const title = `${slotLabel} · ${layoutTitle}`;
+  const sub = pv?.error ? pv.error : pv?.random ? "RANDOM" : "";
   const titleFont = blood
     ? `700 ${titleSize}px ${BLOOD_FONTS.display}`
     : `${titleSize}px Bangers, "Arial Black", Impact, sans-serif`;
@@ -1346,6 +1234,7 @@ function renderFrame(nowMs: number, dt: number): void {
   const shakeX = Math.sin(time * 68) * shake * 11 * shakeScale;
   const shakeY = Math.cos(time * 55) * shake * 8 * shakeScale;
   const previewActive = Boolean(lobby && lobby.phase === "lobby" && lobby.previewSlot);
+  const lobbyOnly = Boolean(lobby && lobby.phase === "lobby" && !previewActive);
   const bounds = previewActive ? FALLBACK_BOUNDS : boundsFromSnapshotBodies(snap?.bodies);
   const t = makeSceneTransform(
     cssW,
@@ -1387,7 +1276,7 @@ function renderFrame(nowMs: number, dt: number): void {
       drawPreviewSpawns(ctx, pv.layout, pt, pv.slot, blood);
     }
     drawPreviewBanner(ctx, cssW, cssH, pv, blood);
-  } else if (snap) {
+  } else if (snap && !lobbyOnly) {
     drawBodies(ctx, snap.bodies ?? [], t, cssW, cssH, time, blood, activeGhostTeam(snap));
     drawSceneCharacters(ctx, t, snap, time);
     drawSceneLaunchers(ctx, t, snap, time);
@@ -1398,6 +1287,20 @@ function renderFrame(nowMs: number, dt: number): void {
     drawHud(ctx, cssW, cssH, snap, time, blood);
   } else {
     fx.draw(ctx, t);
+  }
+  if (tapRipples.length > 0) {
+    ctx.save();
+    for (const rip of tapRipples) {
+      const k = 1 - Math.max(0, rip.life) / rip.maxLife;
+      ctx.beginPath();
+      ctx.arc(rip.x, rip.y, 14 + k * 46, 0, Math.PI * 2);
+      ctx.strokeStyle = blood
+        ? `rgba(255,64,87,${(1 - k) * 0.85})`
+        : `rgba(255,204,1,${(1 - k) * 0.9})`;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
   // Brief horizontal slice glitch on big explosions / round transitions.
   if (blood && glitchTimer > 0 && !reducedMotion) {
@@ -1416,6 +1319,12 @@ function frame(nowMs: number): void {
     for (let i = bloodRipples.length - 1; i >= 0; i--) {
       bloodRipples[i]!.life -= dt;
       if (bloodRipples[i]!.life <= 0) bloodRipples.splice(i, 1);
+    }
+  }
+  if (tapRipples.length > 0) {
+    for (let i = tapRipples.length - 1; i >= 0; i--) {
+      tapRipples[i]!.life -= dt;
+      if (tapRipples[i]!.life <= 0) tapRipples.splice(i, 1);
     }
   }
   if (hostSession && nowMs - lastNetStatusMs >= 500) {
@@ -1450,5 +1359,4 @@ updateAudioUi(audio.getState(), audio.isMuted());
 net.start();
 lastFrameTs = performance.now();
 window.requestAnimationFrame(frame);
-void TEAM_NAMES;
 void fillPoly;

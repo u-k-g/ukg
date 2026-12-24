@@ -121,10 +121,10 @@ test "tutorial banner is shown in snapshots for two seconds at round start" {
     g.start_game("p0")
     let s0 = g.snapshot_json()
     let c0 = std.json.Cursor.new(s0)
-    assert c0.str_or("tutorialTitle", "")? == "Round 1: Learn the ropes"
-    assert c0.str_or("tutorialText", "")? == "Drag to aim, release to launch"
+    assert c0.str_or("tutorialTitle", "")? == "ROUND 1"
+    assert c0.str_or("tutorialText", "")? == "AIM"
     let bn = c0.field("banner")?
-    assert bn.str_or("title", "")? == "Round 1: Learn the ropes"
+    assert bn.str_or("title", "")? == "ROUND 1"
     for _ in 0..110 { g.tick() }
     let s1 = g.snapshot_json()
     let c1 = std.json.Cursor.new(s1)
@@ -133,7 +133,7 @@ test "tutorial banner is shown in snapshots for two seconds at round start" {
     assert bn1.str_or("title", "")? == ""
     // view still carries tutorial strings for the level
     let v = std.json.Cursor.new(g.controller_view_json("p0"))
-    assert v.str_or("tutorialTitle", "")? == "Round 1: Learn the ropes"
+    assert v.str_or("tutorialTitle", "")? == "ROUND 1"
     assert v.u64_or("progression", 9u64)? == 0u64
     let hud = g.controller_hud_json()
     assert hud.starts_with("{\"t\":\"hud\",\"timer\":")
