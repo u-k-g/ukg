@@ -76,19 +76,40 @@ function findWorkerdBinary() {
   throw new Error("workerd binary not found (checked WORKERD_BIN, pnpm store, node_modules)");
 }
 
-function findChromium() {
+function isSnapChromium(binPath) {
+  try {
+    const real = fs.realpathSync(binPath);
+    if (real.startsWith("/snap/") || real.includes("/snapd-snap")) return true;
+    const st = fs.statSync(real);
+    if (st.isFile() && st.size < 65536) {
+      const head = fs.readFileSync(real, "utf8");
+      if (head.startsWith("#!") && (head.includes("/snap/") || head.includes("snap run"))) {
+        return true;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+function findChromiumCandidates() {
   const candidates = [];
   if (process.env.CHROMIUM_BIN) candidates.push(process.env.CHROMIUM_BIN);
-  for (const name of ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"]) {
+  if (process.env.CHROME_BIN) candidates.push(process.env.CHROME_BIN);
+  // Prefer Google Chrome's official deb wrapper over raw Chromium snapshot builds
+  // (on GitHub ubuntu-latest /usr/bin/chromium is an unwrapped snapshot binary).
+  for (const name of ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]) {
     const res = spawnSync("which", [name], { encoding: "utf8" });
     if (res.status === 0 && res.stdout.trim()) candidates.push(res.stdout.trim());
   }
   candidates.push(
     "/usr/bin/google-chrome-stable",
     "/usr/bin/google-chrome",
+    "/opt/google/chrome/google-chrome",
+    "/opt/google/chrome/chrome",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
-    "/opt/google/chrome/chrome",
   );
   try {
     const nixChromium = fs
@@ -102,15 +123,21 @@ function findChromium() {
   } catch {
     /* no nix store */
   }
+  const seen = new Set();
+  const out = [];
   for (const c of candidates) {
+    if (!c || seen.has(c)) continue;
+    seen.add(c);
     try {
       fs.accessSync(c, fs.constants.X_OK);
-      return c;
+      if (!fs.statSync(c).isFile()) continue;
+      if (isSnapChromium(c)) continue;
+      out.push(c);
     } catch {
       /* keep looking */
     }
   }
-  return null;
+  return out;
 }
 
 function getFreePort() {
@@ -405,10 +432,10 @@ async function main() {
   );
 
   const workerdBin = findWorkerdBinary();
-  const chromium = findChromium();
+  const chromiumCandidates = findChromiumCandidates();
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   const rtDir = makeTempDir("workerd-");
-  const profile = makeTempDir("chromium-");
+  let profile = null;
   fs.mkdirSync(path.join(rtDir, "workerd"), { recursive: true });
   const workerdDir = path.join(rtDir, "workerd");
 
@@ -481,7 +508,6 @@ const config :Workerd.Config = (
   const exceptions = [];
   const consoleErrors = [];
   const networkResponses = [];
-  let chromeStderr = "";
   let step = "startup";
   const base = `http://127.0.0.1:${workerdPort}`;
 
@@ -544,7 +570,7 @@ const config :Workerd.Config = (
       assert.equal(buf[3], 0x6d);
     }
 
-    if (!chromium) {
+    if (chromiumCandidates.length === 0) {
       if (process.env.CI === "true") {
         throw new Error(
           "Chromium/Chrome not found; browser E2E is required in CI (install Chromium or set CHROMIUM_BIN)",
@@ -556,60 +582,160 @@ const config :Workerd.Config = (
       return;
     }
 
-    // ---------- spawn Chromium ----------
-    const cdpPort = await getFreePort();
-    const chromeArgs = [
-      "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--disable-dev-shm-usage",
-      "--disable-background-timer-throttling",
-      "--disable-backgrounding-occluded-windows",
-      "--disable-renderer-backgrounding",
-      "--disable-features=WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
-      "--allow-loopback-in-peer-connection",
-      "--autoplay-policy=no-user-gesture-required",
-      "--remote-debugging-port=" + cdpPort,
-      "--user-data-dir=" + profile,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-extensions",
-      "--disable-component-update",
-      "--disable-background-networking",
-      "--hide-scrollbars",
-      "--window-size=1920,1080",
-      "about:blank",
-    ];
-    chromiumProc = spawn(chromium, chromeArgs, {
-      stdio: ["ignore", "ignore", "pipe"],
-      detached: true,
-    });
-    chromiumProc.stderr.setEncoding("utf8");
-    chromiumProc.stderr.on("data", (chunk) => {
-      chromeStderr += chunk;
-      if (chromeStderr.length > 20000) chromeStderr = chromeStderr.slice(-20000);
-    });
-    const chromeExit = new Promise((resolve) => {
-      chromiumProc.once("exit", (code, signal) => resolve({ code, signal }));
-    });
-    void chromeExit;
+    // ---------- spawn Chromium (try candidates until one exposes CDP) ----------
+    const chromeEnv = { ...process.env };
+    delete chromeEnv.DBUS_SESSION_BUS_ADDRESS;
+    chromeEnv.TMPDIR = os.tmpdir();
+    const launchErrors = [];
+    const maxCandidates = Math.min(chromiumCandidates.length, 4);
+    let cdpVersion = null;
 
-    let version = null;
-    const cdpDeadline = Date.now() + 20000;
-    while (Date.now() < cdpDeadline) {
+    for (let ci = 0; ci < maxCandidates; ci++) {
+      const candidate = chromiumCandidates[ci];
+      let realBin = candidate;
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
-        if (res.ok) {
-          version = await res.json();
-          break;
+        realBin = fs.realpathSync(candidate);
+      } catch {
+        /* keep candidate */
+      }
+      const verProbe = spawnSync(candidate, ["--version"], {
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      const verText = String(verProbe.stdout || verProbe.stderr || "")
+        .trim()
+        .slice(0, 120);
+
+      const attemptProfile = fs.mkdtempSync(path.join(os.tmpdir(), "hoa-chrome-profile-"));
+      const cdpPort = await getFreePort();
+      const chromeArgs = [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--no-proxy-server",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--disable-crash-reporter",
+        "--noerrdialogs",
+        "--disable-search-engine-choice-screen",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--disable-features=WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
+        "--allow-loopback-in-peer-connection",
+        "--autoplay-policy=no-user-gesture-required",
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=" + cdpPort,
+        "--remote-allow-origins=*",
+        "--user-data-dir=" + attemptProfile,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-component-update",
+        "--disable-background-networking",
+        "--hide-scrollbars",
+        "--window-size=1920,1080",
+        "about:blank",
+      ];
+      const attemptStart = Date.now();
+      const child = spawn(candidate, chromeArgs, {
+        stdio: ["ignore", "ignore", "pipe"],
+        detached: true,
+        env: chromeEnv,
+      });
+      let attemptStderr = "";
+      let exitInfo = null;
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        attemptStderr += chunk;
+        if (attemptStderr.length > 20000) attemptStderr = attemptStderr.slice(-20000);
+      });
+      child.once("exit", (code, signal) => {
+        exitInfo = { code, signal };
+      });
+
+      let version = null;
+      const timeoutMs = ci === 0 ? 30000 : 20000;
+      const cdpDeadline = Date.now() + timeoutMs;
+      while (Date.now() < cdpDeadline && !version) {
+        if (exitInfo) break;
+        const devtoolsMatch = attemptStderr.match(/DevTools listening on ws:\/\/[^\s]+/);
+        const wsUrl = devtoolsMatch ? devtoolsMatch[0].replace("DevTools listening on ", "") : null;
+        let portToProbe = cdpPort;
+        if (wsUrl) {
+          try {
+            portToProbe = Number(new URL(wsUrl).port) || cdpPort;
+          } catch {
+            /* use cdpPort */
+          }
+        }
+        try {
+          const res = await fetch(`http://127.0.0.1:${portToProbe}/json/version`, {
+            signal: AbortSignal.timeout(1500),
+          });
+          if (res.ok) {
+            version = await res.json();
+            if (wsUrl && !version.webSocketDebuggerUrl) {
+              version.webSocketDebuggerUrl = wsUrl;
+            }
+            break;
+          }
+        } catch {
+          /* not up yet */
+        }
+        await sleep(100);
+      }
+
+      if (version) {
+        chromiumProc = child;
+        profile = attemptProfile;
+        cdpVersion = version;
+        console.log(
+          `e2e-cloud: browser ready bin=${candidate} real=${realBin} (${verText || "unknown version"}) startupMs=${Date.now() - attemptStart}`,
+        );
+        break;
+      }
+
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          process.kill(-child.pid, "SIGKILL");
         }
       } catch {
-        /* not up yet */
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
       }
-      await sleep(100);
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      await waitExit(child, 4000);
+      fs.rmSync(attemptProfile, { recursive: true, force: true });
+      const reason = exitInfo
+        ? `process exited early code=${exitInfo.code} signal=${exitInfo.signal}`
+        : `CDP did not start within ${timeoutMs}ms`;
+      launchErrors.push(
+        `candidate ${candidate} (real=${realBin}, version=${verText || "?"}): ${reason}\n` +
+          attemptStderr.slice(-2500),
+      );
+      console.warn(
+        `e2e-cloud: browser candidate failed (${candidate}: ${reason}); ${
+          ci + 1 < maxCandidates ? "trying next candidate" : "no candidates left"
+        }`,
+      );
     }
-    if (!version) throw new Error(`Chromium CDP did not start\n${chromeStderr.slice(-3000)}`);
-    cdp = new CDP(version.webSocketDebuggerUrl);
+
+    if (!chromiumProc || !profile || !cdpVersion?.webSocketDebuggerUrl) {
+      throw new Error(
+        "Chromium CDP did not start for any candidate:\n\n" + launchErrors.join("\n\n"),
+      );
+    }
+    cdp = new CDP(cdpVersion.webSocketDebuggerUrl);
     await cdp.open();
 
     cdp.on("Network.responseReceived", (params, sessionId) => {
@@ -2164,7 +2290,7 @@ const config :Workerd.Config = (
       }
       assert.equal(stillListening, false, "workerd port should be closed");
     }
-    fs.rmSync(profile, { recursive: true, force: true });
+    if (profile) fs.rmSync(profile, { recursive: true, force: true });
     fs.rmSync(rtDir, { recursive: true, force: true });
   }
 }
