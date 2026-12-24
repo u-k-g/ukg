@@ -1,0 +1,402 @@
+namespace hoa
+
+priv fn fl_ready(modeStr: str, seed: u64) -> Game {
+    let g = game_new(seed)
+    g.set_mode(modeStr)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    g
+}
+
+/// tick up to n times or until subphase AIM
+pub fn Game.tick_to_ready(mut g: Game, n: u64) {
+    let i = 0u64
+    while i < n && g.phase == PHASE_PLAYING && (g.subphase == SUB_COUNTDOWN || g.subphase == SUB_SETTLE) {
+        g.tick()
+        i += 1u64
+    }
+}
+
+priv fn fl_kill_team(mut g: Game, team: u64) {
+    for k in 0..6u64 {
+        if g.teams[team].chars[k].alive {
+            g.kill_char(team, k, 1i64 - team.to_i64(), "blast")
+        }
+    }
+}
+
+test "turn alternation with 1v4 humans keeps fair character and player rotation" {
+    let g = game_new(81u64)
+    g.add_player("p0", "Solo")
+    g.add_player("q0", "Q0")
+    g.add_player("q1", "Q1")
+    g.add_player("q2", "Q2")
+    g.add_player("q3", "Q3")
+    g.join_team("p0", 0)
+    g.join_team("q0", 1)
+    g.join_team("q1", 1)
+    g.join_team("q2", 1)
+    g.join_team("q3", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    assert g.subphase == SUB_AIM
+    let teams: Vec<u64> = []
+    let chars: Vec<u64> = []
+    let players: Vec<str> = []
+    // record current turn then advance 24 turns
+    for turn in 0..24u64 {
+        teams.push(g.activeTeam)
+        chars.push(g.activeChar)
+        players.push(g.activePlayerId.clone())
+        g.end_turn()
+        let _ = turn
+    }
+    // alternate teams every turn
+    for i in 0..24u64 {
+        assert teams[i] == i % 2u64
+    }
+    // team 0 plays six characters in order; team 1 too
+    for round in 0..2u64 {
+        for k in 0..6u64 {
+            assert chars[round * 12u64 + k * 2u64] == k
+            assert chars[round * 12u64 + k * 2u64 + 1u64] == k
+        }
+    }
+    // team 0 always p0; team 1 rotates through its four humans every team turn
+    let qnames: [str; 4] = ["q0", "q1", "q2", "q3"]
+    for i in 0..12u64 {
+        assert players[i * 2u64] == "p0"
+        assert players[i * 2u64 + 1u64] == qnames[i % 4u64]
+    }
+}
+
+test "dead characters are skipped in turn rotation" {
+    let g = tk_arena(82u64)
+    // first turn used slot 0. kill slot 1 (next in order)
+    g.kill_char(0u64, 1u64, 1i64, "blast")
+    let order: Vec<u64> = [0u64]
+    g.end_turn() // to team 1
+    g.end_turn() // to team 0 -> should be slot 2
+    order.push(g.activeChar)
+    assert g.activeChar == 2u64
+    g.end_turn()
+    g.end_turn()
+    assert g.activeChar == 3u64
+    // wrap-around: kill slots 4 and 5 as well
+    g.kill_char(0u64, 3u64, 1i64, "blast")
+    g.kill_char(0u64, 4u64, 1i64, "blast")
+    g.kill_char(0u64, 5u64, 1i64, "blast")
+    g.end_turn()
+    g.end_turn()
+    assert g.activeChar == 0u64
+    // kill slot 2 too: only slot 0 remains and is always picked
+    g.kill_char(0u64, 2u64, 1i64, "blast")
+    g.end_turn()
+    g.end_turn()
+    assert g.activeChar == 0u64
+}
+
+test "timeout at 25s is a MissTurn that skips the shot and advances" {
+    let g = tk_arena(83u64)
+    assert g.subphase == SUB_AIM
+    assert g.timerTimed
+    assert (g.timer - 25.0).abs() < 0.001
+    for _ in 0..100 { g.tick() }
+    assert (g.timer - 23.0).abs() < 0.05
+    // tick to just before expiry
+    for _ in 0..1145 { g.tick() }
+    assert g.subphase == SUB_AIM
+    assert g.timer > 0.0
+    // push past zero
+    for _ in 0..10 { g.tick() }
+    assert g.subphase == SUB_SETTLE
+    assert g.bullets.len() == 0u64
+    assert g.bannerTitle == "Time's up — turn skipped!"
+    assert g.bannerKind == "info"
+    // after betweenTurnDelay the other team is up
+    for _ in 0..105 { g.tick() }
+    assert g.activeTeam == 1u64
+    assert g.subphase == SUB_AIM
+}
+
+test "pause freezes timers and physics" {
+    let g = game_new(84u64)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    for _ in 0..25 { g.tick() }
+    assert g.countdown < 3.0 && g.countdown > 2.0
+    let c0 = g.countdown
+    g.set_paused(true)
+    for _ in 0..100 { g.tick() }
+    assert g.countdown == c0
+    g.set_paused(false)
+    for _ in 0..25 { g.tick() }
+    assert g.countdown < c0 - 0.4
+    // during aim too
+    g.tick_to_ready(200u64)
+    let t0 = g.timer
+    g.set_paused(true)
+    for _ in 0..100 { g.tick() }
+    assert g.timer == t0
+    g.set_paused(false)
+    for _ in 0..25 { g.tick() }
+    assert g.timer < t0 - 0.4
+}
+
+test "mode bo3 first to 2 rounds then reset fresh match" {
+    let g = fl_ready("bo3", 85u64)
+    assert g.round == 1u64 && g.scoreA == 0u64 && g.scoreB == 0u64
+    fl_kill_team(mut g, 1u64)
+    g.end_turn()
+    assert g.phase == PHASE_ROUND_END
+    assert g.scoreA == 1u64 && g.scoreB == 0u64
+    assert g.winnerText == "Green takes the round!"
+    assert g.bannerKind == "winner"
+    // winner characters dance
+    let c0 = g.teams[0].chars[0]
+    assert c0.alive && c0.state == STATE_DANCE
+    g.next_round()
+    assert g.phase == PHASE_PLAYING && g.round == 2u64
+    g.tick_to_ready(200u64)
+    fl_kill_team(mut g, 1u64)
+    g.end_turn()
+    assert g.phase == PHASE_MATCH_END
+    assert g.scoreA == 2u64
+    assert g.winnerText == "Green wins the match!"
+    assert series_target(g.mode) == 2u64
+    // next_round at matchEnd starts a fresh match
+    g.next_round()
+    assert g.phase == PHASE_PLAYING
+    assert g.scoreA == 0u64 && g.scoreB == 0u64 && g.round == 1u64
+}
+
+test "mode bo5 first to 3 rounds" {
+    let g = fl_ready("bo5", 86u64)
+    assert series_target(g.mode) == 3u64
+    for r in 1..=3u64 {
+        fl_kill_team(mut g, 1u64)
+        g.end_turn()
+        if r < 3u64 {
+            assert g.phase == PHASE_ROUND_END
+            assert g.scoreA == r
+            g.next_round()
+            g.tick_to_ready(200u64)
+        }
+    }
+    assert g.phase == PHASE_MATCH_END
+    assert g.scoreA == 3u64 && g.scoreB == 0u64
+    assert g.winnerText == "Green wins the match!"
+}
+
+test "mode infinite never ends series and keeps score" {
+    let g = fl_ready("infinite", 87u64)
+    assert series_target(g.mode) == 0u64
+    for r in 1..=5u64 {
+        fl_kill_team(mut g, 1u64)
+        g.end_turn()
+        assert g.phase == PHASE_ROUND_END
+        assert g.scoreA == r
+        g.next_round()
+        assert g.phase == PHASE_PLAYING
+        g.tick_to_ready(200u64)
+    }
+    // purple can also score
+    fl_kill_team(mut g, 0u64)
+    g.end_turn()
+    assert g.phase == PHASE_ROUND_END
+    assert g.scoreB == 1u64
+    assert g.winnerText == "Purple takes the round!"
+    assert g.teams[1].chars[0].state == STATE_DANCE
+}
+
+test "simultaneous elimination is a draw with no points" {
+    let g = fl_ready("bo5", 88u64)
+    fl_kill_team(mut g, 0u64)
+    fl_kill_team(mut g, 1u64)
+    g.end_turn()
+    assert g.phase == PHASE_ROUND_END
+    assert g.scoreA == 0u64 && g.scoreB == 0u64
+    assert g.winnerText == "Draw! Nobody takes the round!"
+    g.next_round()
+    assert g.phase == PHASE_PLAYING && g.round == 2u64
+    g.tick_to_ready(200u64)
+    assert g.count_alive(0u64) == 6u64 && g.count_alive(1u64) == 6u64
+}
+
+test "kamikaze last character mutually eliminates for a draw and resets next round" {
+    let g = tk_arena(89u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -10.0, -40.0)
+    tk_move_char(mut g, 1u64, 0u64, 0.0, -40.0)
+    aim_update(mut g, 0.0, 0.15)
+    assert g.kamikaze()
+    assert g.count_alive(0u64) == 0u64
+    assert !g.kamikaze()
+    let ticks = 0u64
+    while ticks < 600u64 && g.phase == PHASE_PLAYING {
+        g.tick()
+        ticks += 1u64
+    }
+    assert g.phase == PHASE_ROUND_END
+    assert g.scoreA == 0u64 && g.scoreB == 0u64
+    assert g.winnerText.starts_with("Draw")
+    assert g.teams[0].chars[0].kamikazeUsed
+    assert g.teams[0].chars[0].state == STATE_SUICIDE
+    // new round resets kamikaze usage
+    g.next_round()
+    assert !g.teams[0].chars[0].kamikazeUsed
+    assert g.teams[0].chars[0].alive
+}
+
+test "quit_match returns to lobby and clears world and AI players" {
+    let g = fl_ready("bo5", 90u64)
+    g.quit_match()
+    assert g.phase == PHASE_LOBBY
+    assert g.scoreA == 0u64 && g.scoreB == 0u64 && g.round == 0u64
+    assert g.world.bodies.len() == 0u64
+    assert g.bullets.len() == 0u64
+    for p in g.players { assert !p.isAI }
+    assert g.players.len() == 2u64
+    // start_solo puts the caller on team 0 and an AI on team 1
+    g.start_solo("p0")
+    assert g.phase == PHASE_PLAYING
+    assert g.players.len() == 3u64
+    let aiCount = 0u64
+    for p in g.players { if p.isAI { aiCount += 1u64; assert p.team == 1i64 } }
+    assert aiCount == 1u64
+    assert g.count_alive(0u64) == 6u64 && g.count_alive(1u64) == 6u64
+}
+
+test "master reassignment on disconnect and solo spectator view" {
+    let g = game_new(91u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    assert g.masterId == "p0"
+    g.join_team("p1", 0)
+    g.start_solo("p1")
+    // p0 was moved to spectator in solo; p1 is solo owner on team 0
+    assert g.players[0].team == -1i64
+    assert g.players[1].team == 0i64
+    assert g.controller_view_id("p0") == "solowaiting"
+    g.remove_player("p1")
+    assert g.masterId == "p0"
+    // p0 is still master after p1 left
+    g.join_team("p0", 0)
+    g.set_ui_page("p0", "settings")
+    assert g.controller_view_id("p0") == "settings"
+    g.set_ui_page("p0", "structures")
+    assert g.controller_view_id("p0") == "structures"
+    g.set_ui_page("p0", "weapons")
+    assert g.controller_view_id("p0") == "weapons"
+    g.set_ui_page("p0", "lobby")
+    assert g.controller_view_id("p0") == "lobby"
+}
+
+test "protocol message handler: lobby config weapons layouts preview and aim flow" {
+    let g = game_new(92u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    assert g.on_message("p0", "{\"t\":\"ping\",\"ts\":12345}") == "{\"t\":\"pong\",\"ts\":12345}"
+    g.on_message("p0", "{\"t\":\"join_team\",\"team\":0}")
+    g.on_message("p1", "{\"t\":\"join_team\",\"team\":1}")
+    g.on_message("p0", "{\"t\":\"rename\",\"name\":\"Alex\"}")
+    assert g.players[0].name == "Alex"
+    // non-master config ignored
+    g.on_message("p1", "{\"t\":\"config\",\"mode\":\"bo3\"}")
+    assert g.mode == MODE_BO5
+    g.on_message("p0", "{\"t\":\"config\",\"mode\":\"bo3\",\"stream\":true}")
+    assert g.mode == MODE_BO3 && g.stream
+    g.on_message("p0", "{\"t\":\"config\",\"mirror\":true}")
+    assert g.mode == MODE_BO3 && g.stream && g.mirror && !g.tutorialMode
+    g.on_message("p0", "{\"t\":\"config\",\"tutorial\":true}")
+    assert g.tutorialMode
+    g.on_message("p0", "{\"t\":\"set_weapons\",\"ids\":[\"flamingo\",\"leafblower\",\"boulder\"]}")
+    assert g.allowedWeapons.len() == 3u64
+    // stream filters skyrocket/squirrel only; those are not in pool anyway
+    g.on_message("p0", "{\"t\":\"config\",\"stream\":false}")
+    g.on_message("p0", "{\"t\":\"set_weapons\",\"ids\":[\"skyrocket\",\"flamingo\",\"bogus\"]}")
+    assert g.allowedWeapons.len() == 2u64 && g.allowedWeapons[0] == 0u64 && g.allowedWeapons[1] == 4u64
+    // layouts
+    g.on_message("p0", "{\"t\":\"set_layouts\",\"teamA\":\"mansion\",\"central\":\"garden-maze\"}")
+    assert g.layoutTeamA == "mansion" && g.layoutCentral == "garden-maze" && g.layoutTeamB == "test-tower"
+    let beforeSlot = g.layoutTeamA.clone()
+    g.on_message("p0", "{\"t\":\"preview_layout\",\"slot\":\"teamA\",\"dir\":\"right\"}")
+    assert g.previewSlot == "teamA"
+    assert g.layoutTeamA != beforeSlot
+    // cycle wraps within team kinds
+    let cands = layout_ids_of_kind(0u64)
+    assert cands.len() == 8u64
+    // ui pages
+    g.on_message("p0", "{\"t\":\"ui_page\",\"page\":\"settings\"}")
+    assert g.controller_view_id("p0") == "settings"
+    g.on_message("p1", "{\"t\":\"ui_page\",\"page\":\"settings\"}")
+    assert g.controller_view_id("p1") == "lobby"
+    // start game via protocol
+    g.on_message("p0", "{\"t\":\"start_game\"}")
+    assert g.phase == PHASE_PLAYING
+    g.tick_to_ready(200u64)
+    assert g.subphase == SUB_AIM
+    // aim drag update then release fires
+    g.on_message("p0", "{\"t\":\"aim\",\"distance\":100,\"degree\":30,\"cancelled\":false,\"touch\":true}")
+    assert (g.aimAngle - 30.0).abs() < 0.001
+    assert g.subphase == SUB_AIM && g.bullets.len() == 0u64
+    // non-active player aim ignored
+    g.on_message("p1", "{\"t\":\"aim\",\"distance\":300,\"degree\":120,\"touch\":false,\"cancelled\":false}")
+    assert g.subphase == SUB_AIM
+    // release fires
+    g.on_message("p0", "{\"t\":\"aim\",\"distance\":200,\"degree\":40,\"cancelled\":false,\"touch\":false}")
+    assert g.subphase == SUB_FLIGHT
+    assert count_live_b(g) == 1u64
+    // pause / resume via master
+    g.on_message("p0", "{\"t\":\"pause\",\"paused\":true}")
+    assert g.paused
+    g.on_message("p0", "{\"t\":\"pause\",\"paused\":false}")
+    assert !g.paused
+    // quit back to lobby
+    g.on_message("p0", "{\"t\":\"quit_match\"}")
+    assert g.phase == PHASE_LOBBY
+}
+
+priv fn count_live_b(g: Game) -> u64 {
+    let n: u64 = 0
+    for b in g.bullets { if b.bid != 0u32 { n += 1u64 } }
+    n
+}
+
+test "previewSlot clears on leaving structures and when a match starts" {
+    let g = game_new(93u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.set_ui_page("p0", "structures")
+    assert g.preview_layout_cycle("teamA", 1i64)
+    assert g.previewSlot == "teamA"
+    assert g.lobby_json().contains("\"previewSlot\":\"teamA\"")
+    // Staying on structures keeps the preview active.
+    g.on_message("p0", "{\"t\":\"ui_page\",\"page\":\"structures\"}")
+    assert g.previewSlot == "teamA"
+    // Back to lobby (or any other page) clears it.
+    g.on_message("p0", "{\"t\":\"ui_page\",\"page\":\"lobby\"}")
+    assert g.previewSlot == ""
+    assert g.lobby_json().contains("\"previewSlot\":null")
+    // Starting a match clears a lingering preview too.
+    let _ = g.preview_layout_cycle("central", 1i64)
+    assert g.previewSlot == "central"
+    g.on_message("p0", "{\"t\":\"start_game\"}")
+    assert g.previewSlot == ""
+    // Solo start also clears it.
+    g.quit_match()
+    g.set_ui_page("p0", "structures")
+    let _ = g.preview_layout_cycle("teamB", 1i64)
+    assert g.previewSlot == "teamB"
+    g.start_solo("p0")
+    assert g.previewSlot == ""
+}

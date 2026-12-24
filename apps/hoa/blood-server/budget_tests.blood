@@ -1,0 +1,21 @@
+namespace hoa
+
+// Steady-state tick allocation budget. Warm the match for 200 ticks first so
+// layout joints, broadphase scratch Vecs and the World.idToIndex Map settle,
+// then require the next tick to reuse buffers and allocate nothing.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budget_warmed_tick(mut g: Game) {
+    g.tick()
+}
+
+test "warmed-up match tick allocates zero heap bytes/copies" {
+    let g = game_new(707u64)
+    g.add_player("p0", "P0")
+    g.add_player("p1", "P1")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    for _ in 0..200u64 { g.tick() }
+    budget_warmed_tick(mut g)
+    assert g.phase == PHASE_PLAYING
+}

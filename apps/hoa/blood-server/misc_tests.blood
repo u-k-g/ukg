@@ -1,0 +1,236 @@
+namespace hoa
+
+test "projectile direct hits kill characters: citation pierces, leafblower bursts, boulder plows" {
+    // citation: lethal hit and keeps flying
+    let g = tk_arena(121u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.5)
+    tk_move_char(mut g, 1u64, 0u64, 0.0, -40.5)
+    tk_set_weapon(mut g, 3u64, 0u64)
+    assert g.fire_active(0.0, 0.5)
+    for _ in 0..120 {
+        g.tick()
+        g.sounds.clear()
+        g.fx.clear()
+        if !g.teams[1].chars[0].alive { break }
+    }
+    assert !g.teams[1].chars[0].alive
+    // leafblower bursts on a character hit
+    let g2 = tk_arena(122u64)
+    tk_two_chars(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -40.5)
+    tk_move_char(mut g2, 1u64, 0u64, -10.0, -40.5)
+    tk_set_weapon(mut g2, 1u64, 0u64)
+    assert g2.fire_active(4.0, 0.5)
+    let boom = 0u64
+    for _ in 0..120 {
+        g2.tick()
+        for s in g2.sounds { if s.id == "leafblower_boom" { boom += 1u64 } }
+        g2.sounds.clear()
+        g2.fx.clear()
+        if !g2.teams[1].chars[0].alive { break }
+    }
+    assert !g2.teams[1].chars[0].alive
+    assert boom == 1u64
+    // boulder: lethal sensor overlap, keeps going
+    let g3 = tk_arena(123u64)
+    tk_two_chars(mut g3)
+    tk_move_char(mut g3, 0u64, 0u64, -30.0, -40.0)
+    tk_move_char(mut g3, 1u64, 0u64, -12.0, -40.5)
+    tk_set_weapon(mut g3, 2u64, 0u64)
+    assert g3.fire_active(8.0, 0.4)
+    let sawAliveAfter = false
+    for _ in 0..80 {
+        g3.tick()
+        g3.sounds.clear()
+        g3.fx.clear()
+        if !g3.teams[1].chars[0].alive && live_bullets(g3) > 0u64 { sawAliveAfter = true }
+    }
+    assert !g3.teams[1].chars[0].alive
+    assert sawAliveAfter
+}
+
+priv fn live_bullets(g: Game) -> u64 {
+    let n: u64 = 0
+    for b in g.bullets { if b.bid != 0u32 { n += 1u64 } }
+    n
+}
+
+test "out of bounds kills characters and removes blocks and projectiles" {
+    let g = tk_arena(124u64)
+    tk_two_chars(mut g)
+    let blk = g.world.spawn(tk_static_block(0.0, -58.0, 2.0, 2.0, 3u64))
+    // enemy char falls out the bottom
+    tk_move_char(mut g, 1u64, 0u64, 0.0, -59.0)
+    // shooter stays in bounds
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.0)
+    // projectile far outside x
+    let bid = spawn_projectile_body(mut g, BK_HAIL, 115.0, 0.0, 0.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_HAIL, bid, 0u64, 0u64, 8u64, false, false, 1.0)
+    g.tick()
+    assert !g.teams[1].chars[0].alive
+    assert g.teams[0].chars[0].alive
+    assert !g.world.get(blk).alive
+    assert live_bullets(g) == 0u64
+    // |x| > 110 kills a character too
+    let g2 = tk_arena(125u64)
+    tk_two_chars(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -40.0)
+    tk_move_char(mut g2, 1u64, 0u64, 111.0, -30.0)
+    g2.tick()
+    assert !g2.teams[1].chars[0].alive
+}
+
+test "character states: aim on turn start, fire then idle, angry/taunt on kill" {
+    let g = tk_arena(126u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.5)
+    tk_move_char(mut g, 1u64, 0u64, 10.0, -40.5)
+    let c0 = g.teams[0].chars[0]
+    assert c0.alive && c0.state == STATE_AIM
+    tk_set_weapon(mut g, 7u64, 0u64)
+    // squirrel launch: fire state, then back to idle after timer
+    assert g.fire_active(60.0, 0.5)
+    let c1 = g.teams[0].chars[0]
+    assert c1.state == STATE_FIRE
+    for _ in 0..40 {
+        g.tick()
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    let c2 = g.teams[0].chars[0]
+    assert c2.state == STATE_IDLE || c2.state == STATE_AFRAID
+    // finish flight so we can test state on kill via explosion
+    let g2 = tk_arena(127u64)
+    tk_two_chars(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -40.5)
+    tk_move_char(mut g2, 1u64, 0u64, 10.0, -40.5)
+    g2.explode(10.0, -40.5, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    assert !g2.teams[1].chars[0].alive
+    let kc = g2.teams[0].chars[0]
+    assert kc.alive && (kc.state == STATE_TAUNT || kc.state == STATE_ANGRY)
+}
+
+test "tutorial banner is shown in snapshots for two seconds at round start" {
+    let g = game_new(128u64)
+    g.set_tutorial_mode(true)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let s0 = g.snapshot_json()
+    let c0 = std.json.Cursor.new(s0)
+    assert c0.str_or("tutorialTitle", "")? == "Round 1: Learn the ropes"
+    assert c0.str_or("tutorialText", "")? == "Drag to aim, release to launch"
+    let bn = c0.field("banner")?
+    assert bn.str_or("title", "")? == "Round 1: Learn the ropes"
+    for _ in 0..110 { g.tick() }
+    let s1 = g.snapshot_json()
+    let c1 = std.json.Cursor.new(s1)
+    assert c1.str_or("tutorialTitle", "")? == ""
+    let bn1 = c1.field("banner")?
+    assert bn1.str_or("title", "")? == ""
+    // view still carries tutorial strings for the level
+    let v = std.json.Cursor.new(g.controller_view_json("p0"))
+    assert v.str_or("tutorialTitle", "")? == "Round 1: Learn the ropes"
+    assert v.u64_or("progression", 9u64)? == 0u64
+    let hud = g.controller_hud_json()
+    assert hud.starts_with("{\"t\":\"hud\",\"timer\":")
+}
+
+test "character spawn selection respects spawn point allow lists and all layouts yield six" {
+    // layout where each spawn point only accepts two characters
+    let g = game_new(129u64)
+    let pairA: Vec<str> = ["betty", "pete"]
+    let pairB: Vec<str> = ["ron", "hank"]
+    let pairC: Vec<str> = ["chad", "mort"]
+    let pairD: Vec<str> = ["nora", "gus"]
+    let pairE: Vec<str> = ["twins", "betty"]
+    let sps: Vec<Vec<str>> = []
+    sps.push(pairA.clone())
+    sps.push(pairA)
+    sps.push(pairB.clone())
+    sps.push(pairB)
+    sps.push(pairC.clone())
+    sps.push(pairC)
+    sps.push(pairD)
+    sps.push(pairE)
+    let lay = empty_layout_local("pairs-a", sps)
+    g.layouts.push(lay)
+    g.layoutTeamA = "pairs-a"
+    g.layoutTeamB = "pairs-a"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    for t in 0..2u64 {
+        assert g.count_alive(t) == 6u64
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            let cb = g.world.get(c.bid)
+            assert cb.alive && cb.role == ROLE_CHAR
+        }
+    }
+}
+
+priv fn empty_layout_local(id: str, spawns: Vec<Vec<str>>) -> Layout {
+    let l = empty_layout()
+    l.id = id.clone()
+    l.name = id.clone()
+    l.kind = "team"
+    l.blocks.push(LayoutBlock { mat: 8u64, x: 0.0, y: 0.5, w: 26.0, h: 1.0, angle: 0.0, fixed: true })
+    for sp in spawns {
+        let p = LayoutSpawn { x: -9.0 + l.spawnPoints.len().to_f64() * 3.0, y: 2.6, chars: sp.clone() }
+        l.spawnPoints.push(p)
+    }
+    l.hasTrampoline = true
+    l.trampAx = -8.0
+    l.trampAy = 6.0
+    l.trampBx = 8.0
+    l.trampBy = 6.0
+    l
+}
+
+test "neutral layout trampolinePath spawns a permanent bounce bar" {
+    let g = game_new(130u64)
+    let lay = parse_layout_json(builtin_neutral_json())?
+    lay.id = "test-yard-bounce"
+    lay.hasTrampoline = true
+    lay.trampAx = -6.0
+    lay.trampAy = 6.0
+    lay.trampBx = 6.0
+    lay.trampBy = 6.0
+    g.layouts.push(lay)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-yard-bounce"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let bars = 0u64
+    let barBid = 0u32
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && (b.flags & FLAG_BOUNCE) != 0u64 {
+            bars += 1u64
+            barBid = b.id
+            assert (b.x - 0.0).abs() < 0.01
+            assert (b.y - (-41.8 + 6.0)).abs() < 0.01
+        }
+    }
+    assert bars == 1u64
+    // survives several team turns (permanent)
+    for _ in 0..8u64 { g.end_turn() }
+    // bar may be compacted; find by flag again
+    let stillThere = 0u64
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && (b.flags & FLAG_BOUNCE) != 0u64 { stillThere += 1u64 }
+    }
+    assert stillThere == 1u64
+    let _ = barBid
+}

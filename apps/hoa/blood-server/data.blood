@@ -1,0 +1,618 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// World / timing constants (canonical contract values)
+// ---------------------------------------------------------------------------
+
+pub const ROOT_AX: f64 = -48.5
+pub const ROOT_BX: f64 = 48.5
+pub const ROOT_Y: f64 = -41.8
+pub const MAX_TURN_TIME: f64 = 25.0
+pub const PRE_ROUND_DELAY: f64 = 3.0
+pub const BETWEEN_TURN_DELAY: f64 = 2.0
+pub const TUTORIAL_BANNER_DURATION: f64 = 2.0
+pub const MOVEMENT_THRESHOLD: f64 = 0.5
+pub const COLLISION_SQR_THRESHOLD: f64 = 100.0
+pub const IMPULSE_SCALE_DEFAULT: f64 = 0.25
+pub const OUT_OF_BOUNDS_Y: f64 = -56.0
+pub const OUT_OF_BOUNDS_X: f64 = 110.0
+pub const MAX_CHARS_PER_TEAM: u64 = 6
+pub const PHYSICS_DT: f64 = 0.02
+pub const PHYSICS_SUBSTEPS: u64 = 4
+pub const SOLVER_ITERS: u64 = 6
+pub const MAX_SETTLE_SECONDS: f64 = 6.0
+pub const EXPLOSION_RAYS: u64 = 72
+pub const CHAR_BLAST_KILL_DAMAGE: f64 = 20.0
+pub const BOULDER_HIT_COOLDOWN: f64 = 0.35
+pub const BOULDER_MAX_ACTIVE: f64 = 12.0
+pub const CITATION_LIFE: f64 = 6.4
+pub const CITATION_MAX_PIERCE: u64 = 12
+
+// Snapshot body flags
+pub const FLAG_STATIC: u64 = 1
+pub const FLAG_CRATE_NORMAL: u64 = 2
+pub const FLAG_CRATE_HAZARD: u64 = 4
+pub const FLAG_FENCE: u64 = 8
+pub const FLAG_BOUNCE: u64 = 16
+pub const FLAG_DECOR: u64 = 32
+pub const FLAG_CART: u64 = 64
+pub const FLAG_RAIL: u64 = 128
+
+// Body roles (internal)
+pub const ROLE_BLOCK: u64 = 0
+pub const ROLE_CHAR: u64 = 1
+pub const ROLE_PROJECTILE: u64 = 2
+pub const ROLE_FENCE: u64 = 3
+pub const ROLE_BOUNCE: u64 = 4
+pub const ROLE_CART: u64 = 5
+pub const ROLE_OTHER: u64 = 6
+
+// Shape codes
+pub const SHAPE_BOX: u64 = 0
+pub const SHAPE_CIRCLE: u64 = 1
+
+// Phases
+pub const PHASE_LOBBY: u64 = 0
+pub const PHASE_PLAYING: u64 = 1
+pub const PHASE_ROUND_END: u64 = 2
+pub const PHASE_MATCH_END: u64 = 3
+
+// Sub-phases while playing
+pub const SUB_COUNTDOWN: u64 = 0
+pub const SUB_AIM: u64 = 1
+pub const SUB_FLIGHT: u64 = 2
+pub const SUB_SETTLE: u64 = 3
+
+// Modes
+pub const MODE_BO3: u64 = 0
+pub const MODE_BO5: u64 = 1
+pub const MODE_INFINITE: u64 = 2
+
+// Character states (CHAR_STATES order)
+pub const STATE_IDLE: u64 = 0
+pub const STATE_AIM: u64 = 1
+pub const STATE_FIRE: u64 = 2
+pub const STATE_TAUNT: u64 = 3
+pub const STATE_DEAD: u64 = 4
+pub const STATE_DANCE: u64 = 5
+pub const STATE_AFRAID: u64 = 6
+pub const STATE_ANGRY: u64 = 7
+pub const STATE_READY: u64 = 8
+pub const STATE_SUICIDE: u64 = 9
+
+// Power-up ids (index order)
+pub const POWERUP_FENCE: u64 = 0
+pub const POWERUP_BOUNCECASTLE: u64 = 1
+pub const POWERUP_HAILSTORM: u64 = 2
+pub const POWERUP_UPGRADE: u64 = 3
+
+pub fn char_state_name(i: u64) -> str {
+    match i {
+        0u64 => "idle",
+        1u64 => "aim",
+        2u64 => "fire",
+        3u64 => "taunt",
+        4u64 => "dead",
+        5u64 => "dance",
+        6u64 => "afraid",
+        7u64 => "angry",
+        8u64 => "ready",
+        _ => "suicide",
+    }
+}
+
+pub fn mode_name(m: u64) -> str {
+    match m {
+        0u64 => "bo3",
+        1u64 => "bo5",
+        _ => "infinite",
+    }
+}
+
+pub fn mode_index(s: str) -> i64 {
+    if s == "bo3" { 0 } else if s == "bo5" { 1 } else if s == "infinite" { 2 } else { -1 }
+}
+
+pub fn series_target(m: u64) -> u64 {
+    match m {
+        0u64 => 2,
+        1u64 => 3,
+        _ => 0,
+    }
+}
+
+pub fn phase_name(p: u64) -> str {
+    match p {
+        0u64 => "lobby",
+        1u64 => "playing",
+        2u64 => "roundEnd",
+        _ => "matchEnd",
+    }
+}
+
+pub fn subphase_name(s: u64) -> str {
+    match s {
+        0u64 => "countdown",
+        1u64 => "aim",
+        2u64 => "flight",
+        _ => "settle",
+    }
+}
+
+pub fn badge_color(i: u64) -> str {
+    match i % 8u64 {
+        0u64 => "#f67c2b",
+        1u64 => "#e5b800",
+        2u64 => "#4be359",
+        3u64 => "#31b8c4",
+        4u64 => "#5468e8",
+        5u64 => "#b24be3",
+        6u64 => "#e84bb4",
+        _ => "#e04848",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Materials (index 0..8)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct MaterialDef {
+    pub index: u64
+    pub id: str
+    pub name: str
+    pub mass: f64
+    pub linDrag: f64
+    pub angDrag: f64
+    pub hp: f64
+    pub jointBreak: f64
+    pub invulnerable: bool
+    pub breakSound: str
+}
+
+pub const MATERIAL_COUNT: u64 = 9
+
+pub fn material_def(i: u64) -> MaterialDef {
+    match i {
+        0u64 => MaterialDef { index: 0, id: "thatch", name: "Thatch shingle", mass: 0.4, linDrag: 0.05, angDrag: 0.0, hp: 10.0, jointBreak: 900.0, invulnerable: false, breakSound: "break_thatch" },
+        1u64 => MaterialDef { index: 1, id: "shrub", name: "Hedge clump", mass: 0.4, linDrag: 0.0, angDrag: 0.07, hp: 10.0, jointBreak: 700.0, invulnerable: false, breakSound: "break_shrub" },
+        2u64 => MaterialDef { index: 2, id: "furniture", name: "Patio furniture", mass: 1.0, linDrag: 0.0, angDrag: 0.07, hp: 1.0, jointBreak: 700.0, invulnerable: false, breakSound: "break_furniture" },
+        3u64 => MaterialDef { index: 3, id: "lumber", name: "Cedar lumber", mass: 3.0, linDrag: 0.05, angDrag: 0.07, hp: 80.0, jointBreak: 900.0, invulnerable: false, breakSound: "break_wood" },
+        4u64 => MaterialDef { index: 4, id: "brick", name: "Clay brick", mass: 6.0, linDrag: 0.25, angDrag: 0.45, hp: 120.0, jointBreak: 1200.0, invulnerable: false, breakSound: "break_brick" },
+        5u64 => MaterialDef { index: 5, id: "concrete", name: "Poured concrete", mass: 10.0, linDrag: 0.4, angDrag: 0.6, hp: 220.0, jointBreak: 1500.0, invulnerable: false, breakSound: "break_concrete" },
+        6u64 => MaterialDef { index: 6, id: "pumice", name: "Pumice slab", mass: 5.0, linDrag: 0.8, angDrag: 0.4, hp: 120.0, jointBreak: 1500.0, invulnerable: false, breakSound: "break_foam" },
+        7u64 => MaterialDef { index: 7, id: "granite", name: "Giant boulder", mass: 500.0, linDrag: 0.0, angDrag: 0.025, hp: 5000000.0, jointBreak: 1500.0, invulnerable: false, breakSound: "break_concrete" },
+        _ => MaterialDef { index: 8, id: "foundation", name: "Bedrock foundation", mass: 10.0, linDrag: 0.0, angDrag: 0.025, hp: 5000000.0, jointBreak: 1500000.0, invulnerable: true, breakSound: "break_concrete" },
+    }
+}
+
+pub fn material_index(id: str) -> i64 {
+    match id {
+        "thatch" => 0,
+        "shrub" => 1,
+        "furniture" => 2,
+        "lumber" => 3,
+        "brick" => 4,
+        "concrete" => 5,
+        "pumice" => 6,
+        "granite" => 7,
+        "foundation" => 8,
+        _ => -1,
+    }
+}
+
+priv fn material_ids() -> Vec<str> {
+    let v: Vec<str> = []
+    v.push("thatch")
+    v.push("shrub")
+    v.push("furniture")
+    v.push("lumber")
+    v.push("brick")
+    v.push("concrete")
+    v.push("pumice")
+    v.push("granite")
+    v.push("foundation")
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Characters (index 0..8)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct CharacterDef {
+    pub index: u64
+    pub id: str
+    pub name: str
+    pub weaponId: str
+    pub weaponIndex: u64
+    pub bio: str
+    pub height: f64
+    pub width: f64
+}
+
+pub const CHAR_COUNT: u64 = 9
+
+pub fn character_def(i: u64) -> CharacterDef {
+    match i {
+        0u64 => CharacterDef { index: 0, id: "betty", name: "Betty", weaponId: "flamingo", weaponIndex: 0, bio: "Prize-winning lawn perfectionist; armed with ceramic pink lawn flamingos.", height: 2.0, width: 1.1 },
+        1u64 => CharacterDef { index: 1, id: "ron", name: "Ron", weaponId: "leafblower", weaponIndex: 1, bio: "Never met a leaf he couldn't blast into next door's yard.", height: 2.3, width: 1.3 },
+        2u64 => CharacterDef { index: 2, id: "hank", name: "Hank", weaponId: "boulder", weaponIndex: 2, bio: "Landscapes with a pickup truck and strong opinions about rocks.", height: 3.2, width: 1.8 },
+        3u64 => CharacterDef { index: 3, id: "pete", name: "Pete", weaponId: "citation", weaponIndex: 3, bio: "Self-appointed street captain with an obsessive ruler-straight arm.", height: 1.65, width: 1.05 },
+        4u64 => CharacterDef { index: 4, id: "chad", name: "Chad", weaponId: "skyrocket", weaponIndex: 4, bio: "Bought a permit for fireworks. Frame was not in the permit.", height: 2.2, width: 1.2 },
+        5u64 => CharacterDef { index: 5, id: "mort", name: "Mort", weaponId: "triples", weaponIndex: 5, bio: "Retired irrigation guy; three streams at once, by habit.", height: 2.5, width: 1.35 },
+        6u64 => CharacterDef { index: 6, id: "nora", name: "Nora", weaponId: "granola", weaponIndex: 6, bio: "Bakes for the block party; her granola clusters crunch dangerously.", height: 2.1, width: 1.25 },
+        7u64 => CharacterDef { index: 7, id: "gus", name: "Gus", weaponId: "squirrel", weaponIndex: 7, bio: "Feeds the backyard squirrels. They have formed a committee.", height: 2.2, width: 1.3 },
+        _ => CharacterDef { index: 8, id: "twins", name: "The Twins", weaponId: "drone", weaponIndex: 8, bio: "Two siblings sharing one very nosy quadcopter.", height: 2.0, width: 1.4 },
+    }
+}
+
+pub fn character_index(id: str) -> i64 {
+    match id {
+        "betty" => 0,
+        "ron" => 1,
+        "hank" => 2,
+        "pete" => 3,
+        "chad" => 4,
+        "mort" => 5,
+        "nora" => 6,
+        "gus" => 7,
+        "twins" => 8,
+        _ => -1,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Weapons (WEAPON_IDS order 0..8, selflaunch at index 9)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct WeaponDef {
+    pub index: u64
+    pub id: str
+    pub name: str
+    pub desc: str
+    pub bulletKind: u64
+    pub family: str
+    pub minPower: f64
+    pub maxPower: f64
+    pub torque: f64
+    pub dots: u64
+    pub predTime: f64
+    pub fingerOffset: f64
+    pub needsAction: bool
+    pub maxTaps: u64
+}
+
+pub const WEAPON_COUNT: u64 = 9
+pub const WEAPON_SELFLAUNCH: u64 = 9
+
+pub fn weapon_def(i: u64) -> WeaponDef {
+    match i {
+        0u64 => WeaponDef { index: 0, id: "flamingo", name: "Flamingo Fling", desc: "Launches a bouncy lawn flamingo. Pops on the fourth bounce!", bulletKind: 0, family: "flamingo", minPower: 0.0, maxPower: 80.0, torque: 35.0, dots: 20, predTime: 1.0, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
+        1u64 => WeaponDef { index: 1, id: "leafblower", name: "Leaf Blower Blast", desc: "Launches a high-pressure blast pod that bursts on impact.", bulletKind: 1, family: "leafblower", minPower: 0.0, maxPower: 80.0, torque: 0.0, dots: 20, predTime: 0.85, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
+        2u64 => WeaponDef { index: 2, id: "boulder", name: "Mulch Boulder", desc: "Hurls a heavy yard boulder that plows through structures.", bulletKind: 2, family: "boulder", minPower: 0.0, maxPower: 100.0, torque: 10.0, dots: 20, predTime: 0.8, fingerOffset: 3.5, needsAction: false, maxTaps: 0 },
+        3u64 => WeaponDef { index: 3, id: "citation", name: "Violation Notice", desc: "Fires a razor-flat citation dart that pierces straight through walls.", bulletKind: 3, family: "citation", minPower: 74.0, maxPower: 75.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: false, maxTaps: 0 },
+        4u64 => WeaponDef { index: 4, id: "skyrocket", name: "Skyrocket Loop", desc: "Flies straight, then loops in circles. Tap to straighten and slow down!", bulletKind: 4, family: "skyrocket", minPower: 50.0, maxPower: 50.0, torque: 0.0, dots: 20, predTime: 0.8, fingerOffset: 7.0, needsAction: true, maxTaps: 3 },
+        5u64 => WeaponDef { index: 5, id: "triples", name: "Triple Sprinkler", desc: "Hurls a giant water pod. Tap to split into three heavy droplets!", bulletKind: 5, family: "triples", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 8.5, needsAction: true, maxTaps: 1 },
+        6u64 => WeaponDef { index: 6, id: "granola", name: "Granola Cluster", desc: "Lobs a granola pod. Tap to burst it into bouncing granola bombs!", bulletKind: 7, family: "granola", minPower: 0.0, maxPower: 50.0, torque: 0.0, dots: 15, predTime: 1.2, fingerOffset: 4.0, needsAction: true, maxTaps: 1 },
+        7u64 => WeaponDef { index: 7, id: "squirrel", name: "Angry Squirrel", desc: "Hurls a squirrel. Tap up to three times to make it hop and drop nut bombs!", bulletKind: 9, family: "squirrel", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 20, predTime: 1.0, fingerOffset: 4.0, needsAction: true, maxTaps: 3 },
+        8u64 => WeaponDef { index: 8, id: "drone", name: "Nosey Drone", desc: "Flies over the yard and hovers back and forth. Tap to drop up to five packages!", bulletKind: 11, family: "drone", minPower: 20.0, maxPower: 70.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: true, maxTaps: 5 },
+        _ => WeaponDef { index: 9, id: "selflaunch", name: "Lawn Chair Launch", desc: "Strap into the patio cannon! One giant blast — and one less neighbor.", bulletKind: 14, family: "lawnchair", minPower: 0.0, maxPower: 45.0, torque: 0.0, dots: 7, predTime: 1.3, fingerOffset: 14.5, needsAction: false, maxTaps: 0 },
+    }
+}
+
+pub fn weapon_index(id: str) -> i64 {
+    match id {
+        "flamingo" => 0,
+        "leafblower" => 1,
+        "boulder" => 2,
+        "citation" => 3,
+        "skyrocket" => 4,
+        "triples" => 5,
+        "granola" => 6,
+        "squirrel" => 7,
+        "drone" => 8,
+        "selflaunch" => 9,
+        _ => -1,
+    }
+}
+
+priv fn weapon_ids() -> Vec<str> {
+    let v: Vec<str> = []
+    for i in 0..WEAPON_COUNT { v.push(weapon_def(i).id.clone()) }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Bullet kinds (BULLET_KINDS order 0..14)
+// ---------------------------------------------------------------------------
+
+pub const BULLET_COUNT: u64 = 15
+
+pub const BK_FLAMINGO: u64 = 0
+pub const BK_LEAFBLOWER: u64 = 1
+pub const BK_BOULDER: u64 = 2
+pub const BK_CITATION: u64 = 3
+pub const BK_SKYROCKET: u64 = 4
+pub const BK_TRI_MAIN: u64 = 5
+pub const BK_TRI_MINI: u64 = 6
+pub const BK_GRAN_MAIN: u64 = 7
+pub const BK_GRAN_MINI: u64 = 8
+pub const BK_SQUIRREL: u64 = 9
+pub const BK_SQUIRREL_MINI: u64 = 10
+pub const BK_DRONE: u64 = 11
+pub const BK_DRONE_BOMB: u64 = 12
+pub const BK_HAIL: u64 = 13
+pub const BK_LAWNCHAIR: u64 = 14
+
+@derive(Eq, Show)
+pub struct BulletDef {
+    pub kind: u64
+    pub id: str
+    pub family: str
+    pub soundBoom: str
+    pub mass: f64
+    pub gravityScale: f64
+    pub linDrag: f64
+    pub angDrag: f64
+    pub shape: u64
+    pub w: f64
+    pub h: f64
+    pub friction: f64
+    pub restitution: f64
+    pub radius: f64
+    pub force: f64
+    pub centerDamage: f64
+    pub hitPoints: f64
+    pub maxBounces: i64
+    pub ttl: f64
+    pub sensor: bool
+    pub explodesOnImpact: bool
+}
+
+pub fn bullet_def(k: u64) -> BulletDef {
+    match k {
+        0u64 => BulletDef { kind: 0, id: "flamingo", family: "flamingo", soundBoom: "flamingo_boom", mass: 0.25, gravityScale: 3.0, linDrag: 0.1, angDrag: 0.2, shape: SHAPE_CIRCLE, w: 1.17, h: 1.17, friction: 0.05, restitution: 0.95, radius: 10.0, force: 8500.0, centerDamage: 180.0, hitPoints: 0.0, maxBounces: 3, ttl: 15.0, sensor: false, explodesOnImpact: false },
+        1u64 => BulletDef { kind: 1, id: "leafblower", family: "leafblower", soundBoom: "leafblower_boom", mass: 6.0, gravityScale: 3.0, linDrag: 0.05, angDrag: 0.05, shape: SHAPE_BOX, w: 4.1, h: 1.24, friction: 1.0, restitution: 0.0, radius: 7.0, force: 7500.0, centerDamage: 160.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
+        2u64 => BulletDef { kind: 2, id: "boulder", family: "boulder", soundBoom: "boulder_hit", mass: 4.5, gravityScale: 3.3, linDrag: 0.1, angDrag: 5.0, shape: SHAPE_CIRCLE, w: 1.54, h: 1.54, friction: 0.7, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 500.0, maxBounces: -1, ttl: 12.0, sensor: true, explodesOnImpact: false },
+        3u64 => BulletDef { kind: 3, id: "citation", family: "citation", soundBoom: "citation_hit", mass: 0.2, gravityScale: 0.05, linDrag: 0.0, angDrag: 0.0, shape: SHAPE_BOX, w: 2.5, h: 0.29, friction: 1.0, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 100000.0, maxBounces: -1, ttl: 6.4, sensor: true, explodesOnImpact: false },
+        4u64 => BulletDef { kind: 4, id: "skyrocket", family: "skyrocket", soundBoom: "skyrocket_boom", mass: 0.1, gravityScale: 0.0, linDrag: 0.0, angDrag: 0.0, shape: SHAPE_BOX, w: 2.42, h: 1.2, friction: 1.0, restitution: 0.0, radius: 10.0, force: 9500.0, centerDamage: 210.0, hitPoints: 0.0, maxBounces: 0, ttl: 20.0, sensor: false, explodesOnImpact: true },
+        5u64 => BulletDef { kind: 5, id: "tri_main", family: "triples", soundBoom: "triples_split", mass: 3.0, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 1.27, h: 1.27, friction: 0.7, restitution: 0.0, radius: 0.0, force: 1000.0, centerDamage: 0.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: false },
+        6u64 => BulletDef { kind: 6, id: "tri_mini", family: "triples", soundBoom: "triples_hit", mass: 0.6, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 0.5, h: 0.5, friction: 0.7, restitution: 0.0, radius: 4.0, force: 4500.0, centerDamage: 90.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
+        7u64 => BulletDef { kind: 7, id: "gran_main", family: "granola", soundBoom: "granola_boom", mass: 3.0, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.4, shape: SHAPE_CIRCLE, w: 1.27, h: 1.27, friction: 0.7, restitution: 0.0, radius: 3.0, force: 850.0, centerDamage: 15.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
+        8u64 => BulletDef { kind: 8, id: "gran_mini", family: "granola", soundBoom: "granola_mini_boom", mass: 0.05, gravityScale: 3.0, linDrag: 0.05, angDrag: 10.0, shape: SHAPE_CIRCLE, w: 0.54, h: 0.54, friction: 0.0, restitution: 0.9, radius: 3.0, force: 4500.0, centerDamage: 70.0, hitPoints: 1500.0, maxBounces: 1, ttl: 15.0, sensor: false, explodesOnImpact: true },
+        9u64 => BulletDef { kind: 9, id: "squirrel", family: "squirrel", soundBoom: "squirrel_boom", mass: 0.4, gravityScale: 4.8, linDrag: 0.0, angDrag: 0.2, shape: SHAPE_CIRCLE, w: 1.21, h: 1.21, friction: 1.0, restitution: 0.0, radius: 8.0, force: 8500.0, centerDamage: 170.0, hitPoints: 0.0, maxBounces: 0, ttl: 8.0, sensor: false, explodesOnImpact: true },
+        10u64 => BulletDef { kind: 10, id: "squirrel_mini", family: "squirrel", soundBoom: "squirrel_boom", mass: 2.2, gravityScale: 0.2, linDrag: 0.02, angDrag: 0.1, shape: SHAPE_CIRCLE, w: 0.52, h: 0.52, friction: 0.5, restitution: 0.0, radius: 6.0, force: 5000.0, centerDamage: 120.0, hitPoints: 0.0, maxBounces: 0, ttl: 8.0, sensor: false, explodesOnImpact: true },
+        11u64 => BulletDef { kind: 11, id: "drone", family: "drone", soundBoom: "drone_boom", mass: 3.0, gravityScale: 3.0, linDrag: 0.05, angDrag: 0.05, shape: SHAPE_BOX, w: 2.0, h: 2.0, friction: 0.5, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 0.0, maxBounces: 0, ttl: 20.0, sensor: true, explodesOnImpact: false },
+        12u64 => BulletDef { kind: 12, id: "drone_bomb", family: "drone", soundBoom: "drone_boom", mass: 10.0, gravityScale: 1.0, linDrag: 0.0, angDrag: 0.1, shape: SHAPE_CIRCLE, w: 0.79, h: 0.79, friction: 0.4, restitution: 0.0, radius: 4.0, force: 2500.0, centerDamage: 150.0, hitPoints: 90000.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
+        13u64 => BulletDef { kind: 13, id: "hail", family: "hail", soundBoom: "hail_impact", mass: 1.5, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.1, shape: SHAPE_CIRCLE, w: 0.9, h: 0.9, friction: 0.2, restitution: 0.1, radius: 3.0, force: 1200.0, centerDamage: 45.0, hitPoints: 0.0, maxBounces: 0, ttl: 15.0, sensor: false, explodesOnImpact: true },
+        _ => BulletDef { kind: 14, id: "lawnchair", family: "lawnchair", soundBoom: "lawnchair_boom", mass: 1.0, gravityScale: 1.3, linDrag: 0.05, angDrag: 0.05, shape: SHAPE_CIRCLE, w: 1.0, h: 1.0, friction: 0.4, restitution: 0.0, radius: 20.0, force: 10000.0, centerDamage: 400.0, hitPoints: 0.0, maxBounces: 0, ttl: 12.0, sensor: false, explodesOnImpact: true },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Power-ups
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct PowerupDef {
+    pub index: u64
+    pub id: str
+    pub name: str
+    pub durationTurns: u64
+    pub blockTurnEnd: bool
+    pub canStack: bool
+    pub dangerous: bool
+}
+
+pub const POWERUP_COUNT: u64 = 4
+
+pub fn powerup_def(i: u64) -> PowerupDef {
+    match i {
+        0u64 => PowerupDef { index: 0, id: "fence", name: "Privacy Fence", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        1u64 => PowerupDef { index: 1, id: "bouncecastle", name: "Bounce House", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        2u64 => PowerupDef { index: 2, id: "hailstorm", name: "Insurance Hailstorm", durationTurns: 1, blockTurnEnd: true, canStack: true, dangerous: true },
+        _ => PowerupDef { index: 3, id: "upgrade", name: "Curb Appeal", durationTurns: 1, blockTurnEnd: false, canStack: false, dangerous: false },
+    }
+}
+
+pub fn powerup_index(id: str) -> i64 {
+    match id {
+        "fence" => 0,
+        "bouncecastle" => 1,
+        "hailstorm" => 2,
+        "upgrade" => 3,
+        _ => -1,
+    }
+}
+
+pub fn powerup_ids() -> Vec<str> {
+    let v: Vec<str> = []
+    for i in 0..POWERUP_COUNT { v.push(powerup_def(i).id.clone()) }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Layout metadata (canonical order)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct LayoutMeta {
+    pub id: str
+    pub name: str
+    pub kind: u64 // 0 team, 1 neutral, 2 special
+}
+
+pub fn layout_kind_name(k: u64) -> str {
+    match k {
+        0u64 => "team",
+        1u64 => "neutral",
+        _ => "special",
+    }
+}
+
+pub fn layout_meta_list() -> Vec<LayoutMeta> {
+    let v: Vec<LayoutMeta> = []
+    v.push(LayoutMeta { id: "split-level", name: "Split-Level", kind: 0 })
+    v.push(LayoutMeta { id: "mansion", name: "The McMansion", kind: 0 })
+    v.push(LayoutMeta { id: "condo-tower", name: "Condo Tower", kind: 0 })
+    v.push(LayoutMeta { id: "townhomes", name: "Townhomes Row", kind: 0 })
+    v.push(LayoutMeta { id: "floating-lots", name: "Floating Lots", kind: 0 })
+    v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0 })
+    v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0 })
+    v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0 })
+    v.push(LayoutMeta { id: "driveway-ramp", name: "Driveway Ramp", kind: 1 })
+    v.push(LayoutMeta { id: "garden-maze", name: "Garden Maze", kind: 1 })
+    v.push(LayoutMeta { id: "trampoline-park", name: "Bounce Yard", kind: 1 })
+    v.push(LayoutMeta { id: "pump-well", name: "Pump House Well", kind: 1 })
+    v.push(LayoutMeta { id: "sky-rocks", name: "Sky Rocks", kind: 1 })
+    v.push(LayoutMeta { id: "teeter-pile", name: "Junk Pile", kind: 1 })
+    v.push(LayoutMeta { id: "demolition-rig", name: "Demolition Rig", kind: 2 })
+    v
+}
+
+pub fn layout_meta(id: str) -> LayoutMeta {
+    for m in layout_meta_list() {
+        if m.id == id { return m.clone() }
+    }
+    LayoutMeta { id: "", name: "", kind: 0 }
+}
+
+pub fn layout_known(id: str) -> bool {
+    if id == "random" { return true }
+    layout_meta(id).id == id
+}
+
+priv fn layout_ids_of_kind(kind: u64) -> Vec<str> {
+    let v: Vec<str> = []
+    for m in layout_meta_list() {
+        if m.kind == kind { v.push(m.id.clone()) }
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Tutorial progression
+// ---------------------------------------------------------------------------
+
+pub fn tutorial_level_for_weapon_count() -> u64 { 0 }
+
+/// Allowed weapons for tutorial level 0..3.
+pub fn tutorial_weapon_pool(level: u64) -> Vec<str> {
+    let v: Vec<str> = []
+    match level {
+        0u64 => {
+            v.push("citation")
+            v.push("leafblower")
+            v.push("boulder")
+            v.push("flamingo")
+        }
+        1u64 => {
+            v.push("citation")
+            v.push("leafblower")
+            v.push("boulder")
+            v.push("flamingo")
+            v.push("triples")
+            v.push("granola")
+        }
+        _ => {
+            for i in 0..WEAPON_COUNT { v.push(weapon_def(i).id.clone()) }
+        }
+    }
+    v
+}
+
+pub fn tutorial_has_timeout(level: u64) -> bool {
+    level >= 3u64
+}
+
+@derive(Eq, Show)
+pub struct TutorialBanner {
+    pub title: str
+    pub text: str
+}
+
+pub fn tutorial_banner(level: u64) -> TutorialBanner {
+    match level {
+        0u64 => TutorialBanner { title: "Round 1: Learn the ropes", text: "Drag to aim, release to launch" },
+        1u64 => TutorialBanner { title: "Two-step launchers added!", text: "Tap your phone after launch to trigger them" },
+        2u64 => TutorialBanner { title: "All launchers unlocked!", text: "Time your taps to steer the special shots" },
+        _ => TutorialBanner { title: "25-second turns are now live", text: "Launch before the bar runs out" },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sound ids (subset referenced directly by core events)
+// ---------------------------------------------------------------------------
+
+pub fn sfx_ids() -> Vec<str> {
+    let v: Vec<str> = []
+    v.push("music_menu")
+    v.push("music_aim")
+    v.push("music_action")
+    v.push("music_win")
+    v.push("ambience")
+    v.push("ui_click")
+    v.push("ui_pop")
+    v.push("turn_change")
+    v.push("countdown_beep")
+    v.push("countdown_tick")
+    v.push("powerup_get")
+    v.push("fence_up")
+    v.push("fence_break")
+    v.push("boing")
+    v.push("crowd_cheer")
+    v.push("round_win")
+    v.push("alarm")
+    v.push("flamingo_aim")
+    v.push("flamingo_fire")
+    v.push("flamingo_bounce")
+    v.push("flamingo_boom")
+    v.push("leafblower_aim")
+    v.push("leafblower_fire")
+    v.push("leafblower_boom")
+    v.push("boulder_aim")
+    v.push("boulder_fire")
+    v.push("boulder_hit")
+    v.push("citation_aim")
+    v.push("citation_fire")
+    v.push("citation_hit")
+    v.push("skyrocket_aim")
+    v.push("skyrocket_fire")
+    v.push("skyrocket_loop")
+    v.push("skyrocket_boom")
+    v.push("triples_aim")
+    v.push("triples_fire")
+    v.push("triples_split")
+    v.push("triples_hit")
+    v.push("granola_aim")
+    v.push("granola_fire")
+    v.push("granola_split")
+    v.push("granola_mini_boom")
+    v.push("granola_boom")
+    v.push("squirrel_aim")
+    v.push("squirrel_fire")
+    v.push("squirrel_hop")
+    v.push("squirrel_boom")
+    v.push("drone_aim")
+    v.push("drone_fire")
+    v.push("drone_drop")
+    v.push("drone_boom")
+    v.push("lawnchair_aim")
+    v.push("lawnchair_fire")
+    v.push("lawnchair_boom")
+    v.push("hail_impact")
+    v.push("demolition_boom")
+    v.push("break_thatch")
+    v.push("break_shrub")
+    v.push("break_wood")
+    v.push("break_brick")
+    v.push("break_concrete")
+    v.push("break_foam")
+    v.push("break_furniture")
+    v.push("neighbor_yell")
+    v.push("neighbor_happy")
+    v.push("neighbor_panic")
+    v
+}

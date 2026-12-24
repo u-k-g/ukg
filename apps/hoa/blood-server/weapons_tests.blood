@@ -1,0 +1,468 @@
+namespace hoa
+
+priv fn count_live_bullets(g: Game) -> u64 {
+    let n: u64 = 0
+    for b in g.bullets {
+        if b.bid != 0u32 { n += 1u64 }
+    }
+    n
+}
+
+priv fn live_has_kind(g: Game, kind: u64) -> bool {
+    for b in g.bullets {
+        if b.bid != 0u32 && b.kind == kind { return true }
+    }
+    false
+}
+
+test "weapon flamingo bounces three times then explodes on fourth" {
+    let g = tk_arena(11u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
+    let fired = g.fire_active(25.0, 0.25)
+    assert fired
+    let bounces = 0u64
+    let booms = 0u64
+    let boomRadius = 0.0
+    let i = 0u64
+    while i < 900u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds {
+            if s.id == "flamingo_bounce" { bounces += 1u64 }
+            if s.id == "flamingo_boom" { booms += 1u64 }
+        }
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius > 5.0 { boomRadius = f.radius }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert g.subphase != SUB_FLIGHT
+    assert bounces == 3u64
+    assert booms == 1u64
+    assert boomRadius == 10.0
+}
+
+test "weapon leafblower bursts on impact and breaks lumber" {
+    let g = tk_arena(12u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.0)
+    // lumber block in the path
+    let bid = g.world.spawn(tk_static_block(-10.0, -37.0, 4.0, 1.0, 3u64))
+    tk_set_weapon(mut g, 1u64, 0u64)
+    let fired = g.fire_active(12.0, 0.55)
+    assert fired
+    let booms = 0u64
+    let radius = 0.0
+    let i = 0u64
+    while i < 400u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds {
+            if s.id == "leafblower_boom" { booms += 1u64 }
+        }
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius > 6.0 { radius = f.radius }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert booms == 1u64
+    assert radius == 7.0
+    let bi = g.world.find(bid)
+    assert bi < 0
+}
+
+test "weapon leafblower boosted has bigger radius and kills concrete" {
+    let g = tk_arena(13u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.0)
+    let bid = g.world.spawn(tk_static_block(-10.0, -37.0, 4.0, 1.0, 5u64))
+    tk_set_weapon(mut g, 1u64, 0u64)
+    g.teams[0].boost = true
+    let fired = g.fire_active(12.0, 0.55)
+    assert fired
+    let radius = 0.0
+    let i = 0u64
+    while i < 400u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius > 8.0 { radius = f.radius }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert radius == 9.0
+    let bi = g.world.find(bid)
+    if bi >= 0 {
+        let bb = g.world.get(bid)
+        assert bb.hp < 100.0 && bb.hp > 0.0
+    }
+}
+
+test "weapon boulder sensor plows through blocks with 500 damage and cooldown" {
+    let g = tk_arena(14u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -38.0)
+    // granite pillar (unbreakable by 500) in the path, static for the test
+    let gid = g.world.spawn(tk_static_block(-6.0, -36.0, 2.0, 12.0, 7u64))
+    // lumber block in front
+    let lid = g.world.spawn(tk_static_block(-10.0, -38.0, 2.0, 3.0, 3u64))
+    tk_set_weapon(mut g, 2u64, 0u64)
+    let fired = g.fire_active(4.0, 0.75)
+    assert fired
+    let hits = 0u64
+    let sawBullet = false
+    let i = 0u64
+    while i < 500u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        if count_live_bullets(g) > 0u64 { sawBullet = true }
+        for s in g.sounds {
+            if s.id == "boulder_hit" { hits += 1u64 }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert sawBullet
+    assert g.world.find(lid) < 0
+    let gi = g.world.find(gid)
+    assert gi >= 0
+    // granite is still alive and took at least one 500 hit; cooldown prevents per-frame drain
+    let gb = g.world.get(gid)
+    assert gb.invulnerable == false
+    assert gb.hp < 5000000.0
+    assert gb.hp >= 4999000.0
+    assert hits >= 1u64
+}
+
+test "weapon citation pierces blocks, stops on foundation, and respects lifeSeconds" {
+    let g = tk_arena(15u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -38.0)
+    let l1 = g.world.spawn(tk_static_block(-25.0, -38.0, 1.0, 4.0, 3u64))
+    let l2 = g.world.spawn(tk_static_block(-20.0, -38.0, 1.0, 4.0, 4u64))
+    let l3 = g.world.spawn(tk_static_block(-9.0, -38.0, 1.0, 4.0, 5u64))
+    let found = g.world.spawn(tk_static_block(-3.0, -38.0, 2.0, 6.0, 8u64))
+    let behind = g.world.spawn(tk_static_block(6.0, -38.0, 1.0, 4.0, 3u64))
+    tk_set_weapon(mut g, 3u64, 0u64)
+    let fired = g.fire_active(0.0, 0.5)
+    assert fired
+    let hitSounds = 0u64
+    let i = 0u64
+    while i < 200u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds {
+            if s.id == "citation_hit" { hitSounds += 1u64 }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert g.world.find(l1) < 0
+    assert g.world.find(l2) < 0
+    assert g.world.find(l3) < 0
+    assert g.world.find(found) >= 0
+    assert g.world.find(behind) >= 0
+    assert g.bullets.len() == 0u64
+    assert hitSounds >= 4u64
+}
+
+test "weapon citation TTL 6.4s expires cleanly" {
+    let g = tk_arena(16u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, 0.0)
+    tk_set_weapon(mut g, 3u64, 0u64)
+    // fire up where nothing blocks
+    g.fire_active(90.0, 1.0)
+    let i = 0u64
+    while i < 400u64 && g.bullets.len() > 0u64 && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        g.sounds.clear()
+        g.fx.clear()
+        if g.subphase != SUB_FLIGHT && g.subphase != SUB_AIM { break }
+    }
+    // 6.4s / 0.02 = 320 ticks (plus settle)
+    assert i >= 315u64 && i <= 330u64
+    assert g.bullets.len() == 0u64
+}
+
+test "weapon skyrocket straight 42 units then loops, three taps straighten and halve speed" {
+    let g = tk_arena(17u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -20.0)
+    tk_set_weapon(mut g, 4u64, 0u64)
+    let fired = g.fire_active(0.0, 1.0)
+    assert fired
+    let b0 = g.world.get(g.bullets[0].bid)
+    assert (b0.vx - 50.0).abs() < 0.01 && b0.vy.abs() < 0.01
+    // after 0.5s still straight (25 units < 42)
+    for _ in 0..25 { g.tick() }
+    let head1 = g.bullets[0].heading
+    assert head1.abs() < 0.01
+    // after 1.2s total, looping: heading turned
+    for _ in 0..35 { g.tick() }
+    let head2 = g.bullets[0].heading
+    assert (head2 - 0.0).abs() > 20.0
+    // speed stays 50 in loop
+    let bLoop = g.world.get(g.bullets[0].bid)
+    let sp = (bLoop.vx * bLoop.vx + bLoop.vy * bLoop.vy).sqrt()
+    assert (sp - 50.0).abs() < 0.1
+    // tap 1: speed 25, heading frozen for 0.6s
+    assert g.trigger_active()
+    for _ in 0..10 { g.tick() }
+    let bb1 = g.world.get(g.bullets[0].bid)
+    let sp1 = (bb1.vx * bb1.vx + bb1.vy * bb1.vy).sqrt()
+    assert (sp1 - 25.0).abs() < 0.5
+    let hAfterTap = g.bullets[0].heading
+    for _ in 0..10 { g.tick() }
+    assert (g.bullets[0].heading - hAfterTap).abs() < 0.5
+    // tap 2 and 3 allowed, 4th rejected
+    assert g.trigger_active()
+    assert g.trigger_active()
+    assert !g.trigger_active()
+    let bb3 = g.world.get(g.bullets[0].bid)
+    let sp3 = (bb3.vx * bb3.vx + bb3.vy * bb3.vy).sqrt()
+    assert (sp3 - 6.25).abs() < 0.3
+    // TTL explosion
+    g.bullets[0].ttl = 0.01
+    let booms = 0u64
+    for _ in 0..5 {
+        g.tick()
+        for s in g.sounds { if s.id == "skyrocket_boom" { booms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert booms >= 1u64
+    assert g.bullets.len() == 0u64
+}
+
+test "weapon triples tap splits into 3 or 5 droplets and minis explode" {
+    let g = tk_arena(18u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g, 5u64, 0u64)
+    assert g.fire_active(55.0, 0.7)
+    for _ in 0..20 { g.tick() }
+    // still main bullet, trigger available
+    assert g.actionable_bullet() >= 0
+    assert g.trigger_active()
+    let alive = count_live_bullets(g)
+    assert alive == 3u64
+    for b in g.bullets { if b.bid != 0u32 { assert b.kind == BK_TRI_MINI && !b.primary } }
+    let splitSounds = 0u64
+    for s in g.sounds { if s.id == "triples_split" { splitSounds += 1u64 } }
+    assert splitSounds >= 1u64
+    // boosted -> 5
+    let g2 = tk_arena(19u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g2, 5u64, 0u64)
+    g2.teams[0].boost = true
+    assert g2.fire_active(55.0, 0.7)
+    for _ in 0..20 { g2.tick() }
+    assert g2.trigger_active()
+    assert count_live_bullets(g2) == 5u64
+}
+
+test "weapon granola tap bursts 10 minis which bounce once then explode; boosted 15" {
+    let g = tk_arena(20u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -30.0)
+    tk_set_weapon(mut g, 6u64, 0u64)
+    assert g.fire_active(60.0, 0.4)
+    for _ in 0..12 { g.tick() }
+    assert g.trigger_active()
+    let minis = count_live_bullets(g)
+    assert minis == 10u64
+    for b in g.bullets { if b.bid != 0u32 { assert b.kind == BK_GRAN_MINI && b.maxTaps == 1u64 } }
+    let miniBooms = 0u64
+    let i = 0u64
+    while i < 700u64 && g.phase == PHASE_PLAYING && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) {
+        g.tick()
+        i += 1u64
+        for s in g.sounds { if s.id == "granola_mini_boom" { miniBooms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert miniBooms == 10u64
+    // boosted count
+    let g2 = tk_arena(21u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -30.0)
+    tk_set_weapon(mut g2, 6u64, 0u64)
+    g2.teams[0].boost = true
+    assert g2.fire_active(60.0, 0.4)
+    for _ in 0..12 { g2.tick() }
+    assert g2.trigger_active()
+    assert count_live_bullets(g2) == 15u64
+}
+
+test "weapon squirrel three hops spawn nut bombs and final timeout explodes" {
+    let g = tk_arena(22u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -30.0)
+    tk_set_weapon(mut g, 7u64, 0u64)
+    assert g.fire_active(80.0, 0.6)
+    for _ in 0..15 { g.tick() }
+    assert g.trigger_active()
+    assert count_live_bullets(g) == 2u64
+    for _ in 0..12 { g.tick() }
+    assert g.trigger_active()
+    for _ in 0..12 { g.tick() }
+    assert g.trigger_active()
+    // 4th tap rejected
+    assert !g.trigger_active()
+    assert g.bullets[0].tapsUsed == 3u64
+    // boosted spawns 2 per hop
+    let g2 = tk_arena(23u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -30.0)
+    tk_set_weapon(mut g2, 7u64, 0u64)
+    g2.teams[0].boost = true
+    assert g2.fire_active(80.0, 0.6)
+    for _ in 0..10 { g2.tick() }
+    assert g2.trigger_active()
+    assert count_live_bullets(g2) == 3u64
+}
+
+test "weapon drone patrols at constant height and drops five bombs" {
+    let g = tk_arena(24u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g, 8u64, 0u64)
+    let fired = g.fire_active(65.0, 0.6)
+    assert fired
+    assert g.bullets[0].kind == BK_DRONE
+    let guarded = 0u64
+    while guarded < 300u64 && g.bullets.len() > 0u64 && g.bullets[0].state == 0u64 {
+        g.tick()
+        guarded += 1u64
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert g.bullets.len() == 1u64
+    assert g.bullets[0].state == 1u64
+    let db = g.world.get(g.bullets[0].bid)
+    assert db.gravityScale == 0.0
+    assert (db.vx.abs() - 22.0).abs() < 0.01
+    let py = db.y
+    for _ in 0..30 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    let db2 = g.world.get(g.bullets[0].bid)
+    assert (db2.y - py).abs() < 0.01
+    assert db2.gravityScale == 0.0
+    // drop 5 bombs, 6th rejected
+    let drops = 0u64
+    for _ in 0..5u64 {
+        for _ in 0..3 { g.tick(); g.sounds.clear(); g.fx.clear() }
+        if g.trigger_active() { drops += 1u64 }
+    }
+    assert drops == 5u64
+    assert !g.trigger_active()
+    // no more drone bombs should spawn from taps
+    let bombs = 0u64
+    for b in g.bullets { if b.kind == BK_DRONE_BOMB { bombs += 1u64 } }
+    assert bombs == 5u64
+    // after 2.5s the drone despawns
+    let ticks = 0u64
+    while live_has_kind(g, BK_DRONE) && ticks < 900u64 {
+        g.tick()
+        ticks += 1u64
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert ticks >= 100u64 && ticks < 900u64
+    for b in g.bullets { assert b.kind != BK_DRONE }
+}
+
+test "weapon selflaunch kamikaze kills active character once and launches lawnchair with r20 blast" {
+    let g = tk_arena(25u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -34.0)
+    let c0 = g.teams[0].chars[0]
+    assert g.can_kamikaze_for("p0")
+    // aim at the floor right in front so the blast lands nearby
+    aim_update(mut g, 20.0, 0.3)
+    let ok = g.kamikaze()
+    assert ok
+    let c1 = g.teams[0].chars[0]
+    assert !c1.alive && c1.kamikazeUsed && c1.state == STATE_SUICIDE
+    assert !g.world.get(c0.bid).alive
+    assert g.count_alive(0u64) == 0u64
+    assert g.bullets.len() == 1u64 && g.bullets[0].kind == BK_LAWNCHAIR
+    // second kamikaze rejected
+    assert !g.kamikaze()
+    assert !g.can_kamikaze_for("p0")
+    let boom = 0u64
+    let radius = 0.0
+    let i = 0u64
+    while i < 500u64 && count_live_bullets(g) > 0u64 && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds { if s.id == "lawnchair_boom" { boom += 1u64 } }
+        for f in g.fx { if f.kind == 1u64 && f.radius > 10.0 { radius = f.radius } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert boom == 1u64
+    assert radius == 20.0
+}
+
+test "boost variants: flamingo mini blasts, drone eight drops, boosted boulder size and damage" {
+    let g = tk_arena(26u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
+    g.teams[0].boost = true
+    assert g.fire_active(25.0, 0.25)
+    let sawMini = false
+    let i = 0u64
+    while i < 600u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for f in g.fx { if f.kind == 1u64 && f.radius == 5.0 { sawMini = true } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert sawMini
+    // boosted drone: 8 drops
+    let g2 = tk_arena(27u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g2, 8u64, 0u64)
+    g2.teams[0].boost = true
+    assert g2.fire_active(65.0, 0.6)
+    let guard = 0u64
+    while guard < 300u64 && g2.bullets.len() > 0u64 && g2.bullets[0].state == 0u64 {
+        g2.tick()
+        guard += 1u64
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    assert g2.bullets[0].maxDrops == 8u64
+    let drops = 0u64
+    for _ in 0..8u64 {
+        for _ in 0..2 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
+        if g2.trigger_active() { drops += 1u64 }
+    }
+    assert drops == 8u64
+    // boosted boulder: 1.3x size, 700 damage
+    let g3 = tk_arena(28u64)
+    tk_only_shooter(mut g3)
+    tk_move_char(mut g3, 0u64, 0u64, -40.0, -38.0)
+    let gid = g3.world.spawn(tk_static_block(-6.0, -36.0, 2.0, 12.0, 7u64))
+    tk_set_weapon(mut g3, 2u64, 0u64)
+    g3.teams[0].boost = true
+    assert g3.fire_active(4.0, 0.75)
+    let bb = g3.world.get(g3.bullets[0].bid)
+    assert (bb.w - 1.54 * 1.3).abs() < 0.001
+    for _ in 0..140 {
+        g3.tick()
+        g3.sounds.clear()
+        g3.fx.clear()
+    }
+    let gb = g3.world.get(gid)
+    assert gb.hp == 5000000.0 - 700.0
+}

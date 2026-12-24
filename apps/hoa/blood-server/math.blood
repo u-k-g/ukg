@@ -1,0 +1,90 @@
+namespace hoa
+
+/// Deterministic PCG32 generator (pure Blood, wrapping u64 arithmetic).
+@derive(Copy, Eq, Show, std.Json)
+pub struct Rng {
+    pub state: u64 = 0
+    pub inc: u64 = 1
+}
+
+@overflow(wrap)
+pub fn Rng.next_u32(mut r: Rng) -> u32 {
+    let old = r.state
+    r.state = old * 6364136223846793005u64 + (r.inc | 1u64)
+    let xorshifted = (((old >> 18u64) ^ old) >> 27u64).to_u32()
+    let rot = (old >> 59u64).to_u32()
+    (xorshifted >> rot) | (xorshifted << ((0u32 - rot) & 31u32))
+}
+
+pub fn rng_new(seed: u64) -> Rng {
+    let r = Rng { state: 0u64, inc: 1u64 }
+    rng_seed(mut r, seed)
+    r
+}
+
+@overflow(wrap)
+pub fn rng_seed(mut r: Rng, seed: u64) {
+    r.state = 0u64
+    r.inc = (seed << 1u64) | 1u64
+    let _ = r.next_u32()
+    r.state += seed
+    let _ = r.next_u32()
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let hi = r.next_u32().to_u64()
+    let lo = r.next_u32().to_u64()
+    (hi << 32u64) | lo
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.unit(mut r: Rng) -> f64 {
+    let hi = r.next_u32().to_u64()
+    let lo = r.next_u32().to_u64()
+    let v = (hi << 21u64) | (lo >> 11u64)
+    v.to_f64() * (1.0 / 9007199254740992.0)
+}
+
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    let v = (r.unit() * n.to_f64()).to_u64()
+    if v >= n { n - 1u64 } else { v }
+}
+
+pub fn Rng.range_f(mut r: Rng, lo: f64, hi: f64) -> f64 {
+    lo + r.unit() * (hi - lo)
+}
+
+pub fn Rng.range_u(mut r: Rng, lo: u64, hi: u64) -> u64 {
+    if hi <= lo { return lo }
+    lo + r.below(hi - lo + 1u64)
+}
+
+pub const PI: f64 = 3.141592653589793
+pub const TAU: f64 = 6.283185307179586
+pub const DEG2RAD: f64 = 0.017453292519943295
+pub const RAD2DEG: f64 = 57.29577951308232
+pub const GRAVITY: f64 = 9.81
+
+pub fn deg_to_rad(d: f64) -> f64 { d * DEG2RAD }
+pub fn rad_to_deg(r: f64) -> f64 { r * RAD2DEG }
+
+/// Normalize degrees into [0, 360).
+pub fn wrap360(d: f64) -> f64 {
+    let x = d - 360.0 * (d / 360.0).floor()
+    if x >= 360.0 { 0.0 } else { x }
+}
+
+/// Wrap radians into (-PI, PI].
+pub fn wrap_pi(a: f64) -> f64 {
+    let x = a - TAU * (a / TAU).floor()
+    if x > PI { x - TAU } else { x }
+}
+
+pub fn clampf(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn approx(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() <= eps
+}

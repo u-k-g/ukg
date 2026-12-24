@@ -16,7 +16,7 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -32,6 +32,35 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install Blood toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          if command -v wasm-ld >/dev/null 2>&1; then
+            WASM_LD="$(command -v wasm-ld)"
+          elif command -v wasm-ld-18 >/dev/null 2>&1; then
+            WASM_LD="$(command -v wasm-ld-18)"
+          else
+            WASM_LD="$(ls /usr/bin/wasm-ld-* 2>/dev/null | head -n 1 || true)"
+          fi
+          test -n "$WASM_LD"
+          echo "BLOOD_WASM_LD=$WASM_LD" >> "$GITHUB_ENV"
+          node apps/hoa/scripts/install-blood.cjs | tee /tmp/install-blood.log
+          BLOOD_BIN="$(tail -n 1 /tmp/install-blood.log | sed 's/^BLOOD_BIN=//')"
+          test -x "$BLOOD_BIN"
+          echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
+
+      - name: Export Blood build environment
+        run: |
+          node -e "const e = require('./apps/hoa/scripts/blood-env.cjs').deriveEnv(); console.log('BLOOD_CC=' + e.ccWrapper); if (e.wasmLd) console.log('BLOOD_WASM_LD=' + e.wasmLd);" >> "$GITHUB_ENV"
+
+      - name: Check Blood toolchain and THE HOA
+        run: |
+          pnpm --filter @ukg/hoa run check
+          pnpm --filter @ukg/hoa run build
+          pnpm --filter @ukg/hoa run test
+          node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
 
       - uses: oven-sh/setup-bun@v2
         with:

@@ -1,0 +1,161 @@
+namespace hoa
+
+priv fn blast_alive(g: Game, bid: u32) -> bool {
+    g.world.get(bid).alive
+}
+
+test "blast rays are occluded by walls" {
+    let g = tk_arena(51u64)
+    tk_only_shooter(mut g)
+    // invulnerable static wall between blast and the far block
+    let wall = g.world.spawn(tk_static_block(0.0, -36.0, 2.0, 10.0, 8u64))
+    let nearB = g.world.spawn(tk_static_block(-5.0, -37.0, 2.0, 2.0, 3u64))
+    let farB = g.world.spawn(tk_static_block(5.0, -37.0, 2.0, 2.0, 3u64))
+    g.explode(-10.0, -37.0, 12.0, 6000.0, 200.0, 0i64, "leafblower_boom")
+    assert blast_alive(g, wall)
+    assert !blast_alive(g, nearB)
+    assert blast_alive(g, farB)
+    let fb = g.world.get(farB)
+    assert fb.hp == 80.0 && fb.vx == 0.0 && fb.vy == 0.0
+}
+
+test "character behind wall is shielded from blast; open character dies; rim is knocked back afraid" {
+    let g = tk_arena(52u64)
+    tk_two_chars(mut g)
+    // enemy dummy at x=2.5 standing; wall at x=0
+    tk_move_char(mut g, 1u64, 0u64, 4.0, -40.0)
+    let wall = g.world.spawn(tk_static_block(0.0, -38.0, 2.0, 8.0, 8u64))
+    g.explode(-3.0, -40.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    let c = g.teams[1].chars[0]
+    assert c.alive
+    let _ = wall
+    // rim hit: hail-size blast (dmg 45, r 3) at 2.85 units: dmg 2.25 < 20 -> survives, pushed, afraid
+    let cb0 = g.world.get(c.bid)
+    g.explode(cb0.x - 2.85, cb0.y, 3.0, 1200.0, 45.0, 0i64, "hail_impact")
+    let c1 = g.teams[1].chars[0]
+    assert c1.alive
+    assert c1.state == STATE_AFRAID
+    let cb1 = g.world.get(c1.bid)
+    assert cb1.vx > 0.2
+    // now remove wall and hit directly: dies
+    g.world.remove_body(wall)
+    let cb2 = g.world.get(c1.bid)
+    g.explode(cb2.x - 1.0, cb2.y, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    let c2 = g.teams[1].chars[0]
+    assert !c2.alive
+    assert c2.state == STATE_DEAD
+    assert !blast_alive(g, c2.bid)
+    assert g.count_alive(1u64) == 0u64
+}
+
+test "explosion snaps joints of a nearby structure and knocks blocks" {
+    let w = world_new()
+    let _floor = w.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
+    let ids: Vec<u32> = []
+    // five joined lumber blocks in a row resting on the floor
+    for i in 0..5u64 {
+        let x = -4.0 + i.to_f64() * 2.0
+        ids.push(w.spawn(Body { x, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true }))
+    }
+    for i in 0..5u64 {
+        let ia = w.find(ids[i]).to_u64()
+        if i > 0u64 {
+            let ib = w.find(ids[i - 1u64]).to_u64()
+            let _ = w.add_joint(ia, ib, -4.0 + i.to_f64() * 2.0 - 1.0, 1.0, 900.0)
+        }
+    }
+    for _ in 0..40 { w.step(0.02) }
+    let before = w.joints.len()
+    let _ = before
+    // blast next to left-most block with huge force
+    let g = game_new(1u64)
+    // emulate explosion on the physics world directly using a game world swap
+    let g2 = tk_arena(53u64)
+    g2.world = world_new()
+    g2.bullets = []
+    let floor = g2.world.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
+    let ids2: Vec<u32> = []
+    for i in 0..5u64 {
+        let x = -4.0 + i.to_f64() * 2.0
+        ids2.push(g2.world.spawn(Body { x, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 800.0, maxHp: 800.0, rayBlock: true }))
+    }
+    for i in 0..5u64 {
+        let ia = g2.world.find(ids2[i]).to_u64()
+        if i > 0u64 {
+            let ib = g2.world.find(ids2[i - 1u64]).to_u64()
+            let _ = g2.world.add_joint(ia, ib, -4.0 + i.to_f64() * 2.0 - 1.0, 1.0, 900.0)
+        }
+    }
+    for _ in 0..50 { g2.world.step(0.02) }
+    assert g2.world.joints.len() == 4u64
+    let x0 = g2.world.get(ids2[0]).x
+    g2.explode(-6.0, 1.0, 10.0, 9500.0, 50.0, 0i64, "skyrocket_boom")
+    let _ = floor
+    let broken = false
+    for _ in 0..10 {
+        g2.world.step(0.02)
+        for j in g2.world.joints { if !j.alive { broken = true } }
+    }
+    assert broken
+    let _ = x0
+    let _ = g
+    // blocks are knocked away from the blast
+    let b0 = g2.world.get(ids2[0])
+    assert b0.alive
+    assert b0.vx > 0.5
+}
+
+priv fn pstatic_blast(x: f64, y: f64, w: f64, h: f64) -> Body {
+    Body { x, y, w, h, shape: SHAPE_BOX, flags: FLAG_STATIC, kinematic: true, invMass: 0.0, friction: 0.6, role: ROLE_BLOCK, rayBlock: true, invulnerable: true, matIndex: 8, hp: 5000000.0, maxHp: 5000000.0 }
+}
+
+test "removing floor block detaches joints and unsupported blocks fall" {
+    let g = tk_arena(54u64)
+    g.world = world_new()
+    let floor = g.world.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
+    let pillar = g.world.spawn(Body { x: 0.0, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true })
+    let top = g.world.spawn(Body { x: 0.0, y: 3.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true })
+    let pi = g.world.find(pillar).to_u64()
+    let ti = g.world.find(top).to_u64()
+    let _ = g.world.add_joint(pi, ti, 0.0, 2.0, 900.0)
+    for _ in 0..100 { g.world.step(0.02) }
+    let yTop0 = g.world.get(top).y
+    assert (yTop0 - 3.0).abs() < 0.05
+    // destroy the pillar block (non-invulnerable) -> joints attached to it must vanish
+    let destroyed = g.apply_damage_idx(pi, 500.0, 0i64)
+    assert destroyed
+    assert g.world.joints[0].alive == false || g.world.joints.len() == 0u64
+    for _ in 0..150 { g.world.step(0.02) }
+    g.world.compact()
+    let yTop1 = g.world.get(top).y
+    assert yTop1 < yTop0 - 1.5
+    assert g.world.get(top).alive
+    let _ = floor
+}
+
+test "high-energy debris collision kills a character" {
+    let g = tk_arena(55u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 1u64, 0u64, 10.0, -40.7)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -40.8)
+    // heavy concrete block flying right at the dummy
+    let slab = g.world.spawn(Body { x: -4.0, y: -40.5, w: 3.0, h: 1.5, shape: SHAPE_BOX, mass: 10.0, gravityScale: 0.0, friction: 0.5, role: ROLE_BLOCK, matIndex: 5, hp: 220.0, maxHp: 220.0, vx: 40.0, rayBlock: true })
+    for _ in 0..40 {
+        g.tick()
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert !g.teams[1].chars[0].alive
+    assert g.world.get(slab).alive
+}
+
+test "friendly fire hurts own team and credit goes to attacking team" {
+    let g = tk_arena(56u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 1u64, 0u64, 30.0, -40.7)
+    // team 0's own shooter stands near its explosion
+    tk_move_char(mut g, 0u64, 0u64, 0.0, -40.7)
+    g.explode(-1.0, -40.7, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    assert !g.teams[0].chars[0].alive
+    assert g.teams[1].chars[0].alive
+}

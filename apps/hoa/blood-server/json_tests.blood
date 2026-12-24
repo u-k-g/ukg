@@ -1,0 +1,465 @@
+namespace hoa
+
+priv fn jcount(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let it = c
+    let n = 0u64
+    while it.next_elem()? is .Some(_) { n += 1u64 }
+    n
+}
+
+/// Row lengths of an array-of-arrays field.
+priv fn jrow_lens(c: std.json.Cursor) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let it = c
+    while it.next_elem()? is .Some(el) {
+        out.push(jcount(el)?)
+    }
+    out
+}
+
+priv fn jcheck_lobby(g: Game) fails { std.json.Bad } {
+    let text = g.lobby_json()
+    let c = std.json.Cursor.new(text)
+    assert c.str_or("t", "")? == "lobby"
+    let phase = c.str_or("phase", "")?
+    assert phase == "lobby" || phase == "playing" || phase == "roundEnd" || phase == "matchEnd"
+    assert c.str_or("room", "")? == g.room
+    let mode = c.str_or("mode", "")?
+    assert mode == "bo3" || mode == "bo5" || mode == "infinite"
+    let _ = c.bool_or("stream", false)?
+    let _ = c.bool_or("mirror", false)?
+    let _ = c.bool_or("tutorial", false)?
+    let _ = c.str_or("masterId", "")?
+    let players = c.field("players")?
+    let pit = players
+    while pit.next_elem()? is .Some(p) {
+        let _ = p.str_or("id", "")?
+        let _ = p.str_or("name", "")?
+        let _ = p.i64_or("team", -9i64)?
+        let _ = p.str_or("color", "")?
+        let _ = p.bool_or("ai", false)?
+    }
+    let weapons = c.field("weapons")?
+    let wit = weapons
+    let wn = 0u64
+    while wit.next_elem()? is .Some(w) {
+        let wid = w.as_str()?
+        assert weapon_index(wid) >= 0
+        wn += 1u64
+    }
+    assert wn == 9u64
+    let layouts = c.field("layouts")?
+    let _ = layouts.str_or("teamA", "")?
+    let _ = layouts.str_or("teamB", "")?
+    let _ = layouts.str_or("central", "")?
+    let _ = c.get_field("previewSlot")?
+    let _ = c.bool_or("canStart", false)?
+    let _ = c.u64_or("scoreA", 0u64)?
+    let _ = c.u64_or("scoreB", 0u64)?
+    let _ = c.str_or("publicOrigin", "")?
+    let _ = c.str_or("lanOrigin", "")?
+    let _ = c.str_or("joinPath", "")?
+    let _ = c.bool_or("paused", false)?
+}
+
+priv fn jcheck_view(text: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    assert c.str_or("t", "")? == "view"
+    let v = c.str_or("view", "")?
+    let _ = c.str_or("nickname", "")?
+    let _ = c.i64_or("team", -9i64)?
+    let _ = c.str_or("weaponId", "")?
+    let _ = c.str_or("weaponName", "")?
+    let _ = c.str_or("weaponDesc", "")?
+    let _ = c.bool_or("canKamikaze", false)?
+    let _ = c.u64_or("timer", 0u64)?
+    let _ = c.u64_or("scoreA", 0u64)?
+    let _ = c.u64_or("scoreB", 0u64)?
+    let _ = c.bool_or("paused", false)?
+    let _ = c.str_or("winnerText", "")?
+    let _ = c.str_or("tutorialTitle", "")?
+    let _ = c.str_or("tutorialText", "")?
+    let _ = c.u64_or("progression", 0u64)?
+    v
+}
+
+priv fn jview(g: Game, pid: str) -> str fails { std.json.Bad } {
+    let t = g.controller_view_json(pid)
+    jcheck_view(t)?
+}
+
+priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    assert c.str_or("t", "")? == "snapshot"
+    let ph = c.str_or("phase", "")?
+    assert ph == "countdown" || ph == "aim" || ph == "flight" || ph == "settle" || ph == "roundEnd" || ph == "matchEnd" || ph == "lobby"
+    let _ = c.str_or("room", "")?
+    let _ = c.u64_or("round", 0u64)?
+    let _ = c.str_or("mode", "")?
+    let _ = c.u64_or("scoreA", 0u64)?
+    let _ = c.u64_or("scoreB", 0u64)?
+    let _ = c.u64_or("seriesTarget", 0u64)?
+    let _ = c.u64_or("activeTeam", 0u64)?
+    let _ = c.str_or("activePlayerName", "")?
+    let _ = c.str_or("activeCharId", "")?
+    let _ = c.str_or("weaponId", "")?
+    let _ = c.str_or("weaponName", "")?
+    let _ = c.f64_or("timer", 0.0)?
+    let _ = c.f64_or("countdown", 0.0)?
+    let _ = c.bool_or("sidesFlipped", false)?
+    let _ = c.bool_or("paused", false)?
+    let _ = c.str_or("tutorialTitle", "")?
+    let _ = c.str_or("tutorialText", "")?
+    let _ = c.bool_or("triggerHint", false)?
+    let _ = c.bool_or("canKamikaze", false)?
+    if c.get_field("tapPrompt")? is .Some(tp) {
+        if !(tp.kind()? is .Null) {
+            let _ = tp.f64_or("x", 0.0)?
+            let _ = tp.f64_or("y", 0.0)?
+        }
+    }
+    let banner = c.field("banner")?
+    let _ = banner.str_or("title", "")?
+    let _ = banner.str_or("sub", "")?
+    let bk = banner.str_or("kind", "")?
+    assert bk == "none" || bk == "info" || bk == "powerup" || bk == "winner"
+    // teams: 2 entries, each 6 chars
+    let teams = c.field("teams")?
+    assert jcount(teams)? == 2u64
+    let tit = teams
+    while tit.next_elem()? is .Some(tm) {
+        let _ = tm.u64_or("team", 9u64)?
+        let _ = tm.str_or("layout", "")?
+        let _ = tm.u64_or("aliveCount", 0u64)?
+        let chs = tm.field("chars")?
+        assert jcount(chs)? == 6u64
+        let cit = chs
+        while cit.next_elem()? is .Some(ch) {
+            let cid = ch.str_or("charId", "")?
+            assert character_index(cid) >= 0
+            let _ = ch.bool_or("alive", false)?
+            let _ = ch.bool_or("active", false)?
+        }
+    }
+    let cam = c.field("cam")?
+    let cm = cam.str_or("mode", "")?
+    assert cm == "global" || cm == "aim" || cm == "follow" || cm == "blast"
+    let _ = cam.f64_or("x", 0.0)?
+    let _ = cam.f64_or("y", 0.0)?
+    let _ = cam.f64_or("zoom", 1.0)?
+    let _ = cam.f64_or("shake", 0.0)?
+    let _ = cam.bool_or("pip", false)?
+    let aa = c.field("activeAim")?
+    let _ = aa.bool_or("visible", false)?
+    let _ = aa.f64_or("x", 0.0)?
+    let _ = aa.f64_or("y", 0.0)?
+    let _ = aa.f64_or("angle", 0.0)?
+    let _ = aa.f64_or("power", 0.0)?
+    let traj = c.field("traj")?
+    let trajLens = jrow_lens(traj)?
+    for l in trajLens { assert l == 2u64 }
+    let bodies = c.field("bodies")?
+    for l in jrow_lens(bodies)? { assert l == 10u64 }
+    let chars = c.field("chars")?
+    for l in jrow_lens(chars)? { assert l == 8u64 }
+    let bullets = c.field("bullets")?
+    for l in jrow_lens(bullets)? { assert l == 6u64 }
+    let fx = c.field("fx")?
+    for l in jrow_lens(fx)? { assert l == 7u64 }
+    let snds = c.field("sounds")?
+    let sit = snds
+    while sit.next_elem()? is .Some(sr) {
+        assert jcount(sr)? == 3u64
+    }
+    let _ = c.get_field("hazardTurns")?
+    // body row element types
+    let bit = bodies
+    while bit.next_elem()? is .Some(row) {
+        let _ = row.index(0u64)?
+        let _ = row.index(1u64)?
+        let _ = row.index(7u64)?
+        let _ = row.index(8u64)?
+        let _ = row.index(9u64)?
+    }
+}
+
+test "lobby json schema and lobby state transitions" {
+    let g = game_new(101u64)
+    g.set_public_origin("https://hoa.example", "http://192.168.1.5:8080")
+    g.add_player("p1", "Alex")
+    g.add_player("p2", "Sam")
+    jcheck_lobby(g)?
+    let c = std.json.Cursor.new(g.lobby_json())
+    assert c.bool_or("canStart", true)? == false
+    assert c.str_or("masterId", "")? == "p1"
+    assert c.str_or("publicOrigin", "")? == "https://hoa.example"
+    assert c.str_or("lanOrigin", "")? == "http://192.168.1.5:8080"
+    assert c.str_or("joinPath", "")? == "/play?room=HOME"
+    g.on_message("p1", "{\"t\":\"join_team\",\"team\":0}")
+    let c2 = std.json.Cursor.new(g.lobby_json())
+    assert c2.bool_or("canStart", false)? == true
+    if c2.get_field("previewSlot")? is .Some(ps) {
+        assert ps.kind()? is .Null
+    }
+    g.set_layouts_selection("mansion", "mansion", "garden-maze")
+    let c3 = std.json.Cursor.new(g.lobby_json())
+    let lays = c3.field("layouts")?
+    assert lays.str_or("teamA", "")? == "mansion"
+    assert lays.str_or("teamB", "")? == "mansion"
+    assert lays.str_or("central", "")? == "garden-maze"
+    g.start_solo("p1")
+    jcheck_lobby(g)?
+    let c4 = std.json.Cursor.new(g.lobby_json())
+    assert c4.str_or("phase", "")? == "playing"
+    assert c4.u64_or("scoreA", 9u64)? == 0u64
+}
+
+test "controller view ids and schema across phases" {
+    // lobby + ui pages
+    let g = game_new(102u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.add_player("p2", "Cara")
+    let v486 = jview(g, "p0")?
+    assert v486 == "lobby"
+    g.set_ui_page("p0", "settings")
+    let v486 = jview(g, "p0")?
+    assert v486 == "settings"
+    g.set_ui_page("p0", "weapons")
+    let v486 = jview(g, "p0")?
+    assert v486 == "weapons"
+    g.set_ui_page("p0", "structures")
+    let v486 = jview(g, "p0")?
+    assert v486 == "structures"
+    g.set_ui_page("p0", "lobby")
+    // 2 humans on team 0, one on team 1
+    g.join_team("p0", 0)
+    g.join_team("p1", 0)
+    g.join_team("p2", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    // active p0; p1 mate; p2 enemy
+    let v486 = jview(g, "p0")?
+    assert v486 == "yourturn"
+    let v486 = jview(g, "p1")?
+    assert v486 == "mateturn"
+    let v486 = jview(g, "p2")?
+    assert v486 == "enemyturn"
+    let v = std.json.Cursor.new(g.controller_view_json("p0"))
+    assert v.bool_or("canKamikaze", false)? == true
+    let expectedWeapon = weapon_def(g.activeWeapon)
+    assert v.str_or("weaponId", "")? == expectedWeapon.id
+    assert v.str_or("weaponName", "")? == expectedWeapon.name
+    assert v.str_or("nickname", "")? == "Alice"
+    assert v.i64_or("team", 9i64)? == 0i64
+    assert v.u64_or("timer", 0u64)? == 25u64
+    // trigger view: choose skyrocket on p0 (keep active player pointer untouched)
+    let ac0 = g.teams[0].chars[g.activeChar]
+    let ac1 = ac0
+    ac1.charIndex = 4u64
+    ac1.weapon = 4u64
+    g.teams[0].chars[g.activeChar] = ac1
+    g.activeWeapon = 4u64
+    assert g.fire_active(45.0, 1.0)
+    g.sounds.clear()
+    g.fx.clear()
+    let v486 = jview(g, "p0")?
+    assert v486 == "trigger"
+    let vt = std.json.Cursor.new(g.controller_view_json("p0"))
+    assert vt.bool_or("canKamikaze", true)? == false
+    assert vt.str_or("weaponId", "")? == "skyrocket"
+    // exhaust taps -> view returns to yourturn
+    assert g.trigger_active()
+    assert g.trigger_active()
+    assert g.trigger_active()
+    let v486 = jview(g, "p0")?
+    assert v486 == "yourturn"
+    // pause reflected
+    g.set_paused(true)
+    let vp = std.json.Cursor.new(g.controller_view_json("p0"))
+    assert vp.bool_or("paused", false)? == true
+    g.set_paused(false)
+    // finish round -> roundended, then match -> gameended (bo5 needs 3)
+    g.blitz_round_wins(3u64)
+    assert g.phase == PHASE_MATCH_END
+    let v486 = jview(g, "p0")?
+    assert v486 == "gameended"
+    let v486 = jview(g, "p2")?
+    assert v486 == "gameended"
+    let ve = std.json.Cursor.new(g.controller_view_json("p2"))
+    assert ve.str_or("winnerText", "")? == "Green wins the match!"
+    assert ve.u64_or("scoreA", 0u64)? == 3u64
+    // quit -> lobby again
+    g.quit_match()
+    let v486 = jview(g, "p0")?
+    assert v486 == "lobby"
+}
+
+/// Force-win n rounds for team 0 (helper for view-phase tests).
+pub fn Game.blitz_round_wins(mut g: Game, n: u64) {
+    let w = 0u64
+    while w < n && g.phase != PHASE_MATCH_END {
+        if g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END {
+            g.next_round()
+        }
+        g.tick_to_ready(200u64)
+        for k in 0..6u64 {
+            if g.teams[1].chars[k].alive { g.kill_char(1u64, k, 0i64, "blast") }
+        }
+        g.end_turn()
+        if g.phase == PHASE_ROUND_END { g.next_round(); g.tick_to_ready(200u64) }
+        w += 1u64
+    }
+}
+
+test "solowaiting view for spectator in solo game" {
+    let g = game_new(103u64)
+    g.add_player("p0", "Alice")
+    g.add_player("spec", "Spec")
+    g.join_team("p0", 0)
+    g.start_solo("p0")
+    let v486 = jview(g, "spec")?
+    assert v486 == "solowaiting"
+    let v486 = jview(g, "p0")?
+    assert v486 == "yourturn"
+}
+
+test "snapshot schema compact rows traj count and fx/sounds drain once" {
+    let g = tk_arena(104u64)
+    // aiming with flamingo: 20 trajectory dots
+    let s0 = g.snapshot_json()
+    jcheck_snapshot(s0)?
+    let c0 = std.json.Cursor.new(s0)
+    let jc486 = jcount(c0.field("traj")?)?
+    assert jc486 == 20u64
+    let b0 = c0.field("bodies")?
+    assert jcount(b0)? > 0u64
+    // first snapshot drained the setup sounds/fx; second has none
+    let s0b = g.snapshot_json()
+    let cb = std.json.Cursor.new(s0b)
+    let jc486 = jcount(cb.field("fx")?)?
+    assert jc486 == 0u64
+    let jc486 = jcount(cb.field("sounds")?)?
+    assert jc486 == 0u64
+    // triples has 15 dots; selflaunch has 7? selflaunch not in aim via weapon table; use drone 20
+    tk_set_weapon(mut g, 5u64, 0u64)
+    let s1 = g.snapshot_json()
+    let c1 = std.json.Cursor.new(s1)
+    let jc486 = jcount(c1.field("traj")?)?
+    assert jc486 == 15u64
+    // fire skyrocket and tick until flight with bullet
+    tk_set_weapon(mut g, 4u64, 0u64)
+    assert g.fire_active(60.0, 1.0)
+    for _ in 0..5 { g.tick() }
+    let s2 = g.snapshot_json()
+    jcheck_snapshot(s2)?
+    let c2 = std.json.Cursor.new(s2)
+    assert c2.str_or("phase", "")? == "flight"
+    assert c2.str_or("weaponId", "")? == "skyrocket"
+    assert c2.str_or("activeCharId", "")? == "chad"
+    assert c2.bool_or("triggerHint", false)? == true
+    assert c2.bool_or("canKamikaze", true)? == false
+    let tp = c2.field("tapPrompt")?
+    let _ = tp.f64_or("x", 0.0)?
+    let _ = tp.f64_or("y", 0.0)?
+    let bl = c2.field("bullets")?
+    assert jcount(bl)? == 1u64
+    let brow = bl.index(0u64)?
+    let jc486 = jcount(brow)?
+    assert jc486 == 6u64
+    let kindIdx = brow.index(0u64)?.as_u64()?
+    assert kindIdx == BK_SKYROCKET
+    let jc486 = jcount(c2.field("traj")?)?
+    assert jc486 == 0u64
+    let fx = c2.field("fx")?
+    let snd = c2.field("sounds")?
+    assert jcount(fx)? >= 1u64
+    assert jcount(snd)? >= 1u64
+    // fx contains muzzle flash kind 5 (7 numbers), sounds has fire sound id
+    let sawMuzzle = false
+    let fit = fx
+    while fit.next_elem()? is .Some(row) {
+        assert jcount(row)? == 7u64
+        if row.index(0u64)?.as_u64()? == 5u64 { sawMuzzle = true }
+    }
+    assert sawMuzzle
+    let sawFire = false
+    let sit = snd
+    while sit.next_elem()? is .Some(row) {
+        let id = row.index(0u64)?.as_str()?
+        if id == "skyrocket_fire" { sawFire = true }
+        let g2 = row.index(1u64)?.as_f64()?
+        let r2 = row.index(2u64)?.as_f64()?
+        assert g2 >= 0.0 && g2 <= 1.0
+        assert r2 >= 0.8 && r2 <= 1.2
+    }
+    assert sawFire
+    // draining: second call has no fx/sounds
+    let s3 = g.snapshot_json()
+    let c3 = std.json.Cursor.new(s3)
+    let jc486 = jcount(c3.field("fx")?)?
+    assert jc486 == 0u64
+    let jc486 = jcount(c3.field("sounds")?)?
+    assert jc486 == 0u64
+}
+
+test "snapshot full battle has chars rows, bodies flags, bullet rows and drain" {
+    let g = tk_arena(105u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -40.0)
+    tk_move_char(mut g, 1u64, 0u64, 20.0, -40.0)
+    tk_set_weapon(mut g, 1u64, 0u64)
+    assert g.fire_active(15.0, 0.6)
+    for _ in 0..40 {
+        g.tick()
+        let s = g.snapshot_json()
+        jcheck_snapshot(s)?
+    }
+    // spawn a fence + run to inspect body flags include bits
+    let s2 = g.snapshot_json()
+    let c2 = std.json.Cursor.new(s2)
+    let chars = c2.field("chars")?
+    assert jcount(chars)? == 2u64
+    let bit = chars
+    while bit.next_elem()? is .Some(row) {
+        assert jcount(row)? == 8u64
+    }
+}
+
+test "loader parses directory index and layout files" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("hoa-layouts")?
+        defer std.test.TempDir.close_quiet(move td)
+        let team = builtin_team_tower_json()
+        let neutral = builtin_neutral_json()
+        std.sys.write_text("${td.path()}/index.json", "{\"team\":[\"test-tower\"],\"neutral\":[\"test-yard\"],\"special\":[]}")?
+        std.sys.write_text("${td.path()}/test-tower.json", team)?
+        std.sys.write_text("${td.path()}/test-yard.json", neutral)?
+        let layouts = load_layouts_dir(td.path())?
+        assert layouts.len() == 2u64
+        assert layouts[0].id == "test-tower" && layouts[0].kind == "team"
+        assert layouts[1].id == "test-yard" && layouts[1].kind == "neutral"
+        assert layouts[0].blocks.len() == 5u64
+        assert layouts[1].crateSpawns.len() == 3u64
+        // register loaded layouts into a game
+        let g = game_new(106u64)
+        g.layouts = layouts
+        g.layoutTeamA = "test-tower"
+        g.layoutTeamB = "test-tower"
+        g.layoutCentral = "test-yard"
+        g.add_player("p0", "A")
+        g.add_player("p1", "B")
+        g.join_team("p0", 0)
+        g.join_team("p1", 1)
+        g.start_game("p0")
+        assert g.teamLayouts[0] == "test-tower"
+        assert g.teamLayouts[1] == "test-tower"
+        // 3 crates spawned from neutral fixtures
+        let crates = 0u64
+        for i in 0..g.world.bodies.len() {
+            if g.world.bodies[i].alive && g.world.bodies[i].crate { crates += 1u64 }
+        }
+        assert crates == 3u64
+        assert g.snapshot_json().contains("\"layout\":\"test-tower\"")
+    }
+}

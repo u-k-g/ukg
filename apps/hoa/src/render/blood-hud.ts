@@ -1,0 +1,1013 @@
+// Blood Mode HUD: black slanted ribbons with rough crimson stamp strips,
+// serif glowing numerals, halftone PiP frame and stamped prompts.
+
+import {
+  CHAR_IDS,
+  MAX_TURN_TIME,
+  TEAM_NAMES,
+  clamp as clampProto,
+  modePennant,
+  type SnapshotMsg,
+} from "../protocol";
+import { BLOOD_COLORS, BLOOD_FONTS } from "../blood-core";
+import {
+  clamp,
+  drawStar,
+  easeOutBack,
+  fillCircle,
+  fillEllipse,
+  fillPoly,
+  fillRoundRect,
+  rgba,
+  strokeLine,
+  type ViewTransform,
+} from "./common";
+import { drawGlow, drawHalftoneOrb, drawRoughEdge, drawStamp, getGlowSprite } from "./blood";
+import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
+import type { LocalDrag } from "./hud";
+
+type Ctx = CanvasRenderingContext2D;
+
+function teamSideLeft(team: number, sidesFlipped: boolean): boolean {
+  const greenLeft = !sidesFlipped;
+  return team === 0 ? greenLeft : !greenLeft;
+}
+
+function teamChars(
+  snap: SnapshotMsg,
+  team: number,
+): Array<{ charId: string; alive: boolean; active: boolean }> {
+  const t = snap.teams?.find((x) => Number(x.team) === team) ?? snap.teams?.[team];
+  return t?.chars ?? [];
+}
+
+function activeCharIndex(snap: SnapshotMsg): number {
+  for (const t of snap.teams ?? []) {
+    if (Number(t.team) !== Number(snap.activeTeam ?? 0)) continue;
+    for (const c of t.chars) {
+      if (c.active) return Math.max(0, CHAR_IDS.indexOf(c.charId));
+    }
+  }
+  if (snap.activeCharId) return Math.max(0, CHAR_IDS.indexOf(snap.activeCharId));
+  return 0;
+}
+
+function strokePoly(
+  ctx: Ctx,
+  pts: ReadonlyArray<readonly [number, number]>,
+  color: string,
+  width: number,
+): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0]![0], pts[0]![1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]![0], pts[i]![1]);
+  ctx.closePath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function glowText(
+  ctx: Ctx,
+  text: string,
+  x: number,
+  y: number,
+  font: string,
+  color: string,
+  glowColor: string,
+  blur: number,
+): void {
+  ctx.save();
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = blur;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function stampedLabel(
+  ctx: Ctx,
+  text: string,
+  cx: number,
+  cy: number,
+  font: string,
+  padX: number,
+  h: number,
+  seed: number,
+): void {
+  ctx.font = font;
+  const tw = ctx.measureText(text).width;
+  const bw = tw + padX * 2;
+  drawStamp(ctx, cx - bw / 2, cy - h / 2, bw, h, BLOOD_COLORS.red, seed, 2);
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = font;
+  ctx.fillStyle = "#0a0a0a";
+  ctx.fillText(text, cx, cy + 1);
+  ctx.restore();
+}
+
+export function drawBloodHud(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  snap: SnapshotMsg,
+  time: number,
+): void {
+  const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
+  const y0 = 14 * k;
+  const flipped = Boolean(snap.sidesFlipped);
+  const scoreA = snap.scoreA ?? 0;
+  const scoreB = snap.scoreB ?? 0;
+  const activeTeam = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
+  const timer = clamp(Number(snap.timer ?? 0), 0, MAX_TURN_TIME);
+
+  ctx.save();
+  ctx.textBaseline = "middle";
+
+  // ---------- Team ribbons + 6 circular portrait badges ----------
+  const innerLeft = w * 0.5 - 178 * k;
+  const ribbonTop = y0 + 2 * k;
+  const ribbonH = 82 * k;
+  for (const team of [0, 1] as const) {
+    const left = teamSideLeft(team, flipped);
+    const inner = innerLeft;
+    const pts: Array<[number, number]> = left
+      ? [
+          [0, ribbonTop + 4 * k],
+          [inner + 24 * k, ribbonTop + 20 * k],
+          [inner - 4 * k, ribbonTop + ribbonH - 4 * k],
+          [0, ribbonTop + ribbonH - 20 * k],
+        ]
+      : [
+          [w, ribbonTop + 4 * k],
+          [w - inner - 24 * k, ribbonTop + 20 * k],
+          [w - inner + 4 * k, ribbonTop + ribbonH - 4 * k],
+          [w, ribbonTop + ribbonH - 20 * k],
+        ];
+    // Shadow lip then near-black ribbon.
+    ctx.save();
+    ctx.translate(0, 5 * k);
+    fillPoly(ctx, pts, "rgba(0,0,0,0.45)");
+    ctx.restore();
+    fillPoly(ctx, pts, BLOOD_COLORS.panel);
+    strokePoly(ctx, pts, "rgba(220,31,58,0.35)", 1.2 * k);
+    // Rough crimson stamp strips along top and bottom slanted edges.
+    if (left) {
+      drawRoughEdge(
+        ctx,
+        pts[0]![0],
+        pts[0]![1] + 1,
+        pts[1]![0],
+        pts[1]![1] + 1,
+        3.2 * k,
+        BLOOD_COLORS.red,
+        team * 2 + 3,
+      );
+      drawRoughEdge(
+        ctx,
+        pts[3]![0],
+        pts[3]![1] - 1,
+        pts[2]![0],
+        pts[2]![1] - 1,
+        3.2 * k,
+        BLOOD_COLORS.red,
+        team * 2 + 4,
+      );
+    } else {
+      drawRoughEdge(
+        ctx,
+        pts[0]![0],
+        pts[0]![1] + 1,
+        pts[1]![0],
+        pts[1]![1] + 1,
+        3.2 * k,
+        BLOOD_COLORS.red,
+        team * 2 + 3,
+      );
+      drawRoughEdge(
+        ctx,
+        pts[3]![0],
+        pts[3]![1] - 1,
+        pts[2]![0],
+        pts[2]![1] - 1,
+        3.2 * k,
+        BLOOD_COLORS.red,
+        team * 2 + 4,
+      );
+    }
+
+    const chars = teamChars(snap, team);
+    const badgeY = ribbonTop + 43 * k;
+    const badgeR = 24 * k;
+    const labelX = left ? 26 * k : w - 26 * k;
+    ctx.textAlign = left ? "left" : "right";
+    ctx.font = `${Math.round(29 * k)}px ${BLOOD_FONTS.display}`;
+    ctx.fillStyle = BLOOD_COLORS.offwhite;
+    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), labelX, badgeY - 12 * k);
+    const aliveCount = chars.filter((c) => c.alive).length;
+    ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
+    ctx.fillStyle = "#c2bbbb";
+    ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 17 * k);
+
+    for (let j = 0; j < 6; j++) {
+      const c = chars[j];
+      const bx = left ? 150 * k + j * 70 * k : w - 150 * k - j * 70 * k;
+      const by = badgeY;
+      if (!c) {
+        ctx.beginPath();
+        ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(0,0,0,0.42)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(227,225,221,0.18)";
+        ctx.lineWidth = 1.6 * k;
+        ctx.stroke();
+        continue;
+      }
+      if (!c.alive) {
+        fillCircle(ctx, bx, by, badgeR, "#050505");
+        ctx.beginPath();
+        ctx.arc(bx, by, badgeR - 1.5 * k, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,64,87,0.55)";
+        ctx.lineWidth = 2 * k;
+        ctx.stroke();
+        drawSkull(ctx, bx, by + 1 * k, badgeR * 0.68, "#f4f0ea");
+        continue;
+      }
+      const charIdx = Math.max(0, CHAR_IDS.indexOf(c.charId));
+      if (c.active) {
+        const pulse = 1 + Math.sin(time * 4.2) * 0.035;
+        drawGlow(ctx, bx, by, (badgeR + 16 * k) * 2.6, BLOOD_COLORS.redBright, 0.8);
+        ctx.beginPath();
+        ctx.arc(bx, by, (badgeR + 6 * k) * pulse, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(BLOOD_COLORS.redBright, 0.32);
+        ctx.fill();
+        fillCircle(ctx, bx, by, badgeR + 4.2 * k, BLOOD_COLORS.redBright);
+        drawHeadPortrait(ctx, charIdx, bx, by, badgeR, {
+          bg: "#3a0d16",
+          ring: "#ffe9e6",
+          ringWidth: 2.2 * k,
+          time,
+          blood: true,
+        });
+      } else {
+        fillCircle(ctx, bx, by, badgeR + 2.5 * k, "rgba(227,225,221,0.55)");
+        drawHeadPortrait(ctx, charIdx, bx, by, badgeR, {
+          bg: "#241014",
+          ring: "#1a1214",
+          ringWidth: 2 * k,
+          time,
+          blood: true,
+        });
+      }
+    }
+
+    // Active player nickname pill near the inner end of the ribbon.
+    if (team === activeTeam && snap.activePlayerName) {
+      const name = String(snap.activePlayerName).toUpperCase().slice(0, 14);
+      ctx.font = `${Math.round(20 * k)}px ${BLOOD_FONTS.display}`;
+      const tw = ctx.measureText(name).width;
+      const pillW = Math.max(82 * k, tw + 32 * k);
+      const pillH = 32 * k;
+      const pillX = left ? inner - 40 * k - pillW : w - inner + 40 * k;
+      const pillY = ribbonTop + 48 * k;
+      fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 6 * k, "rgba(0,0,0,0.4)");
+      fillRoundRect(ctx, pillX, pillY, pillW, pillH, 6 * k, "#0c0c0c");
+      ctx.strokeStyle = BLOOD_COLORS.red;
+      ctx.lineWidth = 1.6 * k;
+      ctx.strokeRect(pillX, pillY, pillW, pillH);
+      ctx.textAlign = "center";
+      ctx.fillStyle = BLOOD_COLORS.offwhite;
+      ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
+    }
+  }
+
+  // ---------- Center pennant: series, serif score, timer bar & triangle ----------
+  const cx = w / 2;
+  const top = y0;
+  const pennantPts: Array<[number, number]> = [
+    [cx - 150 * k, top],
+    [cx + 150 * k, top],
+    [cx + 128 * k, top + 92 * k],
+    [cx + 36 * k, top + 94 * k],
+    [cx, top + 148 * k],
+    [cx - 36 * k, top + 94 * k],
+    [cx - 128 * k, top + 92 * k],
+  ];
+  ctx.save();
+  ctx.translate(0, 6 * k);
+  fillPoly(ctx, pennantPts, "rgba(0,0,0,0.45)");
+  ctx.restore();
+  fillPoly(ctx, pennantPts, "#0b0b0b");
+  strokePoly(ctx, pennantPts, BLOOD_COLORS.red, 2 * k);
+  // Crimson piping accents at the top corners.
+  fillPoly(
+    ctx,
+    [
+      [cx - 150 * k, top],
+      [cx - 132 * k, top],
+      [cx - 115 * k, top + 9 * k],
+      [cx - 150 * k, top + 9 * k],
+    ],
+    BLOOD_COLORS.red,
+  );
+  fillPoly(
+    ctx,
+    [
+      [cx + 150 * k, top],
+      [cx + 132 * k, top],
+      [cx + 115 * k, top + 9 * k],
+      [cx + 150 * k, top + 9 * k],
+    ],
+    BLOOD_COLORS.red,
+  );
+
+  ctx.textAlign = "center";
+  ctx.font = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
+  ctx.fillStyle = "#b8b0b1";
+  ctx.fillText(modePennant(String(snap.mode ?? "bo5")).toUpperCase(), cx, top + 27 * k);
+
+  // Score digits in tall serif with soft crimson phosphor glow.
+  const scoreY = top + 64 * k;
+  const scoreFont = `${Math.round(56 * k)}px ${BLOOD_FONTS.serif}`;
+  ctx.textAlign = "right";
+  glowText(
+    ctx,
+    String(scoreA),
+    cx - 20 * k,
+    scoreY,
+    scoreFont,
+    BLOOD_COLORS.redText,
+    "rgba(255,32,56,0.85)",
+    18 * k,
+  );
+  ctx.textAlign = "center";
+  ctx.font = `${Math.round(40 * k)}px ${BLOOD_FONTS.serif}`;
+  ctx.fillStyle = BLOOD_COLORS.greyDim;
+  ctx.fillText("-", cx, scoreY - 1 * k);
+  ctx.textAlign = "left";
+  glowText(
+    ctx,
+    String(scoreB),
+    cx + 20 * k,
+    scoreY,
+    scoreFont,
+    BLOOD_COLORS.redText,
+    "rgba(255,32,56,0.85)",
+    18 * k,
+  );
+
+  // Timer bar.
+  const barW = 208 * k;
+  const barH = 8 * k;
+  const barX = cx - barW / 2;
+  const barY = top + 86 * k;
+  fillRoundRect(ctx, barX, barY, barW, barH, 2 * k, "#221619");
+  const frac = clamp(timer / MAX_TURN_TIME, 0, 1);
+  if (frac > 0.01) {
+    fillRoundRect(
+      ctx,
+      barX,
+      barY,
+      Math.max(barH, barW * frac),
+      barH,
+      2 * k,
+      timer <= 5 ? BLOOD_COLORS.redText : BLOOD_COLORS.red,
+    );
+  }
+  // Black timer triangle with crimson border.
+  const triY = top + 94 * k;
+  const tri: Array<[number, number]> = [
+    [cx - 38 * k, triY],
+    [cx + 38 * k, triY],
+    [cx, triY + 58 * k],
+  ];
+  fillPoly(ctx, tri, "#080808");
+  strokePoly(ctx, tri, BLOOD_COLORS.red, 2.6 * k);
+  const timerInt = Math.max(0, Math.ceil(timer - 0.001));
+  ctx.textAlign = "center";
+  glowText(
+    ctx,
+    String(timerInt),
+    cx,
+    triY + 24 * k,
+    `${Math.round(36 * k)}px ${BLOOD_FONTS.serif}`,
+    timer <= 5 ? BLOOD_COLORS.redText : BLOOD_COLORS.redBright,
+    "rgba(255,32,56,0.9)",
+    14 * k,
+  );
+  ctx.restore();
+
+  const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
+
+  // ---------- Picture-in-Picture shooter cam ----------
+  if (!isEndPhase && snap.cam?.pip) {
+    drawBloodPip(ctx, w, h, k, snap, time, activeTeam, flipped);
+  }
+
+  // ---------- Banners / tutorial / countdown / prompts ----------
+  ctx.save();
+  ctx.textBaseline = "middle";
+  const banner = !isEndPhase ? snap.banner : null;
+  if (banner && banner.title) {
+    drawBloodBanner(ctx, w, k, banner.title, banner.sub ?? "", String(banner.kind ?? "info"));
+  }
+  if (!isEndPhase && snap.tutorialTitle && (!banner || !banner.title)) {
+    drawBloodTutorial(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", false);
+  } else if (!isEndPhase && snap.tutorialTitle) {
+    drawBloodTutorial(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", true);
+  }
+  if (!isEndPhase && snap.triggerHint) {
+    const pulse = 1 + Math.sin(time * 9) * 0.025;
+    const text = "SPACE / CLICK  —  TAP TO TRIGGER!";
+    const font = `${Math.round(27 * k)}px ${BLOOD_FONTS.display}`;
+    ctx.font = font;
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 64 * k;
+    const bh = 48 * k;
+    const bx = cx - bw / 2;
+    const by = h - 58 * k - bh / 2;
+    ctx.save();
+    ctx.translate(cx, by + bh / 2);
+    ctx.scale(pulse, pulse);
+    ctx.translate(-cx, -(by + bh / 2));
+    fillRoundRect(ctx, bx + 4 * k, by + 5 * k, bw, bh, 6 * k, "rgba(0,0,0,0.4)");
+    drawStamp(ctx, bx, by, bw, bh, BLOOD_COLORS.red, 21, 2.4);
+    ctx.textAlign = "center";
+    ctx.font = font;
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillText(text, cx, by + bh / 2 + 1 * k);
+    ctx.restore();
+  } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
+    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
+    ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
+    const tw = ctx.measureText(text).width;
+    fillRoundRect(ctx, cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
+    ctx.strokeStyle = "rgba(220,31,58,0.65)";
+    ctx.lineWidth = 1.2 * k;
+    ctx.strokeRect(cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k);
+    ctx.textAlign = "center";
+    ctx.fillStyle = BLOOD_COLORS.offwhite;
+    ctx.fillText(text, cx, h - 26 * k);
+  }
+  ctx.restore();
+
+  // ---------- Countdown overlay ----------
+  if (!isEndPhase && snap.phase === "countdown" && (snap.countdown ?? 0) > 0) {
+    drawBloodCountdown(ctx, w, h, k, snap);
+  }
+
+  if (snap.paused) {
+    ctx.save();
+    ctx.fillStyle = "rgba(9,9,9,0.68)";
+    ctx.fillRect(0, 0, w, h);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    const text = "PAUSED";
+    ctx.font = `${Math.round(112 * k)}px ${BLOOD_FONTS.display}`;
+    ctx.strokeStyle = "#050505";
+    ctx.lineWidth = 12 * k;
+    ctx.strokeText(text, w / 2, h / 2);
+    glowText(ctx, text, w / 2, h / 2, ctx.font, BLOOD_COLORS.red, "rgba(255,32,56,0.8)", 18 * k);
+    ctx.restore();
+  }
+  void clampProto;
+}
+
+function drawBloodBanner(
+  ctx: Ctx,
+  w: number,
+  k: number,
+  title: string,
+  sub: string,
+  kind: string,
+): void {
+  const winner = kind === "winner";
+  const titleFont = winner
+    ? `${Math.round(54 * k)}px ${BLOOD_FONTS.serif}`
+    : `${Math.round(42 * k)}px ${BLOOD_FONTS.display}`;
+  const subFont = `700 ${Math.round(16 * k)}px ${BLOOD_FONTS.mono}`;
+  ctx.font = titleFont;
+  const tw = ctx.measureText(title).width;
+  let sw = 0;
+  if (sub) {
+    ctx.font = subFont;
+    sw = ctx.measureText(sub).width;
+  }
+  const bw = Math.max(340 * k, Math.max(tw, sw) + 104 * k);
+  const bh = sub ? 116 * k : 86 * k;
+  const bx = w / 2 - bw / 2;
+  const by = 172 * k;
+  fillRoundRect(ctx, bx + 6 * k, by + 7 * k, bw, bh, 8 * k, "rgba(0,0,0,0.4)");
+  if (winner) {
+    drawStamp(ctx, bx, by, bw, bh, "#0c0c0c", 31, 3);
+    ctx.save();
+    ctx.strokeStyle = "rgba(220,31,58,0.85)";
+    ctx.lineWidth = 1.5 * k;
+    ctx.strokeRect(bx + 9 * k, by + 9 * k, bw - 18 * k, bh - 18 * k);
+    ctx.restore();
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    glowText(
+      ctx,
+      title,
+      w / 2,
+      by + (sub ? 46 * k : bh / 2 + 2 * k),
+      titleFont,
+      BLOOD_COLORS.redBright,
+      "rgba(255,32,56,0.85)",
+      18 * k,
+    );
+    if (sub) {
+      ctx.font = subFont;
+      ctx.fillStyle = BLOOD_COLORS.offwhite;
+      ctx.fillText(sub, w / 2, by + 87 * k);
+    }
+    ctx.restore();
+  } else {
+    drawStamp(ctx, bx, by, bw, bh, BLOOD_COLORS.red, 31, 3);
+    // Decorative off-white star accents.
+    drawStar(ctx, bx + bw - 34 * k, by + 24 * k, 11 * k, 5 * k, 5, "#0a0a0a");
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = titleFont;
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillText(title, w / 2, by + (sub ? 45 * k : bh / 2 + 2 * k));
+    if (sub) {
+      ctx.font = subFont;
+      ctx.fillStyle = BLOOD_COLORS.offwhite;
+      ctx.fillText(sub, w / 2, by + 86 * k);
+    }
+    ctx.restore();
+  }
+}
+
+function drawBloodTutorial(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  k: number,
+  title: string,
+  text: string,
+  compact: boolean,
+): void {
+  const bw = 540 * k;
+  const bh = 68 * k;
+  const bx = w / 2 - bw / 2;
+  const by = compact ? h - 126 * k : 190 * k;
+  fillRoundRect(ctx, bx + 4 * k, by + 5 * k, bw, bh, 4 * k, "rgba(0,0,0,0.4)");
+  fillRoundRect(ctx, bx, by, bw, bh, 4 * k, "#0e0e0e");
+  ctx.strokeStyle = "rgba(220,31,58,0.7)";
+  ctx.lineWidth = 1.5 * k;
+  ctx.strokeRect(bx, by, bw, bh);
+  drawRoughEdge(ctx, bx + 4 * k, by + 1.5, bx + bw - 4 * k, by + 1.5, 3 * k, BLOOD_COLORS.red, 71);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `${Math.round(23 * k)}px ${BLOOD_FONTS.display}`;
+  ctx.fillStyle = BLOOD_COLORS.redBright;
+  ctx.fillText(title, w / 2, by + 24 * k);
+  ctx.font = `700 ${Math.round(13.5 * k)}px ${BLOOD_FONTS.mono}`;
+  ctx.fillStyle = BLOOD_COLORS.offwhite;
+  ctx.fillText(text, w / 2, by + 47 * k);
+}
+
+function drawBloodCountdown(ctx: Ctx, w: number, h: number, k: number, snap: SnapshotMsg): void {
+  const countdown = Number(snap.countdown ?? 0);
+  const round = Number(snap.round ?? 1);
+  const num = Math.max(1, Math.ceil(countdown));
+  const frac = countdown - Math.floor(countdown);
+  const pop = 0.85 + 0.25 * (1 - easeOutBack(1 - frac));
+  const cx = w / 2;
+  const cy = h * 0.36;
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  // Round title in a rough red stamp box with black uppercase display text.
+  stampedLabel(
+    ctx,
+    `ROUND ${round}`,
+    cx,
+    cy - 66 * k,
+    `${Math.round(62 * k)}px ${BLOOD_FONTS.display}`,
+    28 * k,
+    72 * k,
+    81,
+  );
+  // Huge glowing serif countdown numeral.
+  ctx.save();
+  ctx.translate(cx, cy + 38 * k);
+  ctx.scale(pop, pop);
+  ctx.font = `${Math.round(182 * k)}px ${BLOOD_FONTS.serif}`;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#2a080e";
+  ctx.lineWidth = 10 * k;
+  ctx.strokeText(String(num), 0, 0);
+  ctx.shadowColor = "rgba(255,32,56,0.9)";
+  ctx.shadowBlur = 32 * k;
+  ctx.fillStyle = BLOOD_COLORS.redBright;
+  ctx.fillText(String(num), 0, 0);
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawBloodPip(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  k: number,
+  snap: SnapshotMsg,
+  time: number,
+  activeTeam: number,
+  flipped: boolean,
+): void {
+  const width = clamp(w * 0.175, 230, 400);
+  const height = Math.round(width * 0.6);
+  const signH = Math.round(40 * k);
+  const left = teamSideLeft(activeTeam, flipped);
+  const x = left ? 22 * k : w - width - 22 * k;
+  const y = 106 * k;
+  const charIdx = activeCharIndex(snap);
+  const aim = snap.activeAim;
+  const aimAngle = aim ? Number(aim.angle) : 35;
+  const facing = Math.cos((aimAngle * Math.PI) / 180) >= 0 ? 1 : -1;
+
+  ctx.save();
+  // Frame drop shadow.
+  fillRoundRect(
+    ctx,
+    x + 5 * k,
+    y + 6 * k,
+    width + 16 * k,
+    height + 16 * k,
+    8 * k,
+    "rgba(0,0,0,0.4)",
+  );
+  // Rough crimson border frame.
+  drawStamp(ctx, x - 8 * k, y - 8 * k, width + 16 * k, height + 16 * k, BLOOD_COLORS.red, 41, 3.2);
+  // Inner clip.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+  // Pitch-black PiP ground with crimson glow pool.
+  ctx.fillStyle = "#0a0a0a";
+  ctx.fillRect(x, y, width, height);
+  const pool = ctx.createRadialGradient(
+    x + width * 0.5,
+    y + height * 0.62,
+    height * 0.04,
+    x + width * 0.5,
+    y + height * 0.62,
+    height * 0.85,
+  );
+  pool.addColorStop(0, "rgba(220,31,58,0.42)");
+  pool.addColorStop(0.6, "rgba(220,31,58,0.14)");
+  pool.addColorStop(1, "rgba(220,31,58,0)");
+  ctx.fillStyle = pool;
+  ctx.fillRect(x, y, width, height);
+  // Halftone crimson moon.
+  drawHalftoneOrb(ctx, x + width * 0.78, y + height * 0.22, height * 0.36, 0, 0.95);
+  // Black skyline silhouettes.
+  const skyY = y + height * 0.82;
+  for (let i = 0; i < 5; i++) {
+    const bhx = x + width * (0.08 + i * 0.2);
+    const bhW = width * 0.14;
+    const bhH = height * (0.1 + (i % 2) * 0.06);
+    ctx.fillStyle = BLOOD_COLORS.silhouette;
+    ctx.fillRect(bhx, skyY - bhH, bhW, bhH);
+    fillPoly(
+      ctx,
+      [
+        [bhx - 4 * k, skyY - bhH],
+        [bhx + bhW / 2, skyY - bhH - height * 0.08],
+        [bhx + bhW + 4 * k, skyY - bhH],
+      ],
+      BLOOD_COLORS.silhouette,
+    );
+  }
+  // Ground strip + crimson rim line.
+  ctx.fillStyle = BLOOD_COLORS.ground;
+  ctx.fillRect(x, skyY, width, height - (skyY - y));
+  ctx.fillStyle = BLOOD_COLORS.red;
+  ctx.fillRect(x, skyY - 1.5 * k, width, 2.4 * k);
+
+  // Dotted arc hint: hollow crimson rings.
+  const ox = x + width * 0.52;
+  const oy = y + height * 0.54;
+  const tx = x + width * 0.83;
+  const ty = y + height * 0.31;
+  for (let i = 1; i <= 6; i++) {
+    const u = i / 6;
+    const px = ox + (tx - ox) * u;
+    const py = oy + (ty - oy) * u - Math.sin(u * Math.PI) * height * 0.12;
+    ctx.beginPath();
+    ctx.arc(px, py, 3.8 * k, 0, Math.PI * 2);
+    ctx.strokeStyle = i % 2 === 0 ? BLOOD_COLORS.redBright : BLOOD_COLORS.red;
+    ctx.lineWidth = 1.8 * k;
+    ctx.stroke();
+  }
+  // Neighbor in blood palette (active, crimson irises).
+  const charH = height * 1.16;
+  drawCharacter(ctx, charIdx, {
+    x: x + width * 0.31,
+    y: y + height * 0.57,
+    heightWorld: 2.0,
+    pxPerWorld: charH / 2,
+    angleDeg: 0,
+    facing,
+    stateIndex: 1,
+    time,
+    lookAngleDeg: aimAngle,
+    blood: true,
+    active: true,
+  });
+  // Launcher prop.
+  drawLauncher(
+    ctx,
+    String(snap.weaponId ?? "flamingo"),
+    x + width * 0.56,
+    y + height * 0.5,
+    aimAngle,
+    height / 4.4,
+    time,
+    true,
+  );
+  // Red target reticle.
+  const pulse = 1 + Math.sin(time * 5) * 0.08;
+  ctx.strokeStyle = BLOOD_COLORS.redBright;
+  ctx.lineWidth = 2.6 * k;
+  ctx.beginPath();
+  ctx.arc(tx, ty, 16 * k * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = BLOOD_COLORS.red;
+  ctx.lineWidth = 2.2 * k;
+  ctx.beginPath();
+  ctx.arc(tx, ty, 9.5 * k * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+  fillCircle(ctx, tx, ty, 3.2 * k, BLOOD_COLORS.redBright);
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    strokeLine(
+      ctx,
+      tx + dx * 12 * k * pulse,
+      ty + dy * 12 * k * pulse,
+      tx + dx * 23 * k * pulse,
+      ty + dy * 23 * k * pulse,
+      BLOOD_COLORS.redBright,
+      2.6 * k,
+    );
+  }
+  // Active player name tag: dark pill with crimson hairline.
+  const name = String(snap.activePlayerName ?? "PLAYER")
+    .toUpperCase()
+    .slice(0, 12);
+  ctx.font = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
+  const nw = ctx.measureText(name).width + 24 * k;
+  fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 26 * k, 4 * k, "#0c0c0c");
+  ctx.strokeStyle = BLOOD_COLORS.red;
+  ctx.lineWidth = 1.4 * k;
+  ctx.strokeRect(x + 10 * k, y + 10 * k, nw, 26 * k);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = BLOOD_COLORS.offwhite;
+  ctx.fillText(name, x + 10 * k + nw / 2, y + 23.5 * k);
+  ctx.restore();
+
+  // Bottom sign: rough red stamp bar with black bold uppercase mono weapon name.
+  const sx = x - 2 * k;
+  const sy = y + height - 2 * k;
+  const sw = width + 4 * k;
+  fillRoundRect(ctx, sx + 3 * k, sy + 5 * k, sw, signH, 4 * k, "rgba(0,0,0,0.4)");
+  drawStamp(ctx, sx, sy, sw, signH, BLOOD_COLORS.red, 51, 2.6);
+  const wname = String(snap.weaponName ?? "").toUpperCase();
+  let fontSize = Math.round(23 * k);
+  ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+  while (ctx.measureText(wname).width > sw - 34 * k && fontSize > 11) {
+    fontSize -= 1;
+    ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#0a0a0a";
+  ctx.fillText(wname, sx + sw / 2, sy + signH / 2 + 1 * k);
+  ctx.restore();
+  void getGlowSprite;
+}
+
+// ---------- World-space overlays (blood) ----------
+
+export function drawBloodAimAndTraj(
+  ctx: Ctx,
+  t: ViewTransform,
+  snap: SnapshotMsg,
+  time: number,
+  localDrag?: LocalDrag | null,
+): void {
+  const aim = snap.activeAim;
+  const traj = snap.traj ?? [];
+  const red = BLOOD_COLORS.redBright;
+  if (aim && aim.visible) {
+    if (traj.length > 0) {
+      for (let i = 0; i < traj.length; i++) {
+        const p = traj[i]!;
+        if (!Array.isArray(p) || p.length < 2) continue;
+        const u = i / Math.max(1, traj.length - 1);
+        const rad = clamp(7.5 - u * 3.6, 2.8, 8) * Math.max(0.8, t.scale / 14);
+        const pulse = 1 + Math.sin(time * 5 - i * 0.5) * 0.08;
+        ctx.beginPath();
+        ctx.arc(t.sx(Number(p[0])), t.sy(Number(p[1])), rad * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(red, 0.95 - u * 0.35);
+        ctx.lineWidth = Math.max(1.8, 2.6 * (t.scale / 14));
+        ctx.stroke();
+      }
+    }
+    const rad = (Number(aim.angle) * Math.PI) / 180;
+    const originX = Number(aim.x);
+    const originY = Number(aim.y);
+    const len = 3.6 + clamp(Number(aim.power), 0, 1) * 6.2;
+    const x0 = t.sx(originX);
+    const y0 = t.sy(originY);
+    const x1 = t.sx(originX + Math.cos(rad) * len);
+    const y1 = t.sy(originY + Math.sin(rad) * len);
+    const scaleK = clamp(t.scale / 14, 0.7, 1.4);
+    // Dashed crimson aim line with dark ink casing.
+    ctx.save();
+    ctx.setLineDash([10 * scaleK, 8 * scaleK]);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.strokeStyle = "#160709";
+    ctx.lineWidth = 6.5 * scaleK;
+    ctx.stroke();
+    ctx.strokeStyle = red;
+    ctx.lineWidth = 3.4 * scaleK;
+    ctx.stroke();
+    ctx.restore();
+    // Start ring.
+    ctx.beginPath();
+    ctx.arc(x0, y0, 9 * scaleK, 0, Math.PI * 2);
+    ctx.fillStyle = rgba(red, 0.28);
+    ctx.fill();
+    ctx.strokeStyle = red;
+    ctx.lineWidth = 2.8 * scaleK;
+    ctx.stroke();
+    // Knob.
+    const knobR = 12 * scaleK;
+    drawGlow(ctx, x1, y1, knobR * 5, red, 0.6);
+    fillCircle(ctx, x1, y1, knobR + 3 * scaleK, red);
+    fillCircle(ctx, x1, y1, knobR, "#0a0a0a");
+    ctx.beginPath();
+    ctx.arc(x1, y1, knobR * 0.62, 0, Math.PI * 2);
+    ctx.strokeStyle = red;
+    ctx.lineWidth = 2.2 * scaleK;
+    ctx.stroke();
+    fillCircle(ctx, x1, y1, knobR * 0.3, red);
+  }
+  if (localDrag) {
+    const scaleK = clamp(t.scale / 14, 0.7, 1.4);
+    const col = localDrag.cancelled ? BLOOD_COLORS.offwhite : red;
+    // Cancel threshold ring.
+    ctx.beginPath();
+    ctx.arc(localDrag.x0, localDrag.y0, 20, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(227,225,221,0.75)";
+    ctx.lineWidth = 3.4 * scaleK;
+    ctx.stroke();
+    ctx.strokeStyle = rgba(col, 0.95);
+    ctx.lineWidth = 2.2 * scaleK;
+    ctx.stroke();
+    ctx.save();
+    ctx.setLineDash([9 * scaleK, 8 * scaleK]);
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#160709";
+    ctx.lineWidth = 8 * scaleK;
+    ctx.beginPath();
+    ctx.moveTo(localDrag.x0, localDrag.y0);
+    ctx.lineTo(localDrag.x1, localDrag.y1);
+    ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4.4 * scaleK;
+    ctx.beginPath();
+    ctx.moveTo(localDrag.x0, localDrag.y0);
+    ctx.lineTo(localDrag.x1, localDrag.y1);
+    ctx.stroke();
+    ctx.restore();
+    fillCircle(ctx, localDrag.x1, localDrag.y1, 13 * scaleK, "#0a0a0a");
+    ctx.beginPath();
+    ctx.arc(localDrag.x1, localDrag.y1, 13 * scaleK, 0, Math.PI * 2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3.6 * scaleK;
+    ctx.stroke();
+    fillCircle(ctx, localDrag.x1, localDrag.y1, 4.5 * scaleK, col);
+    if (localDrag.cancelled) {
+      strokeLine(
+        ctx,
+        localDrag.x1 - 7,
+        localDrag.y1 - 7,
+        localDrag.x1 + 7,
+        localDrag.y1 + 7,
+        BLOOD_COLORS.offwhite,
+        3.2,
+      );
+      strokeLine(
+        ctx,
+        localDrag.x1 + 7,
+        localDrag.y1 - 7,
+        localDrag.x1 - 7,
+        localDrag.y1 + 7,
+        BLOOD_COLORS.offwhite,
+        3.2,
+      );
+    }
+  }
+}
+
+export function drawBloodWorldPrompts(
+  ctx: Ctx,
+  t: ViewTransform,
+  snap: SnapshotMsg,
+  time: number,
+): void {
+  const scaleK = clamp(t.scale / 14, 0.72, 1.5);
+  const hz = snap.hazardTurns;
+  if (hz) {
+    const x = t.sx(Number(hz.x));
+    const y = t.sy(Number(hz.y));
+    const pulse = 1 + Math.sin(time * 6) * 0.05;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pulse, pulse);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    const numFont = `${Math.round(68 * scaleK)}px ${BLOOD_FONTS.serif}`;
+    ctx.font = numFont;
+    ctx.strokeStyle = "#0a0506";
+    ctx.lineWidth = 10 * scaleK;
+    ctx.strokeText(String(hz.turns), 0, 0);
+    glowText(
+      ctx,
+      String(hz.turns),
+      0,
+      0,
+      numFont,
+      BLOOD_COLORS.redBright,
+      "rgba(255,32,56,0.9)",
+      16 * scaleK,
+    );
+    stampedLabel(
+      ctx,
+      "TURNS",
+      0,
+      42 * scaleK,
+      `700 ${Math.round(13 * scaleK)}px ${BLOOD_FONTS.mono}`,
+      10 * scaleK,
+      22 * scaleK,
+      91,
+    );
+    ctx.restore();
+  }
+  const tp = snap.tapPrompt;
+  if (tp) {
+    const x = t.sx(Number(tp.x));
+    const y = t.sy(Number(tp.y));
+    const bounce = Math.abs(Math.sin(time * 6.2)) * 12 * scaleK;
+    const bw = 104 * scaleK;
+    const bh = 56 * scaleK;
+    const bx = x - bw / 2;
+    const by = y - bh - 18 * scaleK - bounce;
+    ctx.save();
+    ctx.translate(x, by + bh + bounce);
+    ctx.rotate(Math.sin(time * 4) * 0.05);
+    ctx.translate(-x, -(by + bh + bounce));
+    // Dark shadow + tail.
+    fillRoundRect(ctx, bx + 4 * scaleK, by + 5 * scaleK, bw, bh, 6 * scaleK, "rgba(0,0,0,0.4)");
+    fillPoly(
+      ctx,
+      [
+        [x - 13 * scaleK, by + bh - 2],
+        [x + 13 * scaleK, by + bh - 2],
+        [x + 2 * scaleK, by + bh + 20 * scaleK + bounce * 0.4],
+      ],
+      BLOOD_COLORS.red,
+    );
+    drawStamp(ctx, bx, by, bw, bh, BLOOD_COLORS.red, 61, 2.6);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `${Math.round(38 * scaleK)}px ${BLOOD_FONTS.display}`;
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillText("TAP!", x, by + bh / 2 + 2 * scaleK);
+    ctx.restore();
+  }
+  void fillEllipse;
+}

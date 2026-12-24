@@ -1,0 +1,189 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// Shared unit-test helpers (test-only kit, harmless public functions)
+// ---------------------------------------------------------------------------
+
+priv fn tk_clear_io(mut g: Game) {
+    g.fx.clear()
+    g.sounds.clear()
+}
+
+/// Clean flat arena: static foundation floor + 6 chars per team standing on it, team 0 slot 0 begins aiming.
+priv fn tk_arena(seed: u64) -> Game {
+    let g = game_new(seed)
+    g.set_mode("bo3")
+    g.add_player("p0", "P0")
+    g.add_player("p1", "P1")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.world = world_new()
+    g.bullets = []
+    g.effects = []
+    g.storms = []
+    g.fx = []
+    g.sounds = []
+    g.hasRig = false
+    g.rigActive = false
+    g.rigBid = 0u32
+    for t in 0..2u64 { g.teams[t] = team_state_new() }
+    g.world.spawn(Body { x: 0.0, y: -42.8, w: 240.0, h: 2.0, shape: SHAPE_BOX, flags: FLAG_STATIC, kinematic: true, invMass: 0.0, friction: 0.7, matIndex: 8, hp: 5000000.0, maxHp: 5000000.0, invulnerable: true, role: ROLE_BLOCK, rayBlock: true })
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let ci = k
+            let def = character_def(ci)
+            let x = if t == 0u64 { -46.0 + k.to_f64() * 2.4 } else { 46.0 - k.to_f64() * 2.4 }
+            let y = -41.8 + def.height * 0.5 + 0.02
+            let bid = g.world.spawn(Body { x, y, w: def.width, h: def.height, shape: SHAPE_BOX, mass: 0.2, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.05, friction: 0.5, restitution: 0.0, role: ROLE_CHAR, rayBlock: false, charIdx: ci, charSlot: k, team: t.to_i64() })
+            let facing = if t == 0u64 { 1.0 } else { -1.0 }
+            g.teams[t].chars[k] = Char { charIndex: ci, alive: true, state: STATE_IDLE, stateTimer: 0.0, bid, facing, kamikazeUsed: false, spawnIdx: k, weapon: ci }
+        }
+    }
+    g.phase = PHASE_PLAYING
+    g.round = 1u64
+    g.scoreA = 0u64
+    g.scoreB = 0u64
+    g.teams[0].charPtr = 5u64
+    g.begin_turn(0u64)
+    g.fx.clear()
+    g.sounds.clear()
+    g
+}
+
+/// Keep only team 0 slot 0 alive (remove other characters' bodies and mark them dead).
+priv fn tk_only_shooter(mut g: Game) {
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            if t == 0u64 && k == 0u64 { continue }
+            let c = g.teams[t].chars[k]
+            g.world.remove_body(c.bid)
+            let c2 = c
+            c2.alive = false
+            c2.state = STATE_DEAD
+            g.teams[t].chars[k] = c2
+        }
+    }
+    g.teams[0].aliveCount = 1u64
+    g.teams[1].aliveCount = 0u64
+}
+
+/// Keep only both teams' slot 0 alive (team 0 slot 0 = shooter, team 1 slot 0 = target dummy).
+priv fn tk_two_chars(mut g: Game) {
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            if k == 0u64 { continue }
+            let c = g.teams[t].chars[k]
+            g.world.remove_body(c.bid)
+            let c2 = c
+            c2.alive = false
+            c2.state = STATE_DEAD
+            g.teams[t].chars[k] = c2
+        }
+    }
+    g.teams[0].aliveCount = 1u64
+    g.teams[1].aliveCount = 1u64
+}
+
+priv fn tk_move_char(mut g: Game, team: u64, slot: u64, x: f64, y: f64) {
+    let c = g.teams[team].chars[slot]
+    let idx = g.world.find(c.bid)
+    if idx < 0 { return }
+    let iu = idx.to_u64()
+    let b = g.world.bodies[iu]
+    b.x = x
+    b.y = y
+    b.px = x
+    b.py = y
+    b.vx = 0.0
+    b.vy = 0.0
+    b.angle = 0.0
+    b.angVel = 0.0
+    g.world.bodies[iu] = b
+}
+
+priv fn tk_set_weapon(mut g: Game, weaponIdx: u64, team: u64) {
+    let ci = weaponIdx
+    let c = g.teams[team].chars[0]
+    let c2 = c
+    c2.charIndex = ci
+    c2.weapon = ci
+    g.teams[team].chars[0] = c2
+    g.teams[team].charPtr = 5u64
+    g.activeChar = 0u64
+    g.begin_turn(team)
+    g.fx.clear()
+    g.sounds.clear()
+}
+
+priv fn tk_block(x: f64, y: f64, w: f64, h: f64, matIdx: u64) -> Body {
+    let m = material_def(matIdx)
+    Body {
+        x,
+        y,
+        w,
+        h,
+        shape: SHAPE_BOX,
+        mass: m.mass,
+        gravityScale: 1.0,
+        linDrag: m.linDrag,
+        angDrag: m.angDrag,
+        friction: 0.7,
+        restitution: 0.0,
+        matIndex: matIdx,
+        hp: m.hp,
+        maxHp: m.hp,
+        invulnerable: m.invulnerable,
+        role: ROLE_BLOCK,
+        flags: if m.invulnerable { FLAG_STATIC } else { 0u64 },
+        kinematic: m.invulnerable,
+        rayBlock: true,
+    }
+}
+
+priv fn tk_static_block(x: f64, y: f64, w: f64, h: f64, matIdx: u64) -> Body {
+    let b = tk_block(x, y, w, h, matIdx)
+    let nb = b
+    nb.flags = FLAG_STATIC
+    nb.kinematic = true
+    nb.gravityScale = 0.0
+    nb.invMass = 0.0
+    nb
+}
+
+priv fn tk_count_sounds(g: Game, id: str) -> u64 {
+    let n: u64 = 0
+    for s in g.sounds {
+        if s.id == id { n += 1u64 }
+    }
+    n
+}
+
+priv fn tk_has_sound(g: Game, id: str) -> bool {
+    for s in g.sounds {
+        if s.id == id { return true }
+    }
+    false
+}
+
+priv fn tk_sounds_has_prefix(g: Game, prefix: str) -> bool {
+    for s in g.sounds {
+        if s.id.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Tick once and return (and clear) the tick's sound rows.
+priv fn tk_tick_collect(mut g: Game) -> Vec<SoundRow> {
+    g.tick()
+    std.mem.take(mut g.sounds)
+}
+
+priv fn tk_run_until_not_flight(mut g: Game, maxTicks: u64) -> u64 {
+    let n: u64 = 0
+    while n < maxTicks && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) && g.phase == PHASE_PLAYING {
+        g.tick()
+        n += 1u64
+    }
+    n
+}

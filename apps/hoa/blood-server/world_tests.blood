@@ -1,0 +1,336 @@
+namespace hoa
+
+priv fn wl_simple_layout(id: str, spawns: Vec<Vec<str>>) -> Layout {
+    let l = empty_layout()
+    l.id = id.clone()
+    l.name = id.clone()
+    l.kind = "team"
+    l.blockCount = 1u64
+    l.blocks.push(LayoutBlock { mat: 8u64, x: 0.0, y: 0.5, w: 30.0, h: 1.0, angle: 0.0, fixed: true })
+    for sp in spawns {
+        let p = LayoutSpawn { x: -10.0 + l.spawnPoints.len().to_f64() * 4.0, y: 2.6, chars: sp.clone() }
+        l.spawnPoints.push(p)
+    }
+    l.hasTrampoline = true
+    l.trampAx = -9.0
+    l.trampAy = 8.0
+    l.trampBx = 9.0
+    l.trampBy = 8.0
+    l
+}
+
+test "prng deterministic sequences and range" {
+    let a = rng_new(42u64)
+    let b = rng_new(42u64)
+    let c = rng_new(43u64)
+    let diff = false
+    for _ in 0..50 {
+        let x = a.next_u32()
+        let y = b.next_u32()
+        let z = c.next_u32()
+        assert x == y
+        if x != z { diff = true }
+    }
+    assert diff
+    let u1 = rng_new(7u64)
+    let u2 = rng_new(7u64)
+    for _ in 0..30 {
+        let v = u1.unit()
+        assert v == u2.unit()
+        assert v >= 0.0 && v < 1.0
+    }
+    let r = rng_new(9u64)
+    for _ in 0..100 {
+        let k = r.below(5u64)
+        assert k < 5u64
+        let d = r.range_u(6u64, 12u64)
+        assert d >= 6u64 && d <= 12u64
+    }
+}
+
+test "game determinism identical seeds produce identical snapshots" {
+    let g1 = game_new(2024u64)
+    let g2 = game_new(2024u64)
+    g1.add_player("spec", "Spec")
+    g2.add_player("spec", "Spec")
+    g1.begin_match()
+    g2.begin_match()
+    for k in 0..60u64 {
+        for _ in 0..25 { g1.tick(); g2.tick() }
+        let s1 = g1.snapshot_json()
+        let s2 = g2.snapshot_json()
+        assert s1 == s2
+        let _ = k
+    }
+}
+
+test "materials table exact canonical values" {
+    let ids: Vec<str> = material_ids()
+    assert ids.len() == 9u64
+    assert ids[0] == "thatch" && ids[1] == "shrub" && ids[2] == "furniture" && ids[3] == "lumber"
+    assert ids[4] == "brick" && ids[5] == "concrete" && ids[6] == "pumice" && ids[7] == "granite" && ids[8] == "foundation"
+    let expectMass: [f64; 9] = [0.4, 0.4, 1.0, 3.0, 6.0, 10.0, 5.0, 500.0, 10.0]
+    let expectHp: [f64; 9] = [10.0, 10.0, 1.0, 80.0, 120.0, 220.0, 120.0, 5000000.0, 5000000.0]
+    let expectJb: [f64; 9] = [900.0, 700.0, 700.0, 900.0, 1200.0, 1500.0, 1500.0, 1500.0, 1500000.0]
+    let expectLd: [f64; 9] = [0.05, 0.0, 0.0, 0.05, 0.25, 0.4, 0.8, 0.0, 0.0]
+    let expectAd: [f64; 9] = [0.0, 0.07, 0.07, 0.07, 0.45, 0.6, 0.4, 0.025, 0.025]
+    for i in 0..9u64 {
+        let m = material_def(i)
+        assert m.index == i
+        assert m.id == ids[i]
+        assert m.mass == expectMass[i]
+        assert m.hp == expectHp[i]
+        assert m.linDrag == expectLd[i]
+        assert m.angDrag == expectAd[i]
+        assert m.jointBreak == expectJb[i]
+        assert m.invulnerable == (i == 8u64)
+        assert material_index(m.id) == i.to_i64()
+    }
+    assert material_def(3u64).breakSound == "break_wood"
+    assert material_def(6u64).breakSound == "break_foam"
+}
+
+test "characters table exact canonical order and defaults" {
+    assert CHAR_COUNT == 9u64
+    let ids: [str; 9] = ["betty", "ron", "hank", "pete", "chad", "mort", "nora", "gus", "twins"]
+    let names: [str; 9] = ["Betty", "Ron", "Hank", "Pete", "Chad", "Mort", "Nora", "Gus", "The Twins"]
+    let weapons: [str; 9] = ["flamingo", "leafblower", "boulder", "citation", "skyrocket", "triples", "granola", "squirrel", "drone"]
+    let hs: [f64; 9] = [2.0, 2.3, 3.2, 1.65, 2.2, 2.5, 2.1, 2.2, 2.0]
+    let ws: [f64; 9] = [1.1, 1.3, 1.8, 1.05, 1.2, 1.35, 1.25, 1.3, 1.4]
+    for i in 0..9u64 {
+        let c = character_def(i)
+        assert c.index == i
+        assert c.id == ids[i]
+        assert c.name == names[i]
+        assert c.weaponId == weapons[i]
+        assert c.weaponIndex == i
+        assert c.height == hs[i]
+        assert c.width == ws[i]
+        assert character_index(c.id) == i.to_i64()
+        assert c.bio.len() > 0u64
+    }
+    assert character_index("nobody") == -1i64
+    assert weapon_def(0u64).name == "Flamingo Fling"
+    assert weapon_def(9u64).id == "selflaunch"
+    assert weapon_def(9u64).name == "Lawn Chair Launch"
+}
+
+test "weapon and bullet tables exact signature numbers" {
+    assert weapon_ids().len() == 9u64
+    let w0 = weapon_def(0u64)
+    assert w0.minPower == 0.0 && w0.maxPower == 80.0 && w0.torque == 35.0 && w0.dots == 20u64 && w0.predTime == 1.0 && w0.fingerOffset == 6.5
+    let w3 = weapon_def(3u64)
+    assert w3.minPower == 74.0 && w3.maxPower == 75.0
+    let w4 = weapon_def(4u64)
+    assert w4.minPower == 50.0 && w4.maxPower == 50.0 && w4.needsAction && w4.maxTaps == 3u64
+    let w5 = weapon_def(5u64)
+    assert w5.minPower == 0.0 && w5.maxPower == 50.0 && w5.dots == 15u64 && w5.predTime == 1.2 && w5.fingerOffset == 8.5
+    let w8 = weapon_def(8u64)
+    assert w8.minPower == 20.0 && w8.maxPower == 70.0 && w8.fingerOffset == 9.75 && w8.needsAction && w8.maxTaps == 5u64
+    let sl = weapon_def(9u64)
+    assert sl.minPower == 0.0 && sl.maxPower == 45.0 && sl.dots == 7u64 && sl.predTime == 1.3 && sl.fingerOffset == 14.5
+    // bullet kind order
+    let kinds: [str; 15] = ["flamingo", "leafblower", "boulder", "citation", "skyrocket", "tri_main", "tri_mini", "gran_main", "gran_mini", "squirrel", "squirrel_mini", "drone", "drone_bomb", "hail", "lawnchair"]
+    for i in 0..15u64 { assert bullet_def(i).kind == i && bullet_def(i).id == kinds[i] }
+    assert bullet_def(0u64).maxBounces == 3 && bullet_def(0u64).restitution == 0.95
+    assert bullet_def(2u64).sensor && bullet_def(2u64).hitPoints == 500.0
+    assert bullet_def(3u64).ttl == 6.4 && bullet_def(3u64).hitPoints == 100000.0
+    assert bullet_def(7u64).radius == 3.0 && bullet_def(7u64).force == 850.0 && bullet_def(7u64).centerDamage == 15.0
+    assert bullet_def(8u64).maxBounces == 1 && bullet_def(8u64).restitution == 0.9 && bullet_def(8u64).centerDamage == 70.0
+    assert bullet_def(12u64).mass == 10.0 && bullet_def(12u64).centerDamage == 150.0
+    assert bullet_def(14u64).radius == 20.0 && bullet_def(14u64).force == 10000.0 && bullet_def(14u64).centerDamage == 400.0
+}
+
+test "spawn selection guarantees 6 living characters on sparse layouts and tiny pools" {
+    // sparse: only 2 spawn points allow all chars, others allow only pete
+    let g = game_new(31u64)
+    let all: Vec<str> = ["betty", "ron", "hank", "pete", "chad", "mort", "nora", "gus", "twins"]
+    let pete: Vec<str> = ["pete"]
+    let sp: Vec<Vec<str>> = [all.clone(), all.clone(), pete.clone(), pete.clone(), pete.clone(), pete.clone(), pete.clone(), pete.clone()]
+    let lay = wl_simple_layout("sparse-a", sp)
+    g.layouts.push(lay)
+    g.layoutTeamA = "sparse-a"
+    g.layoutTeamB = "sparse-a"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    assert g.count_alive(0u64) == 6u64
+    assert g.count_alive(1u64) == 6u64
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            assert c.alive
+            let cb = g.world.get(c.bid)
+            assert cb.alive
+            assert cb.role == ROLE_CHAR
+        }
+    }
+    // layout with only 3 spawn points still yields 6 characters per team
+    let g2 = game_new(32u64)
+    let sp3: Vec<Vec<str>> = [all.clone(), all.clone(), all.clone()]
+    g2.layouts.push(wl_simple_layout("three-a", sp3))
+    g2.layoutTeamA = "three-a"
+    g2.layoutTeamB = "three-a"
+    g2.add_player("p0", "A")
+    g2.add_player("p1", "B")
+    g2.join_team("p0", 0)
+    g2.join_team("p1", 1)
+    g2.start_game("p0")
+    assert g2.count_alive(0u64) == 6u64
+    assert g2.count_alive(1u64) == 6u64
+    // single weapon pool -> 6 chars all using that weapon
+    let g3 = game_new(33u64)
+    g3.set_allowed_weapons(["flamingo"])
+    g3.add_player("p0", "A")
+    g3.add_player("p1", "B")
+    g3.join_team("p0", 0)
+    g3.join_team("p1", 1)
+    g3.start_game("p0")
+    assert g3.count_alive(0u64) == 6u64
+    assert g3.count_alive(1u64) == 6u64
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g3.teams[t].chars[k]
+            assert c.weapon == 0u64
+            assert c.charIndex == 0u64
+        }
+    }
+    // all 8 layouts of the canonical team list must resolve with 6 chars once registered? (fixtures only here)
+}
+
+test "stream mode excludes skyrocket and squirrel characters and weapons" {
+    let g = game_new(34u64)
+    g.set_stream(true)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let pool = g.base_pool()
+    assert !pool.contains(4u64) && !pool.contains(7u64)
+    assert pool.len() == 7u64
+    for t in 0..2u64 {
+        let seen: Vec<u64> = []
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            assert c.charIndex != 4u64 && c.charIndex != 7u64
+            assert c.weapon != 4u64 && c.weapon != 7u64
+            assert !seen.contains(c.charIndex)
+            seen.push(c.charIndex)
+        }
+        assert g.count_alive(t) == 6u64
+    }
+    // non-stream all 9 available in base pool
+    let g2 = game_new(35u64)
+    assert g2.base_pool().len() == 9u64
+}
+
+test "mirror mode uses the same layout for both teams and flips team B x and angle" {
+    let g = game_new(36u64)
+    g.set_mirror(true)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    assert g.teamLayouts[0] == g.teamLayouts[1]
+    // team A floor plank at local x=+4.4 -> world -44.1 ; team B mirrored -> world 48.5 - 4.4 = 44.1
+    let aFound = false
+    let bFound = false
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.alive || b.role != ROLE_BLOCK { continue }
+        if (b.x - (-44.1)).abs() < 0.01 && (b.w - 4.4).abs() < 0.01 { aFound = true }
+        if (b.x - 44.1).abs() < 0.01 && (b.w - 4.4).abs() < 0.01 { bFound = true }
+    }
+    assert aFound && bFound
+    // team A chars face right (+1), team B chars face left (-1)
+    for k in 0..6u64 {
+        assert g.teams[0].chars[k].facing == 1.0
+        assert g.teams[1].chars[k].facing == -1.0
+    }
+}
+
+test "tutorial progression pools banners timer and completion" {
+    let g = game_new(37u64)
+    g.set_tutorial_mode(true)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    // L0
+    assert g.round_pool().len() == 4u64
+    assert g.round_pool().contains(3u64) && g.round_pool().contains(1u64) && g.round_pool().contains(2u64) && g.round_pool().contains(0u64)
+    assert g.tutorialTitle == "Round 1: Learn the ropes"
+    assert g.tutorialText == "Drag to aim, release to launch"
+    assert g.bannerTitle == "Round 1: Learn the ropes"
+    assert g.tutorialBannerTimer == TUTORIAL_BANNER_DURATION
+    for t in 0..2u64 {
+        for k in 0..6u64 { assert g.teams[t].chars[k].weapon <= 3u64 }
+    }
+    // run countdown; aim untimed
+    for _ in 0..160 { g.tick() }
+    assert g.subphase == SUB_AIM
+    assert !g.timerTimed
+    assert g.timer == 0.0
+    // finish round 1 -> progression 1 for humans, next round L1
+    for k in 0..6u64 {
+        let c = g.teams[1].chars[k]
+        g.kill_char(1u64, k, 0i64, "blast")
+        let _ = c
+    }
+    g.end_turn()
+    assert g.phase == PHASE_ROUND_END
+    assert g.players[0].progression == 1u64
+    assert g.players[1].progression == 1u64
+    g.next_round()
+    assert g.round_pool().len() == 6u64
+    assert g.tutorialTitle == "Two-step launchers added!"
+    assert g.tutorialText == "Tap your phone after launch to trigger them"
+    for _ in 0..160 { g.tick() }
+    assert !g.timerTimed
+    // finish round 2 -> L2
+    for k in 0..6u64 { g.kill_char(1u64, k, 0i64, "blast") }
+    g.end_turn()
+    g.next_round()
+    assert g.round_pool().len() == 9u64
+    assert g.tutorialTitle == "All launchers unlocked!"
+    for _ in 0..160 { g.tick() }
+    assert !g.timerTimed
+    // finish round 3 -> L3
+    for k in 0..6u64 { g.kill_char(1u64, k, 0i64, "blast") }
+    g.end_turn()
+    g.next_round()
+    assert g.tutorialTitle == "25-second turns are now live"
+    assert g.tutorialText == "Launch before the bar runs out"
+    for _ in 0..160 { g.tick() }
+    assert g.timerTimed
+    assert g.timer > 20.0
+    assert !g.tutorialComplete
+    // finish L3 -> tutorial complete
+    for k in 0..6u64 { g.kill_char(1u64, k, 0i64, "blast") }
+    g.end_turn()
+    assert g.tutorialComplete
+}
+
+test "layout parser and builtin fixtures" {
+    let l = parse_layout_json(builtin_team_tower_json())?
+    assert l.id == "test-tower" && l.kind == "team"
+    assert l.blocks.len() == l.blockCount
+    assert l.blocks[0].mat == 8u64 && l.blocks[0].fixed
+    assert l.spawnPoints.len() == 8u64
+    assert l.spawnPoints[0].chars.len() == 9u64
+    assert l.shieldAnchors.len() == 3u64
+    assert l.trampolineValid()
+    assert l.crateSpawns.len() == 0u64 && !l.hasRig
+    let n = parse_layout_json(builtin_neutral_json())?
+    assert n.kind == "neutral" && n.crateSpawns.len() == 3u64
+    assert crate_loot_mask(n.crateSpawns[1].loot) == (1u64 << 2u64)
+    assert crate_is_dangerous(n.crateSpawns[1].loot)
+    assert !crate_is_dangerous(n.crateSpawns[0].loot)
+    let r = parse_layout_json(builtin_rig_json())?
+    assert r.kind == "special" && r.hasRig && r.rigMinX == -12.27 && r.rigMaxX == 12.27 && r.rigRailY == 8.0
+}

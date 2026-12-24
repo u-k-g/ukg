@@ -1,0 +1,537 @@
+namespace hoa.server
+
+// THE HOA native game server: net.host static + WebSocket server bridged to the
+// hoa core game. One Game per room code, controller/screen connections, lobby,
+// view, hud and 20 Hz snapshot broadcasts.
+
+const ROLE_UNKNOWN: u64 = 0u64
+const ROLE_SCREEN: u64 = 1u64
+const ROLE_CONTROLLER: u64 = 2u64
+
+struct ClientConn {
+    pub id: u64 = 0u64
+    pub role: u64 = 0u64
+    pub room: str = ""
+    pub playerId: str = ""
+    pub lastView: str = ""
+    pub lastMaster: bool = false
+    pub sentWelcome: bool = false
+}
+
+struct Room {
+    pub code: str = ""
+    pub game: hoa.Game
+    pub bloodMode: bool = false
+    pub nextPlayerSeq: u64 = 0u64
+    pub nextScreenSeq: u64 = 0u64
+    pub lastLobby: str = ""
+    pub lastHud: i64 = -1i64
+    pub lastPhase: u64 = 0u64
+}
+
+struct ServerState {
+    pub rooms: Vec<Room> = []
+    pub conns: Vec<ClientConn> = []
+    pub public_origin: str = "https://hoa.ukg.one"
+    pub lan_origin: str = ""
+    pub layout_dir: str = "dist/layouts"
+}
+
+fn bool_str(x: bool) -> str {
+    if x { "true" } else { "false" }
+}
+
+fn parse_port(text: str) -> u16 {
+    let n = std.num.parse_u64(text) ?? 0u64
+    if n > 65535u64 { return 0u16 }
+    n.to_u16()
+}
+
+fn default_static_dir(argv0: str) -> str {
+    if argv0.contains("/") {
+        let cut: u64 = 0u64
+        let i: u64 = 0u64
+        while i < argv0.len() {
+            if argv0.byte(i) == '/' { cut = i }
+            i += 1u64
+        }
+        let dir = argv0[0..cut]
+        return "${dir}/../dist"
+    }
+    "dist"
+}
+
+fn normalize_room(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(16u64)
+    let t = raw.trim()
+    let i: u64 = 0u64
+    while i < t.len() && out.len() < 16u64 {
+        let c = t.byte(i)
+        if c >= 97u8 && c <= 122u8 {
+            out.push_byte(c - 32u8)
+        } else if (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8 {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    if out.len() == 0u64 { return "HOME" }
+    out.to_str() ?? "HOME"
+}
+
+fn find_room(st: ServerState, code: str) -> i64 {
+    for i in 0..st.rooms.len() {
+        if st.rooms[i].code == code { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn find_conn(st: ServerState, id: u64) -> i64 {
+    for i in 0..st.conns.len() {
+        if st.conns[i].id == id { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn seed_for_room(code: str, idx: u64) -> u64 {
+    let acc: u64 = 7u64
+    for i in 0..code.len() {
+        acc = acc * 31u64 + code.byte(i).to_u64()
+    }
+    acc + idx * 1000003u64
+}
+
+fn get_or_create_room(mut st: ServerState, code0: str) -> u64 needs { std.sys.Fs } {
+    let code = code0.clone()
+    let found = find_room(st, code)
+    if found >= 0i64 { return found.to_u64() }
+    let g = hoa.game_new(seed_for_room(code, st.rooms.len()))
+    g.set_room(code)
+    g.set_public_origin(st.public_origin.clone(), st.lan_origin.clone())
+    let loaded: Option<Vec<hoa.Layout>> = try { Option.Some(hoa.load_layouts_dir(st.layout_dir)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Option.None }
+    if loaded is .Some(ls) {
+        g.layouts = ls
+        g.set_layouts_selection("split-level", "mansion", "driveway-ramp")
+    }
+    st.rooms.push(Room { code: code, game: g })
+    st.rooms.len() - 1u64
+}
+
+fn alloc_player_id(mut st: ServerState, ri: u64) -> str {
+    st.rooms[ri].nextPlayerSeq += 1u64
+    "p${st.rooms[ri].nextPlayerSeq}"
+}
+
+fn alloc_local_id(mut st: ServerState, ri: u64) -> str {
+    st.rooms[ri].nextPlayerSeq += 1u64
+    "local-${st.rooms[ri].nextPlayerSeq}"
+}
+
+fn build_lobby(st: ServerState, ri: u64) -> str {
+    let lj = st.rooms[ri].game.lobby_json()
+    let n = lj.len()
+    if n == 0u64 { return lj }
+    let body = lj[0..n - 1u64]
+    "${body},\"bloodMode\":${bool_str(st.rooms[ri].bloodMode)}}"
+}
+
+fn send_view_one(mut st: ServerState, mut server: net.host.HostServer, ci: u64) {
+    let code = st.conns[ci].room.clone()
+    let ri = find_room(st, code)
+    if ri < 0i64 { return }
+    let riu = ri.to_u64()
+    if st.conns[ci].role != ROLE_CONTROLLER { return }
+    let pid = st.conns[ci].playerId.clone()
+    if pid == "" { return }
+    let v = st.rooms[riu].game.controller_view_json(pid)
+    if v != st.conns[ci].lastView {
+        st.conns[ci].lastView = v.clone()
+        server.send(st.conns[ci].id, v)
+    }
+    let m = st.rooms[riu].game.is_master(pid)
+    if m != st.conns[ci].lastMaster {
+        st.conns[ci].lastMaster = m
+        server.send(st.conns[ci].id, "{\"t\":\"master\",\"master\":${bool_str(m)}}")
+    }
+}
+
+fn broadcast_lobby_if_changed(mut st: ServerState, mut server: net.host.HostServer, ri: u64) {
+    let lj = build_lobby(st, ri)
+    if lj != st.rooms[ri].lastLobby {
+        st.rooms[ri].lastLobby = lj.clone()
+        let code = st.rooms[ri].code.clone()
+        for i in 0..st.conns.len() {
+            if st.conns[i].sentWelcome && st.conns[i].room == code {
+                server.send(st.conns[i].id, lj)
+            }
+        }
+    }
+}
+
+fn sync_room(mut st: ServerState, mut server: net.host.HostServer, ri: u64) {
+    broadcast_lobby_if_changed(mut st, mut server, ri)
+    let code = st.rooms[ri].code.clone()
+    for i in 0..st.conns.len() {
+        if !st.conns[i].sentWelcome || st.conns[i].room != code { continue }
+        if st.conns[i].role != ROLE_CONTROLLER { continue }
+        let pid = st.conns[i].playerId.clone()
+        if pid == "" { continue }
+        let v = st.rooms[ri].game.controller_view_json(pid)
+        if v != st.conns[i].lastView {
+            st.conns[i].lastView = v.clone()
+            server.send(st.conns[i].id, v)
+        }
+        let m = st.rooms[ri].game.is_master(pid)
+        if m != st.conns[i].lastMaster {
+            st.conns[i].lastMaster = m
+            server.send(st.conns[i].id, "{\"t\":\"master\",\"master\":${bool_str(m)}}")
+        }
+    }
+    if st.rooms[ri].game.phase == hoa.PHASE_PLAYING {
+        let g_timer = st.rooms[ri].game.timer
+        let ti = if g_timer > 0.0 { g_timer.floor().to_i64() } else { 0i64 }
+        if ti != st.rooms[ri].lastHud {
+            st.rooms[ri].lastHud = ti
+            let hj = st.rooms[ri].game.controller_hud_json()
+            for i in 0..st.conns.len() {
+                if st.conns[i].sentWelcome && st.conns[i].room == code && st.conns[i].role == ROLE_CONTROLLER {
+                    server.send(st.conns[i].id, hj)
+                }
+            }
+        }
+    } else {
+        st.rooms[ri].lastHud = -1i64
+    }
+}
+
+fn broadcast_snapshot(mut st: ServerState, mut server: net.host.HostServer, ri: u64) {
+    let snap = st.rooms[ri].game.snapshot_json()
+    let code = st.rooms[ri].code.clone()
+    for i in 0..st.conns.len() {
+        if st.conns[i].sentWelcome && st.conns[i].room == code && st.conns[i].role == ROLE_SCREEN {
+            server.send(st.conns[i].id, snap)
+        }
+    }
+}
+
+fn screen_admin_pid(st: ServerState, ri: u64, ci: u64) -> str {
+    let mid = st.rooms[ri].game.masterId.clone()
+    if mid != "" { return mid }
+    let bound = st.conns[ci].playerId.clone()
+    if bound != "" { return bound }
+    "__screen__"
+}
+
+fn screen_may_control(st: ServerState, ri: u64, ci: u64) -> bool {
+    if st.rooms[ri].game.activeIsAI { return false }
+    if st.rooms[ri].game.phase != hoa.PHASE_PLAYING { return false }
+    let apid = st.rooms[ri].game.activePlayerId.clone()
+    if apid == "" { return false }
+    let bound = st.conns[ci].playerId.clone()
+    if bound != "" && bound == apid { return true }
+    let code = st.rooms[ri].code.clone()
+    for i in 0..st.conns.len() {
+        if !st.conns[i].sentWelcome || st.conns[i].room != code { continue }
+        if st.conns[i].role != ROLE_CONTROLLER { continue }
+        if st.conns[i].playerId == apid { return false }
+    }
+    if bound != "" {
+        let bi = st.rooms[ri].game.find_player(bound)
+        if bi >= 0 {
+            if st.rooms[ri].game.players[bi.to_u64()].team == st.rooms[ri].game.activeTeam.to_i64() {
+                return true
+            }
+        }
+    }
+    true
+}
+
+fn handle_hello(mut st: ServerState, mut server: net.host.HostServer, ci: u64, text: str) needs { std.sys.Fs } {
+    let c = std.json.Cursor.new(text)
+    let role_s = c.str_or("role", "controller") ?? "controller"
+    let raw_room = c.str_or("room", "HOME") ?? "HOME"
+    let code = normalize_room(raw_room)
+    let ri = get_or_create_room(mut st, code)
+    let name = c.str_or("name", "") ?? ""
+    let conn_id = st.conns[ci].id
+    st.conns[ci].room = st.rooms[ri].code.clone()
+    st.conns[ci].sentWelcome = true
+    if role_s == "screen" {
+        st.conns[ci].role = ROLE_SCREEN
+        st.rooms[ri].nextScreenSeq += 1u64
+        let sid = "s${st.rooms[ri].nextScreenSeq}"
+        let join_team: i64 = -1i64
+        if hoa.opt_field(c, "joinTeam") is .Some(jc) {
+            join_team = jc.as_i64() ?? -1i64
+        }
+        if join_team == 0i64 || join_team == 1i64 {
+            let lpid = alloc_local_id(mut st, ri)
+            st.rooms[ri].game.add_player(lpid, "This Screen")
+            st.rooms[ri].game.join_team(lpid, join_team)
+            st.conns[ci].playerId = lpid.clone()
+        }
+        let welcome = "{\"t\":\"welcome\",\"id\":${hoa.jstr(sid)},\"role\":\"screen\",\"room\":${hoa.jstr(st.rooms[ri].code)},\"master\":false}"
+        server.send(conn_id, welcome)
+        st.conns[ci].lastMaster = false
+    } else {
+        st.conns[ci].role = ROLE_CONTROLLER
+        let pid = alloc_player_id(mut st, ri)
+        let nm = if name == "" { "Neighbor" } else { name }
+        st.rooms[ri].game.add_player(pid, nm)
+        st.conns[ci].playerId = pid.clone()
+        st.rooms[ri].game.rename_player(pid, nm)
+        let is_master = st.rooms[ri].game.is_master(pid)
+        let welcome = "{\"t\":\"welcome\",\"id\":${hoa.jstr(pid)},\"role\":\"controller\",\"room\":${hoa.jstr(st.rooms[ri].code)},\"master\":${bool_str(is_master)}}"
+        server.send(conn_id, welcome)
+        st.conns[ci].lastMaster = is_master
+        let mm = "{\"t\":\"master\",\"master\":${bool_str(is_master)}}"
+        server.send(conn_id, mm)
+    }
+    let lj = build_lobby(st, ri)
+    server.send(conn_id, lj)
+}
+
+fn handle_local_join(mut st: ServerState, ri: u64, ci: u64, c: std.json.Cursor) {
+    let team = c.i64_or("team", 0i64) ?? 0i64
+    let team2: i64 = if team == 1i64 { 1i64 } else { 0i64 }
+    if st.conns[ci].playerId != "" {
+        let existing = st.conns[ci].playerId.clone()
+        st.rooms[ri].game.join_team(existing, team2)
+    } else {
+        let lpid = alloc_local_id(mut st, ri)
+        st.rooms[ri].game.add_player(lpid, "This Screen")
+        st.rooms[ri].game.join_team(lpid, team2)
+        st.conns[ci].playerId = lpid
+    }
+}
+
+fn handle_config(mut st: ServerState, mut server: net.host.HostServer, ri: u64, ci: u64, c: std.json.Cursor) {
+    if hoa.opt_field(c, "bloodMode") is .Some(bc) {
+        let bv = bc.as_bool() ?? st.rooms[ri].bloodMode
+        let role = st.conns[ci].role
+        let allowed = if role == ROLE_SCREEN {
+            true
+        } else {
+            let cp = st.conns[ci].playerId.clone()
+            st.rooms[ri].game.is_master(cp)
+        }
+        if allowed && bv != st.rooms[ri].bloodMode {
+            st.rooms[ri].bloodMode = bv
+            broadcast_lobby_if_changed(mut st, mut server, ri)
+        }
+    }
+}
+
+fn handle_message(mut st: ServerState, mut server: net.host.HostServer, ci: u64, text: str) needs { std.sys.Fs } {
+    if !st.conns[ci].sentWelcome {
+        let c0 = std.json.Cursor.new(text)
+        let t0 = c0.str_or("t", "") ?? ""
+        if t0 == "hello" { handle_hello(mut st, mut server, ci, text) }
+        return
+    }
+    let code = st.conns[ci].room.clone()
+    let ri_i = find_room(st, code)
+    if ri_i < 0i64 { return }
+    let ri = ri_i.to_u64()
+    let role = st.conns[ci].role
+    let conn_id = st.conns[ci].id
+    let c = std.json.Cursor.new(text)
+    let t = c.str_or("t", "") ?? ""
+    if t == "ping" {
+        let ts = c.u64_or("ts", 0u64) ?? 0u64
+        server.send(conn_id, "{\"t\":\"pong\",\"ts\":${ts}}")
+        return
+    }
+    if t == "local_join" {
+        handle_local_join(mut st, ri, ci, c)
+        return
+    }
+    if t == "config" {
+        handle_config(mut st, mut server, ri, ci, c)
+        // fall through: remaining config keys are applied by the core
+    }
+    if t == "aim" {
+        let distance = c.f64_or("distance", 0.0) ?? 0.0
+        let degree = c.f64_or("degree", 0.0) ?? 0.0
+        let cancelled = c.bool_or("cancelled", false) ?? false
+        let touch = c.bool_or("touch", false) ?? false
+        if role == ROLE_SCREEN {
+            if screen_may_control(st, ri, ci) {
+                let _ = st.rooms[ri].game.apply_aim_input(distance, degree, cancelled, touch)
+            }
+        } else {
+            let pid = st.conns[ci].playerId.clone()
+            let _ = st.rooms[ri].game.handle_aim(pid, distance, degree, cancelled, touch)
+        }
+        return
+    }
+    if t == "trigger" && role == ROLE_SCREEN {
+        if screen_may_control(st, ri, ci) {
+            let _ = st.rooms[ri].game.trigger_active()
+        }
+        return
+    }
+    if t == "kamikaze" && role == ROLE_SCREEN {
+        let ap = st.rooms[ri].game.activePlayerId.clone()
+        if ap != "" && st.rooms[ri].game.can_kamikaze_for(ap) && screen_may_control(st, ri, ci) {
+            let _ = st.rooms[ri].game.kamikaze()
+        }
+        return
+    }
+    // pass-through to core
+    let pid = if role == ROLE_SCREEN {
+        if t == "pause" { "__screen__" } else { screen_admin_pid(st, ri, ci) }
+    } else {
+        st.conns[ci].playerId.clone()
+    }
+    if pid != "" {
+        let reply = st.rooms[ri].game.on_message(pid, text)
+        if reply != "" { server.send(conn_id, reply) }
+    }
+}
+
+fn handle_closed(mut st: ServerState, id: u64) {
+    let ci_i = find_conn(st, id)
+    if ci_i < 0i64 { return }
+    let ci = ci_i.to_u64()
+    let code = st.conns[ci].room.clone()
+    let pid = st.conns[ci].playerId.clone()
+    st.conns.retain { c => c.id != id }
+    if code != "" && pid != "" {
+        let ri = find_room(st, code)
+        if ri >= 0i64 {
+            let riu = ri.to_u64()
+            st.rooms[riu].game.remove_player(pid)
+            hoa.refresh_active_controller(mut st.rooms[riu].game)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let port: u16 = parse_port(std.sys.Env.var("PORT") ?? "8080")
+        let bind_host = "0.0.0.0"
+        let mut_dir = ""
+        let public_origin_arg = std.sys.Env.var("HOA_PUBLIC_ORIGIN") ?? ""
+        let lan_origin_arg = std.sys.Env.var("HOA_LAN_ORIGIN") ?? ""
+        let layout_dir_arg = std.sys.Env.var("HOA_LAYOUTS_DIR") ?? ""
+        let argv0 = match std.os.argv0_bytes() {
+            .Some(b) => std.bytes.to_str(b.view_of()) ?? "hoa-server",
+            .None => "hoa-server",
+        }
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--port" && i + 1u64 < args.len() {
+                port = parse_port(args[i + 1u64])
+                i += 1u64
+            } else if a == "--host" && i + 1u64 < args.len() {
+                bind_host = args[i + 1u64].clone()
+                i += 1u64
+            } else if a == "--dir" && i + 1u64 < args.len() {
+                mut_dir = args[i + 1u64].clone()
+                i += 1u64
+            } else if a == "--public-origin" && i + 1u64 < args.len() {
+                public_origin_arg = args[i + 1u64].clone()
+                i += 1u64
+            } else if a == "--lan-origin" && i + 1u64 < args.len() {
+                lan_origin_arg = args[i + 1u64].clone()
+                i += 1u64
+            } else if a == "--layouts" && i + 1u64 < args.len() {
+                layout_dir_arg = args[i + 1u64].clone()
+                i += 1u64
+            }
+            i += 1u64
+        }
+        let static_dir = if mut_dir != "" { mut_dir } else { default_static_dir(argv0) }
+        let public_origin = if public_origin_arg != "" { public_origin_arg } else { "https://hoa.ukg.one" }
+        let layout_dir = if layout_dir_arg != "" { layout_dir_arg } else { "${static_dir}/layouts" }
+        let cfg = net.host.Config {
+            port,
+            bind_host,
+            static_dir: static_dir.clone(),
+            public_origin: public_origin.clone(),
+            lan_origin: lan_origin_arg,
+        }
+        let started: Option<net.host.HostServer> = try { Option.Some(net.host.HostServer.start(cfg)?) } catch { std.sys.IoError { .. } => Option.None }
+        let server = match started {
+            .Some(s) => s,
+            .None => {
+                std.sys.Stdio.eprintln("hoa-server: failed to start server")
+                return 1u8
+            },
+        }
+        std.sys.Stdio.write_out("LISTENING ${server.bound_port()}\n") ?? ()
+        let lan_origin = server.lan_origin()
+        let st = ServerState {
+            rooms: [],
+            conns: [],
+            public_origin: public_origin.clone(),
+            lan_origin: lan_origin,
+            layout_dir: layout_dir,
+        }
+        let timer = std.time.Timer.start()
+        let last_ms: i64 = 0i64
+        let acc_ms: i64 = 0i64
+        let last_sync_ms: i64 = 0i64
+        let last_snap_ms: i64 = 0i64
+        let code = loop (running: bool = true) {
+            if !running { break 0u8 }
+            let now = std.time.Timer.elapsed_ms(timer).to_i64()
+            let dt = now - last_ms
+            last_ms = now
+            let dt_clamped = if dt > 100i64 { 100i64 } else if dt < 0i64 { 0i64 } else { dt }
+            acc_ms += dt_clamped
+            let evs = server.next_events(5i64)
+            let had_event = evs.len() > 0u64
+            for ev in evs {
+                match ev {
+                    .Connected { id } => {
+                        st.conns.push(ClientConn { id: id })
+                    },
+                    .Message { id, text } => {
+                        let ci_i = find_conn(st, id)
+                        if ci_i >= 0i64 {
+                            handle_message(mut st, mut server, ci_i.to_u64(), text)
+                        }
+                    },
+                    .Closed { id } => {
+                        handle_closed(mut st, id)
+                    },
+                }
+            }
+            while acc_ms >= 20i64 {
+                acc_ms -= 20i64
+                for ri in 0..st.rooms.len() {
+                    st.rooms[ri].game.tick()
+                }
+            }
+            // snapshots: 20 Hz while playing, one on phase change out of playing
+            for ri in 0..st.rooms.len() {
+                let phase = st.rooms[ri].game.phase
+                if phase == hoa.PHASE_PLAYING {
+                    if now - last_snap_ms >= 50i64 {
+                        broadcast_snapshot(mut st, mut server, ri)
+                    }
+                } else if st.rooms[ri].lastPhase != phase {
+                    st.rooms[ri].lastPhase = phase
+                    if phase != hoa.PHASE_LOBBY {
+                        broadcast_snapshot(mut st, mut server, ri)
+                    }
+                }
+            }
+            if now - last_snap_ms >= 50i64 {
+                last_snap_ms = now
+            }
+            if had_event || now - last_sync_ms >= 40i64 {
+                last_sync_ms = now
+                for ri in 0..st.rooms.len() {
+                    sync_room(mut st, mut server, ri)
+                }
+            }
+            continue(true)
+        }
+        server.shutdown()
+        code
+    }
+}

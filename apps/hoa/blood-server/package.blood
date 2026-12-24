@@ -1,0 +1,5 @@
+Package {
+    name: "hoa-server"
+    version: "0.1.0"
+    entry: "hoa.server.main"
+}

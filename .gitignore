@@ -86,3 +86,12 @@
 !/apps/jadens-printer/src/components/*.tsx
 !/apps/jadens-printer/tests/
 !/apps/jadens-printer/tests/*.ts
+
+!/apps/hoa/
+!/apps/hoa/**
+/apps/hoa/dist/
+/apps/hoa/bin/
+/apps/hoa/.blood-wasm-pkg/
+/apps/hoa/node_modules/
+/apps/hoa/**/node_modules/
+/apps/hoa/**/.blood/

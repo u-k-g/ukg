@@ -1,0 +1,270 @@
+namespace hoa
+
+priv fn pbox(x: f64, y: f64, w: f64, h: f64, m: f64) -> Body {
+    Body { x, y, w, h, shape: SHAPE_BOX, mass: m, gravityScale: 1.0, friction: 0.6, restitution: 0.0, role: ROLE_BLOCK }
+}
+
+priv fn pstatic(x: f64, y: f64, w: f64, h: f64) -> Body {
+    Body { x, y, w, h, shape: SHAPE_BOX, flags: FLAG_STATIC, kinematic: true, invMass: 0.0, friction: 0.6, role: ROLE_BLOCK }
+}
+
+test "physics box rests on static floor" {
+    let w = world_new()
+    let f = w.spawn(pstatic(0.0, -1.0, 40.0, 2.0))
+    let b = w.spawn(pbox(0.0, 3.0, 2.0, 2.0, 1.0))
+    for _ in 0..200 { w.step(0.02) }
+    let body = w.get(b)
+    assert body.y > 0.9 && body.y < 1.2
+    assert body.vy.abs() < 0.05
+    assert body.angle.abs() < 0.01
+    let _ = f
+}
+
+test "physics stack of five boxes is stable" {
+    let w = world_new()
+    let _f = w.spawn(pstatic(0.0, -1.0, 40.0, 2.0))
+    let ids: Vec<u32> = []
+    for i in 0..5 {
+        ids.push(w.spawn(pbox(0.0, 1.0 + i.to_f64() * 2.0, 2.0, 2.0, 1.0)))
+    }
+    for _ in 0..400 { w.step(0.02) }
+    for i in 0..5 {
+        let b = w.get(ids[i])
+        let expect = 1.0 + i.to_f64() * 2.0
+        assert (b.y - expect).abs() < 0.25
+        assert b.x.abs() < 0.25
+    }
+}
+
+test "physics ball bounces with restitution" {
+    let w = world_new()
+    let _f = w.spawn(pstatic(0.0, -1.0, 60.0, 2.0))
+    let ball = w.spawn(Body { x: 0.0, y: 8.0, w: 1.0, shape: SHAPE_CIRCLE, mass: 1.0, gravityScale: 1.0, restitution: 0.9, friction: 0.1, role: ROLE_PROJECTILE })
+    let wasFalling = false
+    let bounced = false
+    let peakAfter = 0.0
+    for _ in 0..250 {
+        w.step(0.02)
+        let b = w.get(ball)
+        if !bounced {
+            if wasFalling && b.vy > 2.0 { bounced = true }
+            if b.vy < -0.5 { wasFalling = true }
+        } else {
+            if b.y > peakAfter { peakAfter = b.y }
+        }
+    }
+    assert bounced
+    // dropped from y=8, floor top y=0, r=1 -> fall 7 units; bounce ~0.81 * 7 = 5.67
+    assert peakAfter > 3.5 && peakAfter < 7.5
+}
+
+test "physics circle pushes box" {
+    let w = world_new()
+    let _f = w.spawn(pstatic(0.0, -1.0, 60.0, 2.0))
+    let boxId = w.spawn(pbox(0.0, 1.0, 2.0, 2.0, 1.0))
+    let ballId = w.spawn(Body { x: -5.0, y: 1.2, w: 1.0, shape: SHAPE_CIRCLE, mass: 1.0, gravityScale: 0.0, restitution: 0.2, friction: 0.1, role: ROLE_PROJECTILE, vx: 10.0 })
+    for _ in 0..60 { w.step(0.02) }
+    let box = w.get(boxId)
+    let ball = w.get(ballId)
+    assert box.x > 0.3
+    assert ball.x < 6.0
+}
+
+test "physics static wall stops fast projectile" {
+    let w = world_new()
+    let wall = w.spawn(pstatic(0.0, 0.0, 2.0, 10.0))
+    let ball = w.spawn(Body { x: -10.0, y: 0.0, w: 0.8, shape: SHAPE_CIRCLE, mass: 0.5, gravityScale: 0.0, restitution: 0.5, friction: 0.1, role: ROLE_PROJECTILE, vx: 60.0 })
+    for _ in 0..30 { w.step(0.02) }
+    let b = w.get(ball)
+    assert b.x <= -1.4
+    assert w.events.len() >= 0
+    let _ = wall
+}
+
+priv fn house_block(matIdx: u64, x: f64, y: f64, w: f64, h: f64, fixed: bool) -> Body {
+    let m = material_def(matIdx)
+    Body {
+        x,
+        y,
+        w,
+        h,
+        shape: SHAPE_BOX,
+        mass: m.mass,
+        gravityScale: 1.0,
+        linDrag: m.linDrag,
+        angDrag: m.angDrag,
+        friction: 0.7,
+        restitution: 0.0,
+        matIndex: matIdx,
+        hp: m.hp,
+        maxHp: m.hp,
+        invulnerable: m.invulnerable,
+        role: ROLE_BLOCK,
+        flags: if fixed || m.invulnerable { FLAG_STATIC } else { 0u64 },
+        kinematic: fixed || m.invulnerable,
+    }
+}
+
+priv fn connect_all(mut w: World, ids: Vec<u32>, thresh: f64) {
+    for i in 0..ids.len() {
+        for j in (i + 1u64)..ids.len() {
+            let ia = w.find(ids[i])
+            let ib = w.find(ids[j])
+            if ia < 0 || ib < 0 { continue }
+            let a = w.bodies[ia.to_u64()]
+            let b = w.bodies[ib.to_u64()]
+            if a.kinematic && b.kinematic { continue }
+            // AABB overlap or touching within 0.25
+            let (ax0, ay0, ax1, ay1) = body_aabb(a)
+            let (bx0, by0, bx1, by1) = body_aabb(b)
+            if ax1 + 0.3 < bx0 || bx1 + 0.3 < ax0 || ay1 + 0.3 < by0 || by1 + 0.3 < ay0 { continue }
+            if a.role == ROLE_CHAR || b.role == ROLE_CHAR { continue }
+            let wx = 0.5 * (a.x + b.x)
+            let wy = 0.5 * (a.y + b.y)
+            let _ = w.add_joint(ia.to_u64(), ib.to_u64(), wx, wy, thresh)
+        }
+    }
+}
+
+/// Builds a 6-storey test house of 68 blocks (foundation + lumber floors/walls + concrete crossbeams).
+pub fn build_test_tower(mut w: World) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    let baseY = 0.0
+    // 6 foundation blocks, 6 wide each -> 36 wide static base
+    for i in 0..6 {
+        let x = -15.0 + i.to_f64() * 6.0
+        ids.push(w.spawn(house_block(8, x, baseY + 0.5, 6.0, 1.0, true)))
+    }
+    // 6 storeys, each storey 4.0 tall
+    for s in 0..6 {
+        let fy = baseY + 1.0 + s.to_f64() * 4.0
+        // floor: 5 lumber planks (w 4.8, h 0.8) centered at y = fy + 0.4
+        for i in 0..5 {
+            let x = -9.6 + i.to_f64() * 4.8
+            ids.push(w.spawn(house_block(3, x, fy + 0.4, 4.8, 0.8, false)))
+        }
+        // heavy concrete crossbeam on top of the planks at left/right ends? one per storey on the floor
+        ids.push(w.spawn(house_block(5, 0.0, fy + 1.35, 8.0, 1.1, false)))
+        // walls: two brick columns at x = +-9.6, h 3.0
+        for side in 0..2 {
+            let x = if side == 0 { -9.6 } else { 9.6 }
+            ids.push(w.spawn(house_block(4, x, fy + 2.0, 1.2, 2.4, false)))
+        }
+        // upper columns carrying next floor: two concrete pillars at +-4.2
+        for side in 0..2 {
+            let x = if side == 0 { -4.2 } else { 4.2 }
+            ids.push(w.spawn(house_block(3, x, fy + 2.6, 1.0, 2.4, false)))
+        }
+    }
+    // roof: 3 concrete blocks
+    let ry = baseY + 1.0 + 6.0 * 4.0 + 0.5
+    for i in 0..3 {
+        ids.push(w.spawn(house_block(5, -6.2 + i.to_f64() * 6.2, ry, 6.6, 1.0, false)))
+    }
+    // joints among nearby blocks with material joint threshold (use 700 conservative for test = min among lumber/concrete? use 900)
+    connect_all(mut w, ids.clone(), 900.0)
+    ids
+}
+
+test "physics house of 68 blocks stands 30 seconds with no joint breaks" {
+    let w = world_new()
+    let ids = build_test_tower(mut w)
+    assert ids.len() >= 60
+    let n = w.bodies.len()
+    let startX: Vec<f64> = []
+    let startY: Vec<f64> = []
+    for i in 0..n {
+        startX.push(w.bodies[i].x)
+        startY.push(w.bodies[i].y)
+        w.bodies[i].px = w.bodies[i].x
+        w.bodies[i].py = w.bodies[i].y
+    }
+    let jointCount = w.joints.len()
+    assert jointCount > 50
+    let broken = 0u64
+    for _ in 0..1500 {
+        w.step(0.02)
+        broken += w.brokenThisTick
+    }
+    let maxDisp = 0.0
+    for i in 0..n {
+        let dx = w.bodies[i].x - startX[i]
+        let dy = w.bodies[i].y - startY[i]
+        let d = (dx * dx + dy * dy).sqrt()
+        if d > maxDisp { maxDisp = d }
+    }
+    assert broken == 0u64
+    assert maxDisp < 0.35
+}
+
+test "physics joint breaks under huge impulse" {
+    let w = world_new()
+    let _f = w.spawn(pstatic(0.0, -1.0, 60.0, 2.0))
+    let a = w.spawn(pbox(-1.0, 1.0, 2.0, 2.0, 3.0))
+    let b = w.spawn(pbox(1.0, 1.0, 2.0, 2.0, 3.0))
+    let ia = w.find(a).to_u64()
+    let ib = w.find(b).to_u64()
+    let _j = w.add_joint(ia, ib, 0.0, 1.0, 900.0)
+    assert w.joints.len() == 1
+    let idx = w.find(b).to_u64()
+    w.bodies[idx].vx = 600.0
+    let broke = false
+    for _ in 0..5 {
+        w.step(0.02)
+        if w.brokenThisTick > 0u64 { broke = true }
+    }
+    assert broke
+    assert !w.joints[0].alive
+}
+
+test "world find map tracks insert remove compact and moved indices" {
+    let w = world_new()
+    let ids: Vec<u32> = []
+    for i in 0..40u64 {
+        ids.push(w.spawn(pbox(i.to_f64(), 0.0, 1.0, 1.0, 1.0)))
+    }
+    for i in 0..40u64 {
+        let expect = i.to_i64()
+        assert w.find(ids[i]) == expect
+    }
+    // Mark bodies removed through both removal entry points, including the
+    // last spawned id so a later compact shifts every index.
+    let removed: Vec<bool> = []
+    for i in 0..40u64 { removed.push(false) }
+    for i in 0..40u64 {
+        if i % 4u64 == 1u64 {
+            w.remove_body(ids[i])
+            removed[i] = true
+        } else if i % 7u64 == 3u64 {
+            let idx = w.find(ids[i])
+            assert idx >= 0
+            w.remove_index(idx.to_u64())
+            removed[i] = true
+        }
+    }
+    // Before compact the Vec still holds removed bodies, so find keeps
+    // returning their stored index just like the previous linear scan.
+    for i in 0..40u64 {
+        assert w.find(ids[i]) == i.to_i64()
+    }
+    w.compact()
+    let live: Vec<u32> = []
+    for i in 0..40u64 {
+        if !removed[i] { live.push(ids[i]) }
+    }
+    assert w.bodies.len() == live.len()
+    for i in 0..live.len() {
+        assert w.bodies[i].id == live[i]
+        assert w.find(live[i]) == i.to_i64()
+    }
+    for i in 0..40u64 {
+        if removed[i] {
+            assert w.find(ids[i]) < 0
+        }
+    }
+    assert w.find(0u32) < 0
+    // Spawning after a compact extends the map at the new last index.
+    let fresh = w.spawn(pbox(99.0, 0.0, 1.0, 1.0, 1.0))
+    assert w.find(fresh) == live.len().to_i64()
+    assert w.bodies[live.len()].id == fresh
+}

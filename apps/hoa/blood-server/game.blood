@@ -1,0 +1,1581 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// THE HOA game state, lobby, match/turn state machine, world construction
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct Player {
+    pub id: str
+    pub name: str
+    pub team: i64 = -1
+    pub colorIndex: u64 = 0
+    pub color: str = "#f67c2b"
+    pub isAI: bool = false
+    pub connected: bool = true
+    pub progression: u64 = 0
+    pub uiPage: str = "lobby"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Char {
+    pub charIndex: u64 = 0
+    pub alive: bool = true
+    pub state: u64 = STATE_IDLE
+    pub stateTimer: f64 = 0.0
+    pub bid: u32 = 0
+    pub facing: f64 = 1.0
+    pub kamikazeUsed: bool = false
+    pub spawnIdx: u64 = 0
+    pub weapon: u64 = 0
+}
+
+pub struct TeamState {
+    pub chars: Vec<Char>
+    pub charPtr: u64 = 5
+    pub playerPtr: u64 = 0
+    pub powerups: Vec<u64>
+    pub boost: bool = false
+    pub layoutId: str = ""
+    pub aliveCount: u64 = 6
+}
+
+@derive(Copy, Eq, Show)
+pub struct Effect {
+    pub id: u64 = 0
+    pub team: u64 = 0
+    pub turnsLeft: u64 = 2
+    pub bid0: u32 = 0
+    pub bid1: u32 = 0
+    pub bid2: u32 = 0
+    pub ax: f64 = 0.0
+    pub ay: f64 = 0.0
+    pub bx: f64 = 0.0
+    pub by: f64 = 0.0
+    pub barDist: f64 = 0.0
+    pub barLen: f64 = 1.0
+    pub barDir: f64 = 1.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Storm {
+    pub active: bool = true
+    pub team: u64 = 0
+    pub duration: f64 = 4.0
+    pub elapsed: f64 = 0.0
+    pub spawned: u64 = 0
+    pub total: u64 = 75
+    pub spawnAcc: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Bullet {
+    pub uid: u32 = 0
+    pub bid: u32 = 0
+    pub kind: u64 = 0
+    pub team: i64 = 0
+    pub ownerChar: u64 = 0
+    pub weaponIndex: u64 = 0
+    pub boosted: bool = false
+    pub age: f64 = 0.0
+    pub ttl: f64 = 0.0
+    pub bounces: u64 = 0
+    pub tapsUsed: u64 = 0
+    pub maxTaps: u64 = 0
+    pub primary: bool = false
+    pub facing: f64 = 1.0
+    pub state: u64 = 0
+    pub timer: f64 = 0.0
+    pub aux: f64 = 0.0
+    pub heading: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub turnDir: f64 = 1.0
+    pub patrolDir: f64 = 1.0
+    pub dropsUsed: u64 = 0
+    pub maxDrops: u64 = 5
+    pub pierced: u64 = 0
+    pub pierceIds: [u32; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub calmTimer: f64 = 0.0
+    pub battleTeam: u64 = 0
+    pub patrolX: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct FxRow {
+    pub kind: u64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub radius: f64 = 0.0
+    pub e0: f64 = 0.0
+    pub e1: f64 = 0.0
+    pub e2: f64 = 0.0
+}
+
+@derive(Eq, Show)
+pub struct SoundRow {
+    pub id: str
+    pub gain: f64
+    pub rate: f64
+}
+
+pub struct Game {
+    pub room: str = "HOME"
+    pub publicOrigin: str = "https://hoa.ukg.one"
+    pub lanOrigin: str = "http://127.0.0.1:8080"
+    pub rng: Rng
+    pub players: Vec<Player>
+    pub masterId: str = ""
+    pub mode: u64 = MODE_BO5
+    pub stream: bool = false
+    pub mirror: bool = false
+    pub tutorialMode: bool = false
+    pub tutorialComplete: bool = false
+    pub allowedWeapons: Vec<u64> = []
+    pub layouts: Vec<Layout> = []
+    pub layoutTeamA: str = "test-tower"
+    pub layoutTeamB: str = "test-tower"
+    pub layoutCentral: str = "test-yard"
+    pub previewSlot: str = ""
+    pub phase: u64 = PHASE_LOBBY
+    pub subphase: u64 = SUB_COUNTDOWN
+    pub paused: bool = false
+    pub round: u64 = 0
+    pub scoreA: u64 = 0
+    pub scoreB: u64 = 0
+    pub activeTeam: u64 = 0
+    pub activeChar: u64 = 0
+    pub activePlayerId: str = ""
+    pub activePlayerName: str = ""
+    pub activeIsAI: bool = false
+    pub activeWeapon: u64 = 0
+    pub countdown: f64 = 0.0
+    pub timer: f64 = 0.0
+    pub timerTimed: bool = true
+    pub flightTimer: f64 = 0.0
+    pub calmTimer: f64 = 0.0
+    pub forceSettleTimer: f64 = 0.0
+    pub betweenTimer: f64 = 0.0
+    pub lastTickSecond: i64 = -1
+    pub aimAngle: f64 = 45.0
+    pub aimPower: f64 = 0.5
+    pub aimVisible: bool = false
+    pub bannerTitle: str = ""
+    pub bannerSub: str = ""
+    pub bannerKind: str = "none"
+    pub bannerTimer: f64 = 0.0
+    pub winnerText: str = ""
+    pub tutorialTitle: str = ""
+    pub tutorialText: str = ""
+    pub tutorialBannerTimer: f64 = 0.0
+    pub world: World
+    pub teams: Vec<TeamState> = []
+    pub bullets: Vec<Bullet> = []
+    pub nextBulletUid: u32 = 1
+    pub effects: Vec<Effect> = []
+    pub storms: Vec<Storm> = []
+    pub fx: Vec<FxRow> = []
+    pub sounds: Vec<SoundRow> = []
+    pub solo: bool = false
+    pub firstTeam: u64 = 0
+    pub teamLayouts: Vec<str> = []
+    pub hasRig: bool = false
+    pub rigActive: bool = false
+    pub rigBid: u32 = 0
+    pub rigMinX: f64 = 0.0
+    pub rigMaxX: f64 = 0.0
+    pub rigY: f64 = 0.0
+    pub rigDir: f64 = 1.0
+    pub rigTurns: u64 = 0
+    pub rigDamage: f64 = 0.0
+    pub camShakeTime: f64 = 0.0
+    pub camShakeDur: f64 = 0.25
+    pub camShakeMag: f64 = 0.0
+    pub blastX: f64 = 0.0
+    pub blastY: f64 = 0.0
+    pub blastTimer: f64 = 0.0
+    pub blastZoom: f64 = 1.0
+    pub aiThink: f64 = 0.0
+    pub aiFireDelay: f64 = 0.0
+    pub aiFirePending: bool = false
+    pub aiTapTimes: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    pub aiTapCount: u64 = 0
+    pub aiTapNext: u64 = 0
+    pub aiRng: Rng
+    pub advanceAcc: f64 = 0.0
+    pub chargeNoise: u64 = 0
+}
+
+pub fn team_state_new() -> TeamState {
+    let chars: Vec<Char> = []
+    for _ in 0..6 { chars.push(Char {}) }
+    TeamState { chars, charPtr: 5, playerPtr: 0, powerups: [], boost: false, layoutId: "", aliveCount: 6 }
+}
+
+/// Create a fresh game in the lobby with built-in fixture layouts registered.
+pub fn game_new(seed: u64) -> Game {
+    let g = Game {
+        rng: rng_new(seed),
+        aiRng: rng_new(seed ^ 0x9e3779b97f4a7c15u64),
+        world: world_new(),
+        players: [],
+        teams: [team_state_new(), team_state_new()],
+        nextBulletUid: 1,
+        allowedWeapons: [0u64, 1, 2, 3, 4, 5, 6, 7, 8],
+        layouts: [],
+    }
+    let tower = parse_layout_json(builtin_team_tower_json()) ?? Layout {}
+    let yard = parse_layout_json(builtin_neutral_json()) ?? Layout {}
+    let rig = parse_layout_json(builtin_rig_json()) ?? Layout {}
+    g.layouts.push(tower)
+    g.layouts.push(yard)
+    g.layouts.push(rig)
+    g
+}
+
+// ---------------------------------------------------------------------------
+// Small mutation helpers
+// ---------------------------------------------------------------------------
+
+pub fn Game.push_fx(mut g: Game, kind: u64, x: f64, y: f64, radius: f64, e0: f64, e1: f64, e2: f64) {
+    g.fx.push(FxRow { kind, x, y, radius, e0, e1, e2 })
+}
+
+pub fn Game.push_sound(mut g: Game, id: str, gain: f64, rate: f64) {
+    g.sounds.push(SoundRow { id: id.clone(), gain, rate })
+}
+
+pub fn Game.set_banner(mut g: Game, title: str, sub: str, kind: str, seconds: f64) {
+    g.bannerTitle = title.clone()
+    g.bannerSub = sub.clone()
+    g.bannerKind = kind.clone()
+    g.bannerTimer = seconds
+}
+
+pub fn Game.set_cam_shake(mut g: Game, mag: f64, dur: f64) {
+    g.camShakeMag = mag
+    g.camShakeDur = dur
+    g.camShakeTime = dur
+}
+
+pub fn Game.get_char(g: Game, team: u64, i: u64) -> Char {
+    g.teams[team].chars[i]
+}
+
+pub fn Game.set_char(mut g: Game, team: u64, i: u64, c: Char) {
+    g.teams[team].chars[i] = c
+}
+
+pub fn Game.find_player(g: Game, id: str) -> i64 {
+    for i in 0..g.players.len() {
+        if g.players[i].id == id && g.players[i].connected { return i.to_i64() }
+    }
+    -1
+}
+
+pub fn Game.find_player_any(g: Game, id: str) -> i64 {
+    for i in 0..g.players.len() {
+        if g.players[i].id == id { return i.to_i64() }
+    }
+    -1
+}
+
+pub fn Game.humans_for_team(g: Game, team: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..g.players.len() {
+        let p = g.players[i]
+        if p.connected && !p.isAI && p.team >= 0 && p.team.to_u64() == team { out.push(i) }
+    }
+    out
+}
+
+pub fn Game.is_master(g: Game, playerId: str) -> bool {
+    playerId == g.masterId
+}
+
+// ---------------------------------------------------------------------------
+// Player management
+// ---------------------------------------------------------------------------
+
+/// Add a controller player (call for hello with role controller). Returns player id.
+pub fn Game.add_player(mut g: Game, id: str, name: str) -> str {
+    let existing = g.find_player_any(id)
+    if existing >= 0 {
+        let ei = existing.to_u64()
+        g.players[ei].connected = true
+        if name != "" { g.players[ei].name = name.clone() }
+        if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = id.clone() }
+        return id.clone()
+    }
+    // choose a free palette color
+    let ci: u64 = 0
+    while ci < 64u64 {
+        let used = false
+        for p in g.players {
+            if p.colorIndex % 8u64 == ci % 8u64 { used = true }
+        }
+        if !used { break }
+        ci += 1u64
+    }
+    let nm = if name == "" { "Neighbor" } else { name.clone() }
+    g.players.push(Player { id: id.clone(), name: nm, team: -1, colorIndex: ci, color: badge_color(ci).clone(), isAI: false, connected: true, progression: 0, uiPage: "lobby" })
+    if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = id.clone() }
+    id.clone()
+}
+
+/// Remove a disconnected controller; reassigns master to the first remaining human.
+pub fn Game.remove_player(mut g: Game, id: str) {
+    let i = g.find_player_any(id)
+    if i < 0 { return }
+    let ui = i.to_u64()
+    let wasAI = g.players[ui].isAI
+    let wasMaster = g.masterId == id
+    let wasSoloOwner = g.solo && g.players[ui].team == 0i64
+    g.players.retain { p => p.id != id }
+    if wasMaster || g.find_player(g.masterId) < 0 {
+        g.masterId = ""
+        for p in g.players {
+            if !p.isAI && p.connected {
+                g.masterId = p.id.clone()
+                break
+            }
+        }
+    }
+    let _ = wasAI
+    if wasSoloOwner && g.solo && g.phase != PHASE_LOBBY {
+        g.quit_match()
+    }
+}
+
+pub fn Game.rename_player(mut g: Game, id: str, name: str) {
+    let i = g.find_player(id)
+    if i < 0 { return }
+    let clean = if name.trim() == "" { "Neighbor" } else { name.trim() }
+    let mut_name = clean.clone()
+    if mut_name.len() > 24u64 { mut_name = mut_name[0..24u64].trim().clone() }
+    g.players[i.to_u64()].name = mut_name
+}
+
+pub fn Game.join_team(mut g: Game, id: str, team: i64) {
+    let i = g.find_player(id)
+    if i < 0 { return }
+    let ui = i.to_u64()
+    if g.solo && g.phase != PHASE_LOBBY && !g.players[ui].isAI {
+        // spectators stay spectators during a solo game
+        if g.players[ui].team >= 0 && g.players[ui].id != g.soloOwner() {
+            g.players[ui].team = -1
+        }
+    }
+    if team == 0 || team == 1 {
+        if g.phase == PHASE_PLAYING || g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END {
+            if g.solo { return }
+        }
+        g.players[ui].team = team
+    } else {
+        g.players[ui].team = -1
+    }
+}
+
+pub fn Game.soloOwnerId(g: Game) -> str {
+    let hs = g.humans_for_team(0u64)
+    if hs.len() > 0 { return g.players[hs[0]].id.clone() }
+    ""
+}
+
+pub fn Game.soloOwner(g: Game) -> str {
+    g.soloOwnerId()
+}
+
+pub fn Game.set_ui_page(mut g: Game, playerId: str, page: str) {
+    let i = g.find_player(playerId)
+    if i < 0 { return }
+    let ui = i.to_u64()
+    if g.phase != PHASE_LOBBY { return }
+    if g.masterId != playerId { return }
+    if page == "lobby" || page == "settings" || page == "weapons" || page == "structures" {
+        g.players[ui].uiPage = page.clone()
+        // Leaving the structures screen (Back to lobby or any other page) ends
+        // the big-screen layout preview; only structures keeps previewing.
+        if page != "structures" { g.previewSlot = "" }
+    }
+}
+
+pub fn Game.set_room(mut g: Game, room: str) {
+    if room != "" { g.room = room.clone() }
+}
+
+pub fn Game.set_public_origin(mut g: Game, publicOrigin: str, lanOrigin: str) {
+    g.publicOrigin = publicOrigin.clone()
+    g.lanOrigin = lanOrigin.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Lobby configuration (master actions)
+// ---------------------------------------------------------------------------
+
+pub fn Game.set_mode(mut g: Game, modeStr: str) {
+    let mi = mode_index(modeStr)
+    if mi >= 0 { g.mode = mi.to_u64() }
+}
+
+pub fn Game.set_stream(mut g: Game, stream: bool) { g.stream = stream }
+
+pub fn Game.set_mirror(mut g: Game, mirror: bool) { g.mirror = mirror }
+
+pub fn Game.set_tutorial_mode(mut g: Game, tutorial: bool) { g.tutorialMode = tutorial }
+
+pub fn Game.set_allowed_weapons(mut g: Game, ids: Vec<str>) {
+    let mask: Vec<bool> = [false, false, false, false, false, false, false, false, false]
+    for id in ids {
+        let wi = weapon_index(id)
+        if wi >= 0 && wi < 9 {
+            mask[wi.to_u64()] = true
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..9 {
+        if mask[i] { out.push(i) }
+    }
+    if out.len() > 0 { g.allowedWeapons = out }
+}
+
+/// Base allowed weapon pool after stream filtering (0..8 indices in canonical order).
+pub fn Game.base_pool(g: Game) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..g.allowedWeapons.len() {
+        let w = g.allowedWeapons[i]
+        if g.stream && (w == 4u64 || w == 7u64) { continue }
+        out.push(w)
+    }
+    if out.len() == 0 {
+        for i in 0..9u64 {
+            if g.stream && (i == 4u64 || i == 7u64) { continue }
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Room tutorial progress = max progression among connected human players (0..3).
+pub fn Game.room_progression(g: Game) -> u64 {
+    let mx: u64 = 0
+    for p in g.players {
+        if p.connected && !p.isAI && p.progression > mx { mx = p.progression }
+    }
+    if mx > 3u64 { 3u64 } else { mx }
+}
+
+/// Weapon pool for the current round (stream + tutorial intersections).
+pub fn Game.round_pool(g: Game) -> Vec<u64> {
+    let base = g.base_pool()
+    if !g.tutorialMode { return base }
+    let level = g.room_progression()
+    let out: Vec<u64> = []
+    let tp = tutorial_weapon_pool(level)
+    for i in 0..base.len() {
+        let w = base[i]
+        let wid = weapon_def(w).id
+        if tp.contains(wid) { out.push(w) }
+    }
+    if out.len() == 0 { return base }
+    out
+}
+
+pub fn Game.set_layouts_selection(mut g: Game, teamA: str, teamB: str, central: str) {
+    if layout_known(teamA) { g.layoutTeamA = teamA.clone() }
+    if layout_known(teamB) { g.layoutTeamB = teamB.clone() }
+    if layout_known(central) { g.layoutCentral = central.clone() }
+}
+
+/// Cycle a layout slot for preview (dir -1 or +1). Returns true when changed.
+pub fn Game.preview_layout_cycle(mut g: Game, slot: str, dir: i64) -> bool {
+    let isTeam = slot == "teamA" || slot == "teamB"
+    if !isTeam && slot != "central" { return false }
+    // Build candidate list: canonical order for team slots (team kinds), neutral + special for central.
+    let cands: Vec<str> = []
+    if isTeam {
+        for m in layout_meta_list() {
+            if m.kind == 0u64 { cands.push(m.id.clone()) }
+        }
+    } else {
+        for m in layout_meta_list() {
+            if m.kind == 1u64 || m.kind == 2u64 { cands.push(m.id.clone()) }
+        }
+    }
+    let cur = if slot == "teamA" { g.layoutTeamA.clone() } else if slot == "teamB" { g.layoutTeamB.clone() } else { g.layoutCentral.clone() }
+    let n = cands.len().to_i64()
+    let idx: i64 = -1
+    for i in 0..cands.len() {
+        if cands[i] == cur { idx = i.to_i64() }
+    }
+    if idx < 0 {
+        idx = if dir >= 0 { 0 } else { n - 1 }
+    } else {
+        idx = (idx + dir) % n
+        if idx < 0 { idx += n }
+    }
+    let chosen = cands[idx.to_u64()].clone()
+    if slot == "teamA" { g.layoutTeamA = chosen } else if slot == "teamB" { g.layoutTeamB = chosen } else { g.layoutCentral = chosen }
+    g.previewSlot = slot.clone()
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Layout resolution & world construction
+// ---------------------------------------------------------------------------
+
+pub fn fallback_layouts_ensure(g: Game) -> Vec<Layout> {
+    if g.layouts.len() == 0 {
+        let v: Vec<Layout> = []
+        v.push(parse_layout_json(builtin_team_tower_json()) ?? Layout {})
+        v.push(parse_layout_json(builtin_neutral_json()) ?? Layout {})
+        v.push(parse_layout_json(builtin_rig_json()) ?? Layout {})
+        return v
+    }
+    g.layouts.clone()
+}
+
+/// Resolve a requested layout id (may be "random") for a kind: 0 team, 1 neutral/central.
+pub fn Game.resolve_layout(mut g: Game, requested: str, kind: u64) -> Layout {
+    let reg = g.layouts.clone()
+    if kind == 0u64 {
+        if requested != "random" && requested != "" {
+            let fi = find_layout(reg, requested)
+            if fi >= 0 {
+                let l = reg[fi.to_u64()].clone()
+                if l.kind == "team" { return l }
+            }
+        }
+        let cands: Vec<u64> = []
+        for i in 0..reg.len() {
+            if reg[i].kind == "team" { cands.push(i) }
+        }
+        if cands.len() > 0 {
+            let pick = cands[g.rng.below(cands.len())]
+            return reg[pick].clone()
+        }
+        return parse_layout_json(builtin_team_tower_json()) ?? Layout {}
+    }
+    // central slot
+    if requested != "random" && requested != "" {
+        let fi = find_layout(reg, requested)
+        if fi >= 0 {
+            let l = reg[fi.to_u64()].clone()
+            if l.kind == "neutral" || l.kind == "special" { return l }
+        }
+    }
+    let neutrals: Vec<u64> = []
+    let specials: Vec<u64> = []
+    for i in 0..reg.len() {
+        if reg[i].kind == "neutral" { neutrals.push(i) }
+        else if reg[i].kind == "special" { specials.push(i) }
+    }
+    if specials.len() > 0 && g.rng.below(5u64) == 0u64 {
+        return reg[specials[g.rng.below(specials.len())]].clone()
+    }
+    if neutrals.len() > 0 {
+        return reg[neutrals[g.rng.below(neutrals.len())]].clone()
+    }
+    if specials.len() > 0 {
+        return reg[specials[g.rng.below(specials.len())]].clone()
+    }
+    parse_layout_json(builtin_neutral_json()) ?? Layout {}
+}
+
+pub fn make_layout_block_body(lb: LayoutBlock, worldX: f64, worldY: f64, angleDeg: f64, extraFlags: u64, role: u64) -> Body {
+    let m = material_def(lb.mat)
+    let fixed = (lb.fixed || m.invulnerable)
+    Body {
+        x: worldX,
+        y: worldY,
+        w: lb.w,
+        h: lb.h,
+        angle: deg_to_rad(angleDeg),
+        shape: SHAPE_BOX,
+        mass: m.mass,
+        gravityScale: 1.0,
+        linDrag: m.linDrag,
+        angDrag: m.angDrag,
+        friction: 0.7,
+        restitution: 0.0,
+        matIndex: lb.mat,
+        hp: m.hp,
+        maxHp: m.hp,
+        invulnerable: m.invulnerable,
+        role,
+        flags: (if fixed { FLAG_STATIC } else { 0u64 }) | extraFlags,
+        kinematic: fixed,
+        rayBlock: true,
+    }
+}
+
+/// Spawn layout blocks into the world with mirrored local coordinates, return their body indices in order.
+pub fn spawn_layout_blocks(mut w: World, l: Layout, rootX: f64, rootY: f64, mirrorX: f64, extraFlags: u64) -> Vec<u64> {
+    let idxs: Vec<u64> = []
+    for i in 0..l.blocks.len() {
+        let lb = l.blocks[i]
+        let b = make_layout_block_body(lb, rootX + lb.x * mirrorX, rootY + lb.y, lb.angle * mirrorX, extraFlags, ROLE_BLOCK)
+        let _bid = w.spawn(b)
+        idxs.push(w.bodies.len() - 1u64)
+    }
+    idxs
+}
+
+pub fn mirror_ok(a: Body, b: Body) -> bool {
+    if a.kinematic && b.kinematic { return false }
+    let (ax0, ay0, ax1, ay1) = body_aabb(a)
+    let (bx0, by0, bx1, by1) = body_aabb(b)
+    if ax1 + 0.3 < bx0 || bx1 + 0.3 < ax0 { return false }
+    if ay1 + 0.3 < by0 || by1 + 0.3 < ay0 { return false }
+    true
+}
+
+/// Joint every near-touching pair among the given body indices (break threshold = min of material jointBreak).
+pub fn connect_layout_blocks(mut w: World, idxs: Vec<u64>) {
+    for i in 0..idxs.len() {
+        let ia = idxs[i]
+        let a = w.bodies[ia]
+        for j in (i + 1u64)..idxs.len() {
+            let ib = idxs[j]
+            let b = w.bodies[ib]
+            if !mirror_ok(a, b) { continue }
+            let ma = material_def(a.matIndex)
+            let mb = material_def(b.matIndex)
+            let baseThresh = if ma.jointBreak < mb.jointBreak { ma.jointBreak } else { mb.jointBreak }
+            // Layout lattices are over-constrained; solver residual stress under
+            // gravity scales with structure size, so layout joints get a safety
+            // margin while explosions still snap them.
+            let thresh = baseThresh * 8.0
+            let wx = 0.5 * (a.x + b.x)
+            let wy = 0.5 * (a.y + b.y)
+            let _ = w.add_joint(ia, ib, wx, wy, thresh)
+        }
+    }
+}
+
+pub fn weapon_for_char(charIdx: u64, pool: Vec<u64>) -> u64 {
+    if pool.contains(charIdx) { return charIdx }
+    if pool.len() > 0 { return pool[0] }
+    charIdx
+}
+
+pub fn fallback_spawn_points() -> Vec<LayoutSpawn> {
+    let v: Vec<LayoutSpawn> = []
+    let xs: [f64; 3] = [-4.0, 0.0, 4.0]
+    for row in 0..2 {
+        for k in 0..3 {
+            let sp = LayoutSpawn { x: xs[k], y: if row == 0 { 2.8 } else { 5.6 }, chars: [] }
+            v.push(sp)
+        }
+    }
+    v
+}
+
+/// Spawn the 6 characters for a team. Guarantees exactly 6 living characters.
+pub fn spawn_team_chars(mut g: Game, team: u64, l: Layout, rootX: f64, rootY: f64, mirrorX: f64, pool: Vec<u64>) {
+    let spawns: Vec<u64> = []
+    let ns = l.spawnPoints.len()
+    if ns >= 6u64 {
+        for i in 0..ns { spawns.push(i) }
+    } else {
+        // fall back to artificial spawn points around the structure
+        let fb = fallback_spawn_points()
+        // store into layout-less local list handled below
+        return spawn_team_chars_with_spawns(mut g, team, fb, rootX, rootY, mirrorX, pool)
+    }
+    // seeded shuffle of spawn indices (Fisher-Yates)
+    let k = spawns.len()
+    while k > 1u64 {
+        let j = g.rng.below(k)
+        k -= 1u64
+        let tmp = spawns[k]
+        spawns[k] = spawns[j]
+        spawns[j] = tmp
+    }
+    let used: Vec<bool> = [false, false, false, false, false, false, false, false, false]
+    let spawnUsed: Vec<bool> = []
+    for _ in 0..ns { spawnUsed.push(false) }
+    let chosenChar: Vec<u64> = []
+    let chosenSpawn: Vec<u64> = []
+    // Pass 1: distinct allowed characters per spawn point
+    for si in 0..ns {
+        let spIdx = spawns[si]
+        let sp = l.spawnPoints[spIdx]
+        let cands: Vec<u64> = []
+        for c in 0..sp.chars.len() {
+            let ci = character_index(sp.chars[c])
+            if ci >= 0 && ci < 9 {
+                let cu = ci.to_u64()
+                if pool.contains(cu) && !used[cu] { cands.push(cu) }
+            }
+        }
+        if cands.len() > 0 {
+            let pick = cands[g.rng.below(cands.len())]
+            used[pick] = true
+            spawnUsed[spIdx] = true
+            chosenChar.push(pick)
+            chosenSpawn.push(spIdx)
+        }
+    }
+    // Pass 2: fill remaining from unused spawn points, allowing repeats from the pool
+    if chosenChar.len() < 6u64 {
+        for si in 0..ns {
+            if chosenChar.len() >= 6u64 { break }
+            let spIdx = spawns[si]
+            if spawnUsed[spIdx] { continue }
+            let sp = l.spawnPoints[spIdx]
+            let cands: Vec<u64> = []
+            for c in 0..sp.chars.len() {
+                let ci = character_index(sp.chars[c])
+                if ci >= 0 && ci < 9 {
+                    let cu = ci.to_u64()
+                    if pool.contains(cu) { cands.push(cu) }
+                }
+            }
+            let pick: u64 = if cands.len() > 0 { cands[g.rng.below(cands.len())] } else if sp.chars.len() > 0 { let ci2 = character_index(sp.chars[g.rng.below(sp.chars.len())]); if ci2 >= 0 { ci2.to_u64() } else { pool[0] } } else { pool[0] }
+            if pool.len() > 0 && !pool.contains(pick) {
+                // prefer an allowed-pool character
+                pick = pool[g.rng.below(pool.len())]
+            }
+            spawnUsed[spIdx] = true
+            chosenChar.push(pick)
+            chosenSpawn.push(spIdx)
+        }
+    }
+    // Pass 3: reuse spawn points if the layout has fewer than 6
+    let ri: u64 = 0
+    while chosenChar.len() < 6u64 {
+        let spIdx = spawns[ri % ns]
+        let pick = if pool.len() > 0 { pool[g.rng.below(pool.len())] } else { 0u64 }
+        chosenChar.push(pick)
+        chosenSpawn.push(spIdx)
+        ri += 1u64
+    }
+    // move to top: place chosen characters
+    place_chars(mut g, team, l, chosenChar, chosenSpawn, rootX, rootY, mirrorX, pool)
+    let _ = spawns
+}
+
+pub fn spawn_team_chars_with_spawns(mut g: Game, team: u64, fbSp: Vec<LayoutSpawn>, rootX: f64, rootY: f64, mirrorX: f64, pool: Vec<u64>) {
+    let l = Layout { spawnPoints: fbSp.clone(), kind: "team" }
+    spawn_team_chars_with_layout(mut g, team, l, rootX, rootY, mirrorX, pool)
+}
+
+pub fn spawn_team_chars_with_layout(mut g: Game, team: u64, l: Layout, rootX: f64, rootY: f64, mirrorX: f64, pool: Vec<u64>) {
+    let ns = l.spawnPoints.len()
+    let chosenChar: Vec<u64> = []
+    let chosenSpawn: Vec<u64> = []
+    for k in 0..6u64 {
+        chosenChar.push(pool[(k + team) % pool.len()])
+        chosenSpawn.push(k % ns)
+    }
+    place_chars(mut g, team, l, chosenChar, chosenSpawn, rootX, rootY, mirrorX, pool)
+}
+
+pub fn place_chars(mut g: Game, team: u64, l: Layout, chosenChar: Vec<u64>, chosenSpawn: Vec<u64>, rootX: f64, rootY: f64, mirrorX: f64, pool: Vec<u64>) {
+    for k in 0..6u64 {
+        let cidx = chosenChar[k]
+        let spIdx = chosenSpawn[k]
+        let sp = l.spawnPoints[spIdx]
+        let def = character_def(cidx)
+        let wpn = weapon_for_char(cidx, pool)
+        let wx = rootX + sp.x * mirrorX
+        let wy = rootY + sp.y
+        let body = Body {
+            x: wx,
+            y: wy,
+            w: def.width,
+            h: def.height,
+            shape: SHAPE_BOX,
+            mass: 0.2,
+            gravityScale: 1.0,
+            linDrag: 0.05,
+            angDrag: 0.05,
+            friction: 0.5,
+            restitution: 0.0,
+            role: ROLE_CHAR,
+            flags: 0u64,
+            rayBlock: false,
+            charIdx: cidx,
+            charSlot: k,
+            team: team.to_i64(),
+        }
+        let bid = g.world.spawn(body)
+        let facing = if mirrorX < 0.0 { -1.0 } else { 1.0 }
+        let ch = Char { charIndex: cidx, alive: true, state: STATE_IDLE, stateTimer: 0.0, bid, facing, kamikazeUsed: false, spawnIdx: spIdx, weapon: wpn }
+        g.teams[team].chars[k] = ch
+    }
+    g.teams[team].aliveCount = 6u64
+    g.teams[team].layoutId = l.id.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Round / match lifecycle
+// ---------------------------------------------------------------------------
+
+pub fn first_team_for_round(round: u64) -> u64 {
+    if round % 2u64 == 1u64 { 0u64 } else { 1u64 }
+}
+
+pub fn Game.sync_ai_players(mut g: Game) {
+    // drop existing AI players
+    g.players.retain { p => !p.isAI }
+    for t in 0..2u64 {
+        if g.humans_for_team(t).len() == 0u64 {
+            let nm = if t == 0u64 { "AI Green" } else { "AI Purple" }
+            let id = if t == 0u64 { "ai-0" } else { "ai-1" }
+            g.players.push(Player { id: id.clone(), name: nm.clone(), team: t.to_i64(), colorIndex: t + 4u64, color: badge_color(t + 4u64).clone(), isAI: true, connected: true, progression: 0, uiPage: "lobby" })
+        }
+    }
+}
+
+pub fn Game.start_solo(mut g: Game, playerId: str) {
+    let pi = g.find_player(playerId)
+    if pi < 0 { return }
+    let pui = pi.to_u64()
+    g.previewSlot = ""
+    g.solo = true
+    g.players[pui].team = 0
+    for i in 0..g.players.len() {
+        if i != pui && !g.players[i].isAI {
+            g.players[i].team = -1
+        }
+    }
+    if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = playerId.clone() }
+    g.begin_match()
+}
+
+pub fn Game.start_game(mut g: Game, playerId: str) {
+    let pi = g.find_player(playerId)
+    if pi < 0 { return }
+    let humans0 = g.humans_for_team(0u64).len()
+    let humans1 = g.humans_for_team(1u64).len()
+    if humans0 + humans1 == 0u64 { return }
+    g.previewSlot = ""
+    g.solo = false
+    g.begin_match()
+}
+
+pub fn Game.begin_match(mut g: Game) {
+    g.scoreA = 0u64
+    g.scoreB = 0u64
+    g.round = 0u64
+    g.sync_ai_players()
+    g.start_round()
+}
+
+fn layout_max_x(l: hoa.Layout) -> f64 {
+    let m: f64 = -1000000.0
+    for i in 0..l.blocks.len() {
+        let b = l.blocks[i]
+        let c = b.angle.cos().abs()
+        let s = b.angle.sin().abs()
+        let ex = c * b.w * 0.5 + s * b.h * 0.5
+        let x = b.x + ex
+        if x > m { m = x }
+    }
+    m
+}
+
+fn layout_min_x(l: hoa.Layout) -> f64 {
+    let m: f64 = 1000000.0
+    for i in 0..l.blocks.len() {
+        let b = l.blocks[i]
+        let c = b.angle.cos().abs()
+        let s = b.angle.sin().abs()
+        let ex = c * b.w * 0.5 + s * b.h * 0.5
+        let x = b.x - ex
+        if x < m { m = x }
+    }
+    m
+}
+
+/// Translate a resolved layout horizontally (blocks, spawns, shield anchors and
+/// trampoline path together). Used to keep wide team houses clear of the
+/// central structure placed between the two fixed team roots.
+pub fn shift_layout_x(mut l: Layout, dx: f64) {
+    if dx == 0.0 { return }
+    for i in 0..l.blocks.len() {
+        let b = l.blocks[i]
+        l.blocks[i] = LayoutBlock { mat: b.mat, x: b.x + dx, y: b.y, w: b.w, h: b.h, angle: b.angle, fixed: b.fixed }
+    }
+    for i in 0..l.spawnPoints.len() {
+        l.spawnPoints[i].x += dx
+    }
+    for i in 0..l.shieldAnchors.len() {
+        l.shieldAnchors[i].x += dx
+    }
+    l.trampAx += dx
+    l.trampBx += dx
+}
+
+pub fn Game.start_round(mut g: Game) {
+    g.round += 1u64
+    g.phase = PHASE_PLAYING
+    g.previewSlot = ""
+    g.paused = false
+    g.world = world_new()
+    g.bullets = []
+    g.effects = []
+    g.storms = []
+    g.fx = []
+    g.sounds = []
+    g.winnerText = ""
+    g.bannerTitle = ""
+    g.bannerSub = ""
+    g.bannerKind = "none"
+    g.bannerTimer = 0.0
+    g.blastTimer = 0.0
+    g.camShakeTime = 0.0
+    g.hasRig = false
+    g.rigActive = false
+    g.rigBid = 0
+    g.rigDamage = 0.0
+    g.rigTurns = 0
+    // reset teams
+    for t in 0..2u64 {
+        let ts = team_state_new()
+        g.teams[t] = ts
+    }
+    let pool = g.round_pool()
+    // resolve layouts
+    let lA = g.resolve_layout(g.layoutTeamA.clone(), 0u64)
+    let lB = if g.mirror { lA.clone() } else { g.resolve_layout(g.layoutTeamB.clone(), 0u64) }
+    let lC = g.resolve_layout(g.layoutCentral.clone(), 1u64)
+    // Wide team layouts are shifted outward as a whole so they never touch the
+    // central structure (roots stay at the canonical +/-48.5).
+    let margin: f64 = 0.8
+    let capA: f64 = hoa.ROOT_BX + layout_min_x(lC) - margin
+    let capB: f64 = hoa.ROOT_BX - layout_max_x(lC) - margin
+    let maxA = layout_max_x(lA)
+    if maxA > capA { shift_layout_x(mut lA, -(maxA - capA)) }
+    let maxB = layout_max_x(lB)
+    if maxB > capB { shift_layout_x(mut lB, -(maxB - capB)) }
+    g.teamLayouts = [lA.id.clone(), lB.id.clone()]
+    // team A at root (-48.5, -41.8), team B mirrored at (+48.5, -41.8)
+    let idsA = spawn_layout_blocks(mut g.world, lA, ROOT_AX, ROOT_Y, 1.0, 0u64)
+    connect_layout_blocks(mut g.world, idsA)
+    let idsB = spawn_layout_blocks(mut g.world, lB, ROOT_BX, ROOT_Y, -1.0, 0u64)
+    connect_layout_blocks(mut g.world, idsB)
+    // central layout at (0, -41.8)
+    let idsC = spawn_layout_blocks(mut g.world, lC, 0.0, ROOT_Y, 1.0, if lC.hasRig { FLAG_RAIL } else { 0u64 })
+    connect_layout_blocks(mut g.world, idsC)
+    // crates from central layout
+    for i in 0..lC.crateSpawns.len() {
+        let cs = lC.crateSpawns[i]
+        let lootMask = crate_loot_mask(cs.loot.clone())
+        let dangerous = crate_is_dangerous(cs.loot.clone())
+        let flags = if dangerous { FLAG_CRATE_HAZARD } else { FLAG_CRATE_NORMAL }
+        let body = Body {
+            x: cs.x,
+            y: ROOT_Y + cs.y,
+            w: 2.0,
+            h: 2.0,
+            shape: SHAPE_BOX,
+            mass: 0.4,
+            gravityScale: 1.0,
+            linDrag: 0.05,
+            angDrag: 0.1,
+            friction: 0.5,
+            restitution: 0.1,
+            role: ROLE_BLOCK,
+            matIndex: 2,
+            hp: 20.0,
+            maxHp: 20.0,
+            flags,
+            crate: true,
+            lootMask,
+            crateDangerous: dangerous,
+            rayBlock: true,
+        }
+        let _ = g.world.spawn(body)
+    }
+    // neutral structures with a trampolinePath (e.g. trampoline-park) get a permanent bounce bar
+    if lC.kind == "neutral" && lC.trampolineValid() {
+        g.spawn_neutral_bouncebar(lC.trampoline_path_tuple())
+    }
+    // characters
+    spawn_team_chars(mut g, 0u64, lA, ROOT_AX, ROOT_Y, 1.0, pool.clone())
+    spawn_team_chars(mut g, 1u64, lB, ROOT_BX, ROOT_Y, -1.0, pool)
+    // demolition rig
+    if lC.hasRig {
+        let rx = 0.5 * (lC.rigMinX + lC.rigMaxX)
+        let ry = ROOT_Y + lC.rigRailY
+        let body = Body {
+            x: rx,
+            y: ry,
+            w: 4.2,
+            h: 3.0,
+            shape: SHAPE_BOX,
+            mass: 20.0,
+            gravityScale: 0.0,
+            friction: 0.4,
+            restitution: 0.2,
+            role: ROLE_CART,
+            matIndex: 2,
+            hp: 150.0,
+            maxHp: 150.0,
+            flags: FLAG_STATIC | FLAG_CART,
+            kinematic: true,
+            rayBlock: true,
+        }
+        g.rigBid = g.world.spawn(body)
+        g.rigMinX = lC.rigMinX
+        g.rigMaxX = lC.rigMaxX
+        g.rigY = ry
+        g.rigDir = 1.0
+        g.rigTurns = g.rng.range_u(6u64, 12u64)
+        g.rigDamage = 0.0
+        g.hasRig = true
+        g.rigActive = true
+    }
+    // tutorial / first turn setup
+    g.firstTeam = first_team_for_round(g.round)
+    g.activeTeam = g.firstTeam
+    g.activeChar = 0u64
+    g.subphase = SUB_COUNTDOWN
+    g.countdown = PRE_ROUND_DELAY
+    g.timer = 0.0
+    g.timerTimed = true
+    g.flightTimer = 0.0
+    g.calmTimer = 0.0
+    g.forceSettleTimer = 0.0
+    g.betweenTimer = 0.0
+    g.aimVisible = false
+    g.aimAngle = if g.firstTeam == 0u64 { 45.0 } else { 135.0 }
+    g.aimPower = 0.5
+    g.activePlayerId = ""
+    g.activePlayerName = ""
+    g.activeIsAI = false
+    // preview the first team's controller and weapon during the countdown
+    let cfirst = g.teams[g.firstTeam].chars[0]
+    g.activeWeapon = weapon_for_char(cfirst.charIndex, g.round_pool())
+    let hsFirst = g.humans_for_team(g.firstTeam)
+    if hsFirst.len() == 0u64 {
+        g.activeIsAI = true
+        g.activePlayerId = if g.firstTeam == 0u64 { "ai-0" } else { "ai-1" }
+        g.activePlayerName = if g.firstTeam == 0u64 { "AI Green" } else { "AI Purple" }
+    } else {
+        let pi = hsFirst[0]
+        g.activePlayerId = g.players[pi].id.clone()
+        g.activePlayerName = g.players[pi].name.clone()
+    }
+    if g.tutorialMode {
+        let level = g.room_progression()
+        let tb = tutorial_banner(level)
+        g.tutorialTitle = tb.title.clone()
+        g.tutorialText = tb.text.clone()
+        g.tutorialBannerTimer = TUTORIAL_BANNER_DURATION
+        g.set_banner(tb.title, tb.text, "info", TUTORIAL_BANNER_DURATION)
+    } else {
+        g.tutorialTitle = ""
+        g.tutorialText = ""
+        g.tutorialBannerTimer = 0.0
+    }
+    g.push_sound("countdown_beep", 0.6, 1.0)
+}
+
+pub fn crate_loot_mask(loot: Vec<str>) -> u64 {
+    let mask: u64 = 0
+    for id in loot {
+        let pi = powerup_index(id)
+        if pi >= 0 && pi < 4 { mask |= (1u64 << pi.to_u64()) }
+    }
+    if mask == 0u64 { mask = 1u64 << 3u64 }
+    mask
+}
+
+pub fn crate_is_dangerous(loot: Vec<str>) -> bool {
+    if loot.len() != 1u64 { return false }
+    loot[0] == "hailstorm"
+}
+
+/// True when all named humans finished; returns whether any human had level 3 before end.
+pub fn Game.turn_is_timed(g: Game) -> bool {
+    if g.tutorialMode { return tutorial_has_timeout(g.room_progression()) }
+    true
+}
+
+pub fn advance_char_ptr(mut g: Game, team: u64) -> u64 {
+    let ptr0 = g.teams[team].charPtr
+    let idx = ptr0
+    let tries: u64 = 0
+    while tries < 6u64 {
+        idx = (idx + 1u64) % 6u64
+        if g.teams[team].chars[idx].alive {
+            g.teams[team].charPtr = idx
+            return idx
+        }
+        tries += 1u64
+    }
+    g.teams[team].charPtr = idx
+    idx
+}
+
+/// Start a team's turn: power-ups activate, pointers advance, AI or human becomes active controller.
+pub fn Game.begin_turn(mut g: Game, team: u64) {
+    g.activeTeam = team
+    g.subphase = SUB_AIM
+    g.flightTimer = 0.0
+    g.calmTimer = 0.0
+    g.forceSettleTimer = 0.0
+    g.betweenTimer = 0.0
+    g.aiFirePending = false
+    g.aiTapCount = 0u64
+    g.aiTapNext = 0u64
+    let cidx = advance_char_ptr(mut g, team)
+    g.activeChar = cidx
+    // reset character states: everyone idle, active char aims
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            if c.alive {
+                let ns = if t == team && k == cidx { STATE_AIM } else { STATE_IDLE }
+                let c2 = c
+                c2.state = ns
+                c2.stateTimer = 0.0
+                g.teams[t].chars[k] = c2
+            }
+        }
+    }
+    let pool = g.round_pool()
+    let ch = g.teams[team].chars[cidx]
+    let wIdx = weapon_for_char(ch.charIndex, pool)
+    g.activeWeapon = wIdx
+    g.aimAngle = if team == 0u64 { 45.0 } else { 135.0 }
+    g.aimPower = 0.5
+    g.aimVisible = true
+    g.timerTimed = g.turn_is_timed()
+    g.timer = if g.timerTimed { MAX_TURN_TIME } else { 0.0 }
+    g.lastTickSecond = (g.timer).floor().to_i64()
+    // human or AI controller
+    let hs = g.humans_for_team(team)
+    if hs.len() == 0u64 {
+        g.activeIsAI = true
+        g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
+        g.activePlayerName = if team == 0u64 { "AI Green" } else { "AI Purple" }
+        g.aiThink = 1.2
+        g.aiFireDelay = 0.0
+    } else {
+        g.activeIsAI = false
+        let pp = g.teams[team].playerPtr % hs.len()
+        let pi = hs[pp]
+        let pid = g.players[pi].id.clone()
+        let pname = g.players[pi].name.clone()
+        g.teams[team].playerPtr = (pp + 1u64) % hs.len()
+        g.activePlayerId = pid
+        g.activePlayerName = pname
+    }
+    // stored power-ups auto-activate at the start of the owner's next turn
+    g.activate_queued_powerups(team)
+    // sounds
+    g.push_sound("turn_change", 0.6, 1.0)
+    let wd = weapon_def(wIdx)
+    let aimSfx = "${wd.family}_aim"
+    g.push_sound(aimSfx, 0.35, 1.0)
+}
+
+pub fn refresh_active_controller(mut g: Game) {
+    if g.activeIsAI { return }
+    let pi = g.find_player(g.activePlayerId)
+    let team = g.activeTeam
+    let valid = pi >= 0 && g.players[pi.to_u64()].team == team.to_i64()
+    if valid { return }
+    let hs = g.humans_for_team(team)
+    if hs.len() == 0u64 {
+        g.activeIsAI = true
+        g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
+        g.activePlayerName = if team == 0u64 { "AI Green" } else { "AI Purple" }
+        g.aiThink = 1.2
+        g.aiFirePending = false
+    } else {
+        let pp = g.teams[team].playerPtr % hs.len()
+        let idx = hs[pp]
+        g.activePlayerId = g.players[idx].id.clone()
+        g.activePlayerName = g.players[idx].name.clone()
+        g.teams[team].playerPtr = (pp + 1u64) % hs.len()
+        g.aiFirePending = false
+    }
+}
+
+pub fn Game.miss_turn(mut g: Game) {
+    g.set_banner("Time's up — turn skipped!", "", "info", 2.2)
+    g.push_sound("alarm", 0.4, 1.0)
+    g.aimVisible = false
+    g.subphase = SUB_SETTLE
+    g.betweenTimer = BETWEEN_TURN_DELAY
+    g.aiFirePending = false
+    let c = g.teams[g.activeTeam].chars[g.activeChar]
+    let c2 = c
+    if c2.state == STATE_AIM { c2.state = STATE_IDLE }
+    g.teams[g.activeTeam].chars[g.activeChar] = c2
+}
+
+pub fn Game.remove_effect(mut g: Game, ei: u64) {
+    let e = g.effects[ei]
+    if e.id == POWERUP_FENCE {
+        if e.bid0 != 0u32 { g.world.remove_body(e.bid0) }
+        if e.bid1 != 0u32 { g.world.remove_body(e.bid1) }
+        if e.bid2 != 0u32 { g.world.remove_body(e.bid2) }
+    } else if e.id == POWERUP_BOUNCECASTLE {
+        if e.bid0 != 0u32 { g.world.remove_body(e.bid0) }
+    }
+    // mark removed by setting turnsLeft=0 and id=999
+    g.effects[ei].turnsLeft = 0u64
+    g.effects[ei].id = 999u64
+}
+
+pub fn Game.activate_queued_powerups(mut g: Game, team: u64) {
+    let q = std.mem.take(mut g.teams[team].powerups)
+    for pid in q {
+        if pid == POWERUP_FENCE {
+            g.spawn_fence(team)
+        } else if pid == POWERUP_BOUNCECASTLE {
+            g.spawn_bouncecastle(team)
+        } else if pid == POWERUP_HAILSTORM {
+            let dur = g.rng.range_f(2.0, 10.0)
+            g.storms.push(Storm { active: true, team, duration: dur, elapsed: 0.0, spawned: 0u64, total: 75u64, spawnAcc: 0.0 })
+            g.set_banner("Insurance Hailstorm", "Take cover! Hail hits everyone.", "powerup", 2.5)
+            g.push_sound("alarm", 0.6, 1.0)
+            g.blastTimer = 1.5
+            g.blastX = 0.0
+            g.blastY = 10.0
+            g.blastZoom = 0.82
+        } else if pid == POWERUP_UPGRADE {
+            g.teams[team].boost = true
+            g.set_banner("Curb Appeal", "Next shot is boosted!", "powerup", 2.2)
+        }
+    }
+}
+
+pub fn team_layout_for(g: Game, team: u64) -> Layout {
+    let id = g.teamLayouts[team]
+    let fi = find_layout(g.layouts, id)
+    if fi >= 0 { return g.layouts[fi.to_u64()].clone() }
+    if id == "test-tower" { return parse_layout_json(builtin_team_tower_json()) ?? Layout {} }
+    Layout {}
+}
+
+pub fn team_root_x(team: u64) -> f64 {
+    if team == 0u64 { ROOT_AX } else { ROOT_BX }
+}
+
+pub fn Game.spawn_fence(mut g: Game, team: u64) {
+    let l = team_layout_for(g, team)
+    let rootX = team_root_x(team)
+    let mirrorX = if team == 0u64 { 1.0 } else { -1.0 }
+    let ax: [f64; 3] = [-14.0, 0.0, 14.0]
+    let ay: [f64; 3] = [5.0, 16.0, 5.0]
+    let aa: [f64; 3] = [75.0, 90.0, -75.0]
+    if l.shieldAnchors.len() >= 3u64 {
+        for i in 0..3u64 {
+            ax[i] = l.shieldAnchors[i].x
+            ay[i] = l.shieldAnchors[i].y
+            aa[i] = l.shieldAnchors[i].angle
+        }
+    }
+    let bids: [u32; 3] = [0u32, 0u32, 0u32]
+    for i in 0..3u64 {
+        let body = Body {
+            x: rootX + ax[i] * mirrorX,
+            y: ROOT_Y + ay[i],
+            w: 9.48,
+            h: 1.46,
+            angle: deg_to_rad(aa[i] * mirrorX),
+            shape: SHAPE_BOX,
+            mass: 5.0,
+            gravityScale: 0.0,
+            friction: 0.6,
+            restitution: 0.0,
+            role: ROLE_FENCE,
+            matIndex: 2,
+            hp: 999.0,
+            maxHp: 999.0,
+            invulnerable: true,
+            flags: FLAG_STATIC | FLAG_FENCE,
+            kinematic: true,
+            rayBlock: true,
+        }
+        bids[i] = g.world.spawn(body)
+    }
+    g.effects.push(Effect { id: POWERUP_FENCE, team, turnsLeft: 2u64, bid0: bids[0], bid1: bids[1], bid2: bids[2] })
+    g.push_sound("fence_up", 0.7, 1.0)
+}
+
+pub fn Layout.trampoline_path_tuple(l: Layout) -> (f64, f64, f64, f64) {
+    (l.trampAx, l.trampAy, l.trampBx, l.trampBy)
+}
+
+pub fn Game.spawn_neutral_bouncebar(mut g: Game, path: (f64, f64, f64, f64)) {
+    let ax = path.0
+    let ay = ROOT_Y + path.1
+    let bx = path.2
+    let by = ROOT_Y + path.3
+    let dx = bx - ax
+    let dy = by - ay
+    let len = (dx * dx + dy * dy).sqrt()
+    let lenSafe = if len < 0.1 { 0.1 } else { len }
+    let body = Body {
+        x: 0.5 * (ax + bx),
+        y: 0.5 * (ay + by),
+        w: 9.98,
+        h: 0.82,
+        angle: dy.atan2(dx),
+        shape: SHAPE_BOX,
+        mass: 10.0,
+        gravityScale: 0.0,
+        friction: 0.0,
+        restitution: 1.0,
+        role: ROLE_BOUNCE,
+        matIndex: 2,
+        hp: 999.0,
+        maxHp: 999.0,
+        invulnerable: true,
+        flags: FLAG_STATIC | FLAG_BOUNCE,
+        kinematic: true,
+        rayBlock: false,
+    }
+    let bid = g.world.spawn(body)
+    g.effects.push(Effect {
+        id: POWERUP_BOUNCECASTLE,
+        team: 99u64,
+        turnsLeft: 0u64,
+        bid0: bid,
+        ax,
+        ay,
+        bx,
+        by,
+        barDist: 0.5 * lenSafe,
+        barLen: lenSafe,
+        barDir: 1.0,
+    })
+}
+
+fn Game.spawn_bouncecastle(mut g: Game, team: u64) {
+    let l = team_layout_for(g, team)
+    let rootX = team_root_x(team)
+    let mirrorX = if team == 0u64 { 1.0 } else { -1.0 }
+    let lax = -14.0
+    let lay = 12.0
+    let lbx = 14.0
+    let lby = 12.0
+    if l.trampolineValid() {
+        lax = l.trampAx
+        lay = l.trampAy
+        lbx = l.trampBx
+        lby = l.trampBy
+    }
+    let ax = rootX + lax * mirrorX
+    let ay = ROOT_Y + lay
+    let bx = rootX + lbx * mirrorX
+    let by = ROOT_Y + lby
+    let dx = bx - ax
+    let dy = by - ay
+    let len = (dx * dx + dy * dy).sqrt()
+    let lenSafe = if len < 0.1 { 0.1 } else { len }
+    let angle = dy.atan2(dx)
+    let body = Body {
+        x: 0.5 * (ax + bx),
+        y: 0.5 * (ay + by),
+        w: 9.98,
+        h: 0.82,
+        angle,
+        shape: SHAPE_BOX,
+        mass: 10.0,
+        gravityScale: 0.0,
+        friction: 0.0,
+        restitution: 1.0,
+        role: ROLE_BOUNCE,
+        matIndex: 2,
+        hp: 999.0,
+        maxHp: 999.0,
+        invulnerable: true,
+        flags: FLAG_STATIC | FLAG_BOUNCE,
+        kinematic: true,
+        rayBlock: false,
+    }
+    let bid = g.world.spawn(body)
+    g.effects.push(Effect {
+        id: POWERUP_BOUNCECASTLE,
+        team,
+        turnsLeft: 2u64,
+        bid0: bid,
+        ax,
+        ay,
+        bx,
+        by,
+        barDist: 0.5 * lenSafe,
+        barLen: lenSafe,
+        barDir: 1.0,
+    })
+    g.push_sound("ui_pop", 0.6, 1.0)
+}
+
+pub fn Game.remove_fence_panel(mut g: Game, bid: u32) {
+    for ei in 0..g.effects.len() {
+        let e = g.effects[ei]
+        if e.id == POWERUP_FENCE && (e.bid0 == bid || e.bid1 == bid || e.bid2 == bid) {
+            if e.bid0 == bid { g.effects[ei].bid0 = 0u32 }
+            if e.bid1 == bid { g.effects[ei].bid1 = 0u32 }
+            if e.bid2 == bid { g.effects[ei].bid2 = 0u32 }
+        }
+    }
+}
+
+pub fn Game.end_turn(mut g: Game) {
+    let team = g.activeTeam
+    g.teams[team].boost = false
+    // duration-based effects tick down at end of owner's turn
+    for ei in 0..g.effects.len() {
+        let e = g.effects[ei]
+        if e.id == 999u64 { continue }
+        if e.team == team && e.turnsLeft > 0u64 {
+            let nl = e.turnsLeft - 1u64
+            g.effects[ei].turnsLeft = nl
+            if nl == 0u64 {
+                g.remove_effect(ei)
+            }
+        }
+    }
+    // drop decorative effect slots
+    g.effects.retain { e => e.id != 999u64 }
+    // demolition rig countdown ticks once per completed team turn
+    if g.hasRig && g.rigActive {
+        if g.rigTurns > 0u64 { g.rigTurns -= 1u64 }
+        if g.rigTurns == 0u64 {
+            g.rig_explode()
+        }
+    }
+    // round end check
+    let a0 = g.count_alive(0u64)
+    let a1 = g.count_alive(1u64)
+    g.teams[0].aliveCount = a0
+    g.teams[1].aliveCount = a1
+    if a0 == 0u64 || a1 == 0u64 {
+        g.round_end()
+        return
+    }
+    g.begin_turn(1u64 - team)
+}
+
+pub fn Game.count_alive(g: Game, team: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..6u64 {
+        if g.teams[team].chars[k].alive { n += 1u64 }
+    }
+    n
+}
+
+pub fn Game.round_end(mut g: Game) {
+    let a0 = g.count_alive(0u64)
+    let a1 = g.count_alive(1u64)
+    g.teams[0].aliveCount = a0
+    g.teams[1].aliveCount = a1
+    let wasProg3 = g.room_progression() >= 3u64
+    let winner: i64 = -1
+    if a0 == 0u64 && a1 == 0u64 {
+        winner = -1
+    } else if a0 == 0u64 {
+        winner = 1
+    } else if a1 == 0u64 {
+        winner = 0
+    } else {
+        // safety: decide by fewer alive / draw
+        if a0 > a1 { winner = 0 } else if a1 > a0 { winner = 1 } else { winner = -1 }
+    }
+    if winner == 0 { g.scoreA += 1u64 } else if winner == 1 { g.scoreB += 1u64 }
+    let target = series_target(g.mode)
+    let seriesOver = target > 0u64 && (g.scoreA >= target || g.scoreB >= target)
+    g.phase = if seriesOver { PHASE_MATCH_END } else { PHASE_ROUND_END }
+    g.aimVisible = false
+    g.bullets = []
+    g.storms = []
+    if seriesOver {
+        let winTeam: i64 = if g.scoreA > g.scoreB { 0 } else if g.scoreB > g.scoreA { 1 } else { -1 }
+        g.winnerText = if winTeam == 0 { "Green wins the match!" } else if winTeam == 1 { "Purple wins the match!" } else { "The match ends in a draw!" }
+    } else {
+        if winner == 0 {
+            g.winnerText = "Green takes the round!"
+        } else if winner == 1 {
+            g.winnerText = "Purple takes the round!"
+        } else {
+            g.winnerText = "Draw! Nobody takes the round!"
+        }
+    }
+    // winning team dances, losing team panics
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            if !c.alive { continue }
+            let c2 = c
+            if winner < 0 {
+                c2.state = STATE_IDLE
+            } else if t.to_i64() == winner {
+                c2.state = STATE_DANCE
+            } else {
+                c2.state = STATE_AFRAID
+            }
+            c2.stateTimer = 0.0
+            g.teams[t].chars[k] = c2
+        }
+    }
+    g.set_banner(g.winnerText.clone(), "${g.scoreA} - ${g.scoreB}", "winner", 9999.0)
+    g.push_sound("crowd_cheer", 0.8, 1.0)
+    g.push_sound("round_win", 0.8, 1.0)
+    g.push_sound("neighbor_happy", 0.6, 1.0)
+    // tutorial progression
+    if g.tutorialMode {
+        if wasProg3 { g.tutorialComplete = true }
+        for i in 0..g.players.len() {
+            if !g.players[i].isAI && g.players[i].connected && g.players[i].progression < 3u64 {
+                g.players[i].progression += 1u64
+            }
+        }
+    }
+}
+
+pub fn Game.next_round(mut g: Game) {
+    if g.phase == PHASE_ROUND_END {
+        g.start_round()
+    } else if g.phase == PHASE_MATCH_END {
+        g.scoreA = 0u64
+        g.scoreB = 0u64
+        g.round = 0u64
+        g.start_round()
+    }
+}
+
+pub fn Game.quit_match(mut g: Game) {
+    g.phase = PHASE_LOBBY
+    g.subphase = SUB_COUNTDOWN
+    g.paused = false
+    g.solo = false
+    g.round = 0u64
+    g.scoreA = 0u64
+    g.scoreB = 0u64
+    g.world = world_new()
+    g.bullets = []
+    g.effects = []
+    g.storms = []
+    g.fx = []
+    g.sounds = []
+    g.winnerText = ""
+    g.bannerTitle = ""
+    g.bannerSub = ""
+    g.bannerKind = "none"
+    g.bannerTimer = 0.0
+    g.tutorialTitle = ""
+    g.tutorialText = ""
+    g.tutorialBannerTimer = 0.0
+    g.aimVisible = false
+    g.previewSlot = ""
+    g.hasRig = false
+    g.rigActive = false
+    g.players.retain { p => !p.isAI }
+    for p in mut g.players {
+        p.uiPage = "lobby"
+    }
+}
+
+pub fn Game.set_paused(mut g: Game, paused: bool) {
+    g.paused = paused
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "hoa-audio-gen"
+    version: "0.1.0"
+    entry: "hoa_audio.main"
+}

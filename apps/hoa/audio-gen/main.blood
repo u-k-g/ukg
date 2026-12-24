@@ -1,0 +1,122 @@
+namespace hoa_audio
+
+// THE HOA original SFX generator (61 sounds, no music/ambience loops).
+// Writes 16-bit PCM mono 24000 Hz WAV files plus manifest.json.
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try {
+            run_all()?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            let wrote = try { std.sys.Stdio.write_out("hoa-audio: done\n")?; true } catch { std.sys.IoError { .. } => false }
+            if wrote { 0u8 } else { 1u8 }
+        } else {
+            let wrote = try { std.sys.Stdio.write_out("hoa-audio: failed\n")?; true } catch { std.sys.IoError { .. } => false }
+            let _ = wrote
+            1u8
+        }
+    }
+}
+
+fn run_all() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let dir = std.os.env("HOA_AUDIO_OUT") ?? "audio-out"
+    std.sys.Fs.make_dir_all(dir)?
+    let m = Manifest { dir: dir.clone() }
+    m.sfx("ui_click", sfx_ui_click(), 0.9)?
+    m.sfx("ui_pop", sfx_ui_pop(), 0.9)?
+    m.sfx("turn_change", sfx_turn_change(), 0.9)?
+    m.sfx("countdown_beep", sfx_countdown_beep(), 0.9)?
+    m.sfx("countdown_tick", sfx_countdown_tick(), 0.9)?
+    m.sfx("powerup_get", sfx_powerup_get(), 0.9)?
+    m.sfx("fence_up", sfx_fence_up(), 0.9)?
+    m.sfx("fence_break", sfx_fence_break(), 0.9)?
+    m.sfx("boing", sfx_boing(), 0.9)?
+    m.sfx("crowd_cheer", sfx_crowd_cheer(), 0.9)?
+    m.sfx("round_win", sfx_round_win(), 0.9)?
+    m.sfx("alarm", sfx_alarm(), 0.9)?
+
+    m.sfx("flamingo_aim", sfx_flamingo_aim(), 0.9)?
+    m.sfx("flamingo_fire", sfx_flamingo_fire(), 0.9)?
+    m.sfx("flamingo_bounce", sfx_flamingo_bounce(), 0.9)?
+    m.sfx("flamingo_boom", sfx_flamingo_boom(), 0.9)?
+    m.sfx("leafblower_aim", sfx_leafblower_aim(), 0.9)?
+    m.sfx("leafblower_fire", sfx_leafblower_fire(), 0.9)?
+    m.sfx("leafblower_boom", sfx_leafblower_boom(), 0.9)?
+    m.sfx("boulder_aim", sfx_boulder_aim(), 0.9)?
+    m.sfx("boulder_fire", sfx_boulder_fire(), 0.9)?
+    m.sfx("boulder_hit", sfx_boulder_hit(), 0.9)?
+    m.sfx("citation_aim", sfx_citation_aim(), 0.9)?
+    m.sfx("citation_fire", sfx_citation_fire(), 0.9)?
+    m.sfx("citation_hit", sfx_citation_hit(), 0.9)?
+    m.sfx("skyrocket_aim", sfx_skyrocket_aim(), 0.9)?
+    m.sfx("skyrocket_fire", sfx_skyrocket_fire(), 0.9)?
+    m.sfx("skyrocket_loop", sfx_skyrocket_loop(), 0.9)?
+    m.sfx("skyrocket_boom", sfx_skyrocket_boom(), 0.9)?
+    m.sfx("triples_aim", sfx_triples_aim(), 0.9)?
+    m.sfx("triples_fire", sfx_triples_fire(), 0.9)?
+    m.sfx("triples_split", sfx_triples_split(), 0.9)?
+    m.sfx("triples_hit", sfx_triples_hit(), 0.9)?
+    m.sfx("granola_aim", sfx_granola_aim(), 0.9)?
+    m.sfx("granola_fire", sfx_granola_fire(), 0.9)?
+    m.sfx("granola_split", sfx_granola_split(), 0.9)?
+    m.sfx("granola_mini_boom", sfx_granola_mini_boom(), 0.9)?
+    m.sfx("granola_boom", sfx_granola_boom(), 0.9)?
+    m.sfx("squirrel_aim", sfx_squirrel_aim(), 0.9)?
+    m.sfx("squirrel_fire", sfx_squirrel_fire(), 0.9)?
+    m.sfx("squirrel_hop", sfx_squirrel_hop(), 0.9)?
+    m.sfx("squirrel_boom", sfx_squirrel_boom(), 0.9)?
+    m.sfx("drone_aim", sfx_drone_aim(), 0.9)?
+    m.sfx("drone_fire", sfx_drone_fire(), 0.9)?
+    m.sfx("drone_drop", sfx_drone_drop(), 0.9)?
+    m.sfx("drone_boom", sfx_drone_boom(), 0.9)?
+    m.sfx("lawnchair_aim", sfx_lawnchair_aim(), 0.9)?
+    m.sfx("lawnchair_fire", sfx_lawnchair_fire(), 0.9)?
+    m.sfx("lawnchair_boom", sfx_lawnchair_boom(), 0.9)?
+    m.sfx("hail_impact", sfx_hail_impact(), 0.9)?
+    m.sfx("demolition_boom", sfx_demolition_boom(), 0.9)?
+
+    m.sfx("break_thatch", sfx_break_thatch(), 0.9)?
+    m.sfx("break_shrub", sfx_break_shrub(), 0.9)?
+    m.sfx("break_wood", sfx_break_wood(), 0.9)?
+    m.sfx("break_brick", sfx_break_brick(), 0.9)?
+    m.sfx("break_concrete", sfx_break_concrete(), 0.9)?
+    m.sfx("break_foam", sfx_break_foam(), 0.9)?
+    m.sfx("break_furniture", sfx_break_furniture(), 0.9)?
+
+    m.sfx("neighbor_yell", sfx_neighbor_yell(), 0.9)?
+    m.sfx("neighbor_happy", sfx_neighbor_happy(), 0.9)?
+    m.sfx("neighbor_panic", sfx_neighbor_panic(), 0.9)?
+
+    // manifest.json
+    let js = "{\n  \"files\": [\n"
+    let count = m.entries.len()
+    for i in 0..count {
+        let e = m.entries[i]
+        js.push("    { \"id\": \"")
+        js.push(e.id)
+        js.push("\", \"file\": \"")
+        js.push(e.id)
+        js.push(".wav\", \"seconds\": ")
+        std.text.push_f64(mut js, e.seconds, 3)
+        js.push(", \"bytes\": ")
+        std.text.push_u64(mut js, e.bytes)
+        if i + 1 < count {
+            js.push(" },\n")
+        } else {
+            js.push(" }\n")
+        }
+    }
+    js.push("  ]\n}\n")
+    let mpath = "${dir}/manifest.json"
+    std.sys.write_text(mpath, js)?
+    let msg = "hoa-audio: wrote "
+    std.text.push_u64(mut msg, count)
+    msg.push(" wav files to ")
+    msg.push(dir)
+    msg.push("\n")
+    std.sys.Stdio.write_out(msg)?
+}

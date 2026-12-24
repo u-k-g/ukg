@@ -1,0 +1,294 @@
+namespace net.ws
+
+// ---- net.ws unit tests ----
+
+test "websocket accept key RFC 6455 vector" {
+    assert websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    assert websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    assert websocket_accept_key("bad") == ""
+}
+
+test "ws frame roundtrip 5 bytes" {
+    let payload: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8]
+    let frame = encode_frame(true, WS_OPCODE_TEXT, payload)
+    assert frame.len() == 7u64
+    match decode_frame(frame.view_of(), 1_048_576u64) {
+        .Frame { frame: got, consumed } => {
+            assert consumed == frame.len()
+            assert got.fin && got.opcode == 1u8 && !got.masked
+            assert got.payload.len() == 5u64
+            for i in 0..5u64 { assert got.payload[i] == payload[i] }
+        },
+        _ => assert false,
+    }
+}
+
+test "ws frame roundtrip 200 bytes 16-bit length" {
+    let payload: Vec<u8> = Vec.with_capacity(200u64)
+    for i in 0..200u64 { payload.push_byte((i % 251u64).to_u8()) }
+    let frame = encode_frame(true, WS_OPCODE_BINARY, payload.view_of())
+    assert frame.byte(0) == 0x82u8
+    assert frame.byte(1) == 126u8
+    match decode_frame(frame.view_of(), 1_048_576u64) {
+        .Frame { frame: got, consumed } => {
+            assert consumed == frame.len()
+            assert got.payload.len() == 200u64
+            for i in 0..200u64 { assert got.payload[i] == payload[i] }
+        },
+        _ => assert false,
+    }
+}
+
+test "ws frame roundtrip 70000 bytes 64-bit length and masked" {
+    let payload: Vec<u8> = Vec.with_capacity(70_000u64)
+    for i in 0..70_000u64 { payload.push_byte((i % 253u64).to_u8()) }
+    let frame = encode_frame(true, WS_OPCODE_TEXT, payload.view_of())
+    assert frame.byte(0) == 0x81u8
+    assert frame.byte(1) == 127u8
+    assert frame.len() == 70_010u64
+    match decode_frame(frame.view_of(), 1_048_576u64) {
+        .Frame { frame: got, consumed } => {
+            assert consumed == frame.len()
+            assert got.payload.len() == 70_000u64
+            for i in 0..70_000u64 { assert got.payload[i] == payload[i] }
+        },
+        _ => assert false,
+    }
+    let mask: [u8; 4] = [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+    let mframe = encode_frame_masked(true, WS_OPCODE_BINARY, payload.view_of(), mask)
+    assert mframe.byte(1) == 0xffu8
+    match decode_frame(mframe.view_of(), 1_048_576u64) {
+        .Frame { frame: got, consumed } => {
+            assert consumed == mframe.len()
+            assert got.masked && got.payload.len() == 70_000u64
+            assert got.payload[0] == payload[0] && got.payload[69_999] == payload[69_999]
+        },
+        _ => assert false,
+    }
+}
+
+test "ws masked RFC 6455 Hello frame decode" {
+    // RFC 6455 §5.7 example: 0x81 0x85 0x37 0xfa 0x21 0x3d 0x7f 0x9f 0x4d 0x51 0x58
+    let raw: [u8; 11] = [0x81u8, 0x85u8, 0x37u8, 0xfau8, 0x21u8, 0x3du8, 0x7fu8, 0x9fu8, 0x4du8, 0x51u8, 0x58u8]
+    match decode_frame(raw, 65536u64) {
+        .Frame { frame: got, consumed } => {
+            assert consumed == 11u64 && got.fin && got.masked && got.opcode == 1u8
+            let text = std.bytes.to_str(got.payload.view_of()) ?? ""
+            assert text == "Hello"
+        },
+        _ => assert false,
+    }
+}
+
+test "ws ping pong and close actions" {
+    let fragment = WsFragment.new()
+    let mask: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let ping_payload: [u8; 3] = [7u8, 8u8, 9u8]
+    let ping_raw = encode_frame_masked(true, WS_OPCODE_PING, ping_payload, [1u8, 2u8, 3u8, 4u8])
+    match decode_frame(ping_raw.view_of(), 65536u64) {
+        .Frame { frame, consumed: _ } => {
+            match apply_client_frame(mut fragment, frame, 65536u64) {
+                .Pong { payload } => {
+                    assert payload.len() == 3u64 && payload[0] == 7u8 && payload[2] == 9u8
+                    let pong_frame = encode_frame(true, WS_OPCODE_PONG, payload.view_of())
+                    assert pong_frame.byte(0) == 0x8au8 && pong_frame.byte(1) == 3u8
+                },
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    let close_payload: [u8; 2] = [0x03u8, 0xe8u8]
+    let close_raw = encode_frame_masked(true, WS_OPCODE_CLOSE, close_payload, [5u8, 6u8, 7u8, 8u8])
+    match decode_frame(close_raw.view_of(), 65536u64) {
+        .Frame { frame, consumed: _ } => {
+            match apply_client_frame(mut fragment, frame, 65536u64) {
+                .Close { payload } => {
+                    assert payload.len() == 2u64 && payload[0] == 0x03u8 && payload[1] == 0xe8u8
+                },
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    // Unmasked client frame must be rejected as a protocol error.
+    let unmasked = encode_frame(true, WS_OPCODE_TEXT, ping_payload)
+    match decode_frame(unmasked.view_of(), 65536u64) {
+        .Frame { frame, consumed: _ } => {
+            match apply_client_frame(mut fragment, frame, 65536u64) {
+                .ProtocolError { code } => assert code == 1002u16,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    // Silence unused variable warning for mask.
+    assert mask[0] == 1u8
+}
+
+test "ws incremental byte by byte feed and concatenated frames" {
+    let mask: [u8; 4] = [0xa1u8, 0xb2u8, 0xc3u8, 0xd4u8]
+    let raw = encode_frame_masked(true, WS_OPCODE_TEXT, b"split-test", mask)
+    // byte-by-byte prefixes are all Incomplete until the whole frame arrives
+    for cut in 0..raw.len() {
+        match decode_frame(raw.view_of()[0..cut], 65536u64) {
+            .Incomplete => (),
+            _ => assert false,
+        }
+    }
+    match decode_frame(raw.view_of(), 65536u64) {
+        .Frame { frame, consumed } => {
+            assert consumed == raw.len()
+            assert (std.bytes.to_str(frame.payload.view_of()) ?? "") == "split-test"
+        },
+        _ => assert false,
+    }
+    // two concatenated frames in one buffer
+    let f1 = encode_frame_masked(true, WS_OPCODE_TEXT, b"one", mask)
+    let f2 = encode_frame_masked(true, WS_OPCODE_TEXT, b"two", mask)
+    let both = std.bytes.Bytes.new()
+    both.push_bytes(f1.view_of())
+    both.push_bytes(f2.view_of())
+    let at: u64 = 0u64
+    let count: u64 = 0u64
+    while at < both.len() {
+        match decode_frame(both.view_of()[at..both.len()], 65536u64) {
+            .Frame { frame, consumed } => {
+                let txt = std.bytes.to_str(frame.payload.view_of()) ?? ""
+                if count == 0u64 {
+                    assert txt == "one"
+                } else {
+                    assert txt == "two"
+                }
+                at += consumed
+                count += 1u64
+            },
+            _ => break,
+        }
+    }
+    assert count == 2u64
+}
+
+test "ws fragmented text reassembly" {
+    let fragment = WsFragment.new()
+    let mask: [u8; 4] = [9u8, 8u8, 7u8, 6u8]
+    let raw1 = encode_frame_masked(false, WS_OPCODE_TEXT, b"hel", mask)
+    let raw2 = encode_frame_masked(false, WS_OPCODE_CONTINUATION, b"lo ", mask)
+    let raw3 = encode_frame_masked(true, WS_OPCODE_CONTINUATION, b"world", mask)
+    let frames: Vec<std.bytes.Bytes> = [raw1, raw2, raw3]
+    let got_text = ""
+    let got_count: u64 = 0u64
+    for raw in frames {
+        match decode_frame(raw.view_of(), 65536u64) {
+            .Frame { frame, consumed: _ } => {
+                match apply_client_frame(mut fragment, frame, 65536u64) {
+                    .Message { text } => {
+                        got_text = text
+                        got_count += 1u64
+                    },
+                    .Nothing => (),
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+    }
+    assert got_count == 1u64 && got_text == "hello world"
+}
+
+test "http path traversal blocked" {
+    match net.host.normalize_url_path("/../secret.txt") {
+        .Forbidden => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/a/../../etc/passwd") {
+        .Forbidden => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/%2e%2e/secret") {
+        .Forbidden => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/..%2fsecret") {
+        .Forbidden => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/a\\..\\b") {
+        .Forbidden => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/assets/app.js?v=1") {
+        .Ok { path } => assert path == "/assets/app.js",
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/play?room=ABCD") {
+        .Ok { path } => assert path == "/play",
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("relative/path") {
+        .BadRequest => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/bad%zzescape") {
+        .BadRequest => (),
+        _ => assert false,
+    }
+    match net.host.normalize_url_path("/bad%00nul") {
+        .BadRequest => (),
+        _ => assert false,
+    }
+}
+
+test "mime mapping exact" {
+    assert net.host.mime_for("/index.html") == "text/html; charset=utf-8"
+    assert net.host.mime_for("/app.js") == "text/javascript; charset=utf-8"
+    assert net.host.mime_for("/mod.mjs") == "text/javascript; charset=utf-8"
+    assert net.host.mime_for("/style.css") == "text/css; charset=utf-8"
+    assert net.host.mime_for("/data.json") == "application/json; charset=utf-8"
+    assert net.host.mime_for("/game.wasm") == "application/wasm"
+    assert net.host.mime_for("/fonts/Bangers-Regular.ttf") == "font/ttf"
+    assert net.host.mime_for("/fonts/x.woff2") == "font/woff2"
+    assert net.host.mime_for("/audio/boing.wav") == "audio/wav"
+    assert net.host.mime_for("/img/a.png") == "image/png"
+    assert net.host.mime_for("/img/a.jpg") == "image/jpeg"
+    assert net.host.mime_for("/img/a.jpeg") == "image/jpeg"
+    assert net.host.mime_for("/img/a.svg") == "image/svg+xml"
+    assert net.host.mime_for("/blob.unknown") == "application/octet-stream"
+    assert net.host.mime_for("/noext") == "application/octet-stream"
+}
+
+test "static file candidate mapping" {
+    let root = net.host.static_file_candidates("public", "/")
+    assert root.len() == 1u64 && root[0] == "public/index.html"
+    let play = net.host.static_file_candidates("public", "/play")
+    assert play.len() == 2u64 && play[0] == "public/play.html" && play[1] == "public/play/index.html"
+    let dir = net.host.static_file_candidates("public", "/assets/")
+    assert dir.len() == 1u64 && dir[0] == "public/assets/index.html"
+    let f = net.host.static_file_candidates("public", "/assets/app.js")
+    assert f.len() == 1u64 && f[0] == "public/assets/app.js"
+}
+
+test "http header parsing case insensitive" {
+    let head = "GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+    assert (net.host.header_value(head, "upgrade") ?? "") == "WebSocket"
+    assert (net.host.header_value(head, "SEC-WEBSOCKET-KEY") ?? "") == "dGhlIHNhbXBsZSBub25jZQ=="
+    assert (net.host.header_value(head, "connection") ?? "") == "keep-alive, Upgrade"
+    assert (net.host.header_value(head, "missing") ?? "none") == "none"
+}
+
+test "lan_ipv4s returns non-loopback addresses" {
+    provide { std.sys.Host } {
+        let ips = net.host.lan_ipv4s()
+        assert ips.len() >= 1u64
+        for ip in ips {
+            assert !ip.starts_with("127.")
+            assert ip != "0.0.0.0"
+        }
+        let found_private: bool = false
+        for ip in ips {
+            if ip.starts_with("192.168.") { found_private = true }
+        }
+        // On this machine wlan0 is 192.168.68.100; require a 192.168 LAN address.
+        assert found_private
+    }
+}

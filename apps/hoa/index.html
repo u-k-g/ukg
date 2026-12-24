@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>THE HOA — Big Screen</title>
+    <link rel="stylesheet" href="/src/screen.css" />
+  </head>
+  <body>
+    <div id="screen-root">
+      <canvas id="stage"></canvas>
+      <div id="blood-scanlines" aria-hidden="true"></div>
+      <div id="blood-vignette" aria-hidden="true"></div>
+      <div id="conn-pill" class="float-pill hidden">Reconnecting…</div>
+      <div id="fixture-badge" class="float-pill hidden">OFFLINE DEMO</div>
+      <button id="sound-badge" class="float-pill hidden" type="button">TAP FOR SOUND</button>
+      <button id="mute-btn" class="float-pill" type="button">SOUND ON</button>
+      <div id="lobby-overlay" class="overlay hidden"></div>
+      <div id="end-overlay" class="overlay hidden"></div>
+      <div id="replaced-overlay" class="replaced-overlay hidden" role="dialog" aria-live="polite">
+        <div class="replaced-panel">
+          <h2 class="replaced-title">Another tab is hosting this room</h2>
+          <p class="replaced-note">This tab paused its game ticks so both tabs do not fight over the room.</p>
+          <button id="take-back-btn" class="btn primary" type="button">Take back hosting</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/screen.ts"></script>
+  </body>
+</html>

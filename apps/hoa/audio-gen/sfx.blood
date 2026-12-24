@@ -1,0 +1,703 @@
+namespace hoa_audio
+
+// Original synthesized sound effects for THE HOA. Every sound is built from
+// oscillators, FM, sweeps, filtered PRNG noise and envelopes.
+
+pub fn n_of(sec: f64) -> u64 {
+    (sec * SR).round().to_u64()
+}
+
+pub fn spring_boing(mut buf: [f64], delay: f64, dur: f64, f0: f64, f1: f64, amp: f64, decay: f64, vib_hz: f64, vib_depth: f64, seed: u64) {
+    add_tone(mut buf, Tone { kind: 1, f0: f0, f1: f1, sweep: 9.0, amp: amp, attack: 0.004, decay: decay, dur: dur, delay: delay, vib_hz: vib_hz, vib_depth: vib_depth, release: 0.04 })
+    add_tone(mut buf, Tone { kind: 0, f0: f0 * 2.0, f1: f1 * 2.0, sweep: 9.0, amp: amp * 0.35, attack: 0.004, decay: decay * 1.6, dur: dur * 0.8, delay: delay, vib_hz: vib_hz, vib_depth: vib_depth, release: 0.04 })
+    add_tone(mut buf, Tone { kind: 0, f0: 115.0, f1: 70.0, sweep: 12.0, amp: amp * 0.6, attack: 0.002, decay: decay * 1.5, dur: dur * 0.7, delay: delay, release: 0.02 })
+    add_noise(mut buf, delay, dur * 0.6, amp * 0.25, 3, f1 * 4.0, f1 * 2.0, decay * 1.3, 0.003, seed)
+}
+
+pub fn yell_syllable(mut buf: [f64], delay: f64, dur: f64, f0: f64, f1: f64, amp: f64, vib_hz: f64, vib_depth: f64, idx: f64, seed: u64) {
+    add_tone(mut buf, Tone { kind: 5, f0: f0, f1: f1, sweep: 3.0, amp: amp, attack: 0.025, decay: 2.4, dur: dur, delay: delay, vib_hz: vib_hz, vib_depth: vib_depth, fm_ratio: 2.02, fm_index: idx, fm_decay: 1.2, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 2, f0: f0 * 0.5, f1: f1 * 0.5, sweep: 3.0, amp: amp * 0.3, attack: 0.03, decay: 2.8, dur: dur, delay: delay, vib_hz: vib_hz, vib_depth: vib_depth, release: 0.05 })
+    add_noise(mut buf, delay, dur, amp * 0.12, 3, f0 * 2.2, f1 * 2.2, 4.0, 0.02, seed)
+}
+
+pub fn bird_chirp(mut buf: [f64], delay: f64, f0: f64, f1: f64, f2: f64, dur: f64, amp: f64, seed: u64) {
+    add_tone(mut buf, Tone { kind: 0, f0: f0, f1: f1, sweep: 14.0, amp: amp, attack: 0.012, decay: 6.0, dur: dur, delay: delay, vib_hz: 34.0, vib_depth: 0.025, release: 0.02 })
+    add_tone(mut buf, Tone { kind: 1, f0: f1, f1: f2, sweep: 10.0, amp: amp * 0.55, attack: 0.01, decay: 8.0, dur: dur * 0.8, delay: delay + dur * 0.45, vib_hz: 40.0, vib_depth: 0.03, release: 0.02 })
+    add_noise(mut buf, delay, 0.015, amp * 0.15, 3, 4500.0, 3800.0, 60.0, 0.001, seed)
+}
+
+// ---------------------------------------------------------------------------
+// UI / flow / power-ups
+// ---------------------------------------------------------------------------
+
+pub fn sfx_ui_click() -> Vec<f64> {
+    let buf = new_buf(n_of(0.16))
+    add_tone(mut buf, Tone { kind: 0, f0: 1500.0, f1: 1050.0, sweep: 45.0, amp: 0.6, attack: 0.001, decay: 48.0, dur: 0.07, release: 0.01 })
+    add_noise(mut buf, 0.0, 0.012, 0.35, 2, 4200.0, 2600.0, 90.0, 0.0005, 11)
+    buf
+}
+
+pub fn sfx_ui_pop() -> Vec<f64> {
+    let buf = new_buf(n_of(0.17))
+    add_pop(mut buf, 0.0, 420.0, 980.0, 55.0, 0.16, 0.75, 28.0)
+    add_tone(mut buf, Tone { kind: 1, f0: 880.0, f1: 1320.0, sweep: 40.0, amp: 0.2, attack: 0.002, decay: 26.0, dur: 0.1 })
+    add_noise(mut buf, 0.0, 0.012, 0.2, 2, 3500.0, 2000.0, 70.0, 0.0005, 12)
+    buf
+}
+
+pub fn sfx_turn_change() -> Vec<f64> {
+    let buf = new_buf(n_of(0.6))
+    add_bell(mut buf, 0.0, 523.25, 0.65, 8.0, 0.45, 2.2, 3.0)
+    add_bell(mut buf, 0.13, 659.25, 0.6, 7.0, 0.44, 2.2, 3.0)
+    add_tone(mut buf, Tone { kind: 1, f0: 261.6, f1: 261.6, amp: 0.16, attack: 0.02, decay: 3.0, dur: 0.5, release: 0.1 })
+    add_tone(mut buf, Tone { kind: 0, f0: 783.99, f1: 783.99, amp: 0.12, attack: 0.015, decay: 5.0, dur: 0.4, delay: 0.13 })
+    buf
+}
+
+pub fn sfx_countdown_beep() -> Vec<f64> {
+    let buf = new_buf(n_of(0.22))
+    add_tone(mut buf, Tone { kind: 3, f0: 880.0, f1: 880.0, amp: 0.42, attack: 0.004, decay: 5.0, dur: 0.2, vib_hz: 8.0, vib_depth: 0.006, release: 0.02 })
+    add_tone(mut buf, Tone { kind: 0, f0: 1760.0, f1: 1760.0, amp: 0.25, attack: 0.003, decay: 8.0, dur: 0.18, release: 0.02 })
+    add_tone(mut buf, Tone { kind: 1, f0: 440.0, f1: 440.0, amp: 0.2, attack: 0.004, decay: 4.0, dur: 0.2, release: 0.03 })
+    buf
+}
+
+pub fn sfx_countdown_tick() -> Vec<f64> {
+    let buf = new_buf(n_of(0.16))
+    add_pop(mut buf, 0.0, 1150.0, 920.0, 70.0, 0.09, 0.7, 45.0)
+    add_noise(mut buf, 0.0, 0.014, 0.35, 3, 3200.0, 2200.0, 80.0, 0.0005, 14)
+    add_tone(mut buf, Tone { kind: 0, f0: 560.0, f1: 480.0, amp: 0.25, attack: 0.001, decay: 55.0, dur: 0.07 })
+    buf
+}
+
+pub fn sfx_powerup_get() -> Vec<f64> {
+    let buf = new_buf(n_of(0.9))
+    let notes: [f64; 6] = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568.0]
+    for i in 0..6 {
+        add_bell(mut buf, i.to_f64() * 0.072, notes[i], 0.55, 8.0 - i.to_f64() * 0.5, 0.42, 2.4, 3.0)
+        add_tone(mut buf, Tone { kind: 0, f0: notes[i] * 2.0, f1: notes[i] * 2.0, amp: 0.14, attack: 0.004, decay: 11.0, dur: 0.25, delay: i.to_f64() * 0.072 })
+    }
+    add_tone(mut buf, Tone { kind: 1, f0: 130.8, f1: 130.8, amp: 0.28, attack: 0.01, decay: 2.2, dur: 0.75, delay: 0.1, release: 0.12 })
+    add_tone(mut buf, Tone { kind: 0, f0: 392.0, f1: 392.0, amp: 0.16, attack: 0.02, decay: 2.0, dur: 0.72, delay: 0.1, release: 0.12 })
+    add_noise(mut buf, 0.35, 0.4, 0.12, 4, 3600.0, 2800.0, 5.0, 0.04, 77)
+    buf
+}
+
+pub fn sfx_fence_up() -> Vec<f64> {
+    let buf = new_buf(n_of(0.58))
+    // ratchet clicks ascending like pickets being hammered in
+    for i in 0..6 {
+        let d = i.to_f64() * 0.075
+        add_noise(mut buf, d, 0.03, 0.55, 2, 2800.0 + i.to_f64() * 250.0, 1700.0, 60.0, 0.001, 200 + i)
+        add_pop(mut buf, d, 260.0 + i.to_f64() * 24.0, 180.0 + i.to_f64() * 20.0, 20.0, 0.07, 0.35, 30.0)
+    }
+    add_tone(mut buf, Tone { kind: 2, f0: 240.0, f1: 520.0, sweep: 5.0, amp: 0.28, attack: 0.02, decay: 3.5, dur: 0.5, vib_hz: 11.0, vib_depth: 0.02, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 1, f0: 520.0, f1: 780.0, sweep: 3.0, amp: 0.25, attack: 0.03, decay: 5.0, dur: 0.35, delay: 0.26 })
+    buf
+}
+
+pub fn sfx_fence_break() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    add_noise(mut buf, 0.0, 0.13, 0.85, 2, 3600.0, 1400.0, 26.0, 0.001, 208)
+    add_noise(mut buf, 0.045, 0.2, 0.6, 3, 1900.0, 700.0, 20.0, 0.002, 209)
+    add_tone(mut buf, Tone { kind: 1, f0: 540.0, f1: 170.0, sweep: 14.0, amp: 0.6, attack: 0.002, decay: 12.0, dur: 0.4, vib_hz: 21.0, vib_depth: 0.05, release: 0.04 })
+    add_tone(mut buf, Tone { kind: 0, f0: 130.0, f1: 70.0, sweep: 10.0, amp: 0.5, attack: 0.002, decay: 14.0, dur: 0.3 })
+    add_noise(mut buf, 0.08, 0.3, 0.3, 4, 2400.0, 1300.0, 10.0, 0.005, 213)
+    buf
+}
+
+pub fn sfx_boing() -> Vec<f64> {
+    let buf = new_buf(n_of(0.72))
+    spring_boing(mut buf, 0.0, 0.68, 155.0, 372.0, 0.8, 4.6, 14.0, 0.13, 301)
+    add_tone(mut buf, Tone { kind: 2, f0: 158.0, f1: 376.0, sweep: 9.0, amp: 0.16, attack: 0.005, decay: 4.2, dur: 0.62, delay: 0.01, vib_hz: 14.0, vib_depth: 0.14 })
+    add_noise(mut buf, 0.0, 0.03, 0.25, 3, 1200.0, 600.0, 60.0, 0.001, 302)
+    buf
+}
+
+pub fn sfx_crowd_cheer() -> Vec<f64> {
+    let buf = new_buf(n_of(1.85))
+    add_noise(mut buf, 0.04, 1.78, 0.7, 5, 1500.0, 900.0, 1.25, 0.22, 401)
+    add_noise(mut buf, 0.0, 1.82, 0.42, 3, 900.0, 1400.0, 0.9, 0.25, 402)
+    add_noise(mut buf, 0.1, 1.65, 0.28, 1, 2600.0, 800.0, 1.2, 0.18, 403)
+    // individual whoops
+    add_tone(mut buf, Tone { kind: 0, f0: 520.0, f1: 900.0, sweep: 3.2, amp: 0.26, attack: 0.03, decay: 3.8, dur: 0.34, delay: 0.1, vib_hz: 8.0, vib_depth: 0.05 })
+    add_tone(mut buf, Tone { kind: 1, f0: 700.0, f1: 1180.0, sweep: 2.8, amp: 0.2, attack: 0.04, decay: 4.6, dur: 0.4, delay: 0.36, vib_hz: 7.0, vib_depth: 0.04 })
+    add_tone(mut buf, Tone { kind: 0, f0: 460.0, f1: 780.0, sweep: 3.5, amp: 0.22, attack: 0.03, decay: 3.2, dur: 0.36, delay: 0.68, vib_hz: 9.0, vib_depth: 0.05 })
+    add_tone(mut buf, Tone { kind: 1, f0: 840.0, f1: 1320.0, sweep: 4.0, amp: 0.18, attack: 0.04, decay: 5.0, dur: 0.42, delay: 0.98, vib_hz: 8.0, vib_depth: 0.05 })
+    add_tone(mut buf, Tone { kind: 0, f0: 610.0, f1: 1020.0, sweep: 3.0, amp: 0.2, attack: 0.03, decay: 4.2, dur: 0.3, delay: 1.28, vib_hz: 7.5, vib_depth: 0.05 })
+    // claps
+    for c in 0..11 {
+        let d = 0.18 + c.to_f64() * 0.135
+        add_noise(mut buf, d, 0.055, 0.26, 2, 2800.0, 1500.0, 55.0, 0.001, 420u64 + c)
+    }
+    buf
+}
+
+pub fn sfx_round_win() -> Vec<f64> {
+    let buf = new_buf(n_of(1.8))
+    let lead: [f64; 6] = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5]
+    let at: [f64; 6] = [0.0, 0.13, 0.26, 0.39, 0.6, 0.74]
+    for i in 0..6 {
+        add_bell(mut buf, at[i], lead[i], 0.5, 5.5, 0.55, 2.8, 2.4)
+        add_tone(mut buf, Tone { kind: 2, f0: lead[i] * 0.5, f1: lead[i] * 0.5, amp: 0.16, attack: 0.01, decay: 5.0, dur: 0.5, delay: at[i], trem_hz: 9.0, trem_depth: 0.2 })
+    }
+    // final held chord C major
+    let chord: [f64; 4] = [261.63, 392.0, 523.25, 783.99]
+    for i in 0..4 {
+        add_tone(mut buf, Tone { kind: 1, f0: chord[i], f1: chord[i], amp: 0.26, attack: 0.02, decay: 1.6, dur: 0.98, delay: 0.82, vib_hz: 5.5, vib_depth: 0.004, release: 0.09 })
+        add_bell(mut buf, 0.82, chord[i] * 2.0, 0.2, 3.0, 0.9, 2.0, 3.0)
+    }
+    add_tone(mut buf, Tone { kind: 0, f0: 65.4, f1: 65.4, amp: 0.45, attack: 0.01, decay: 2.6, dur: 0.9, delay: 0.82, release: 0.1 })
+    add_noise(mut buf, 0.85, 0.85, 0.16, 4, 4200.0, 3000.0, 3.5, 0.05, 500)
+    buf
+}
+
+pub fn sfx_alarm() -> Vec<f64> {
+    let buf = new_buf(n_of(1.2))
+    for i in 0..4 {
+        let d = i.to_f64() * 0.28
+        let f = if i % 2 == 0 { 660.0 } else { 880.0 }
+        add_tone(mut buf, Tone { kind: 3, f0: f, f1: f, amp: 0.42, attack: 0.008, decay: 2.2, dur: 0.26, delay: d, vib_hz: 14.0, vib_depth: 0.012, trem_hz: 22.0, trem_depth: 0.35, release: 0.02 })
+        add_tone(mut buf, Tone { kind: 2, f0: f * 0.5, f1: f * 0.5, amp: 0.2, attack: 0.008, decay: 2.6, dur: 0.26, delay: d, release: 0.02 })
+        add_tone(mut buf, Tone { kind: 0, f0: f * 2.0, f1: f * 2.0, amp: 0.16, attack: 0.006, decay: 3.5, dur: 0.25, delay: d, vib_hz: 14.0, vib_depth: 0.012, release: 0.02 })
+    }
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Flamingo family: rubbery cartoon lawn ornaments
+// ---------------------------------------------------------------------------
+
+pub fn sfx_flamingo_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.45))
+    add_tone(mut buf, Tone { kind: 1, f0: 210.0, f1: 430.0, sweep: 6.0, amp: 0.5, attack: 0.04, decay: 3.2, dur: 0.42, vib_hz: 23.0, vib_depth: 0.1, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 0, f0: 420.0, f1: 860.0, sweep: 6.0, amp: 0.22, attack: 0.04, decay: 4.0, dur: 0.4, vib_hz: 23.0, vib_depth: 0.12, release: 0.05 })
+    add_noise(mut buf, 0.03, 0.36, 0.12, 3, 900.0, 1700.0, 4.0, 0.06, 601)
+    buf
+}
+
+pub fn sfx_flamingo_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.5))
+    add_tone(mut buf, Tone { kind: 1, f0: 640.0, f1: 250.0, sweep: 11.0, amp: 0.72, attack: 0.004, decay: 9.0, dur: 0.46, vib_hz: 19.0, vib_depth: 0.09, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 2, f0: 320.0, f1: 140.0, sweep: 8.0, amp: 0.24, attack: 0.004, decay: 12.0, dur: 0.4, vib_hz: 19.0, vib_depth: 0.1, release: 0.05 })
+    add_noise(mut buf, 0.0, 0.34, 0.45, 3, 2000.0, 520.0, 10.0, 0.004, 602)
+    add_pop(mut buf, 0.0, 900.0, 1700.0, 60.0, 0.06, 0.4, 40.0)
+    buf
+}
+
+pub fn sfx_flamingo_bounce() -> Vec<f64> {
+    let buf = new_buf(n_of(0.42))
+    spring_boing(mut buf, 0.0, 0.38, 140.0, 322.0, 0.8, 12.0, 18.0, 0.18, 603)
+    add_tone(mut buf, Tone { kind: 1, f0: 300.0, f1: 420.0, sweep: 18.0, amp: 0.28, attack: 0.004, decay: 14.0, dur: 0.3, vib_hz: 22.0, vib_depth: 0.12 })
+    buf
+}
+
+pub fn sfx_flamingo_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.12))
+    // balloon pop transient
+    add_noise(mut buf, 0.0, 0.06, 0.95, 2, 5200.0, 1800.0, 42.0, 0.0005, 604)
+    add_pop(mut buf, 0.0, 1600.0, 420.0, 120.0, 0.08, 0.75, 60.0)
+    add_boom(mut buf, 0.02, 1.02, 0.85, 4200.0, 180.0, 5.6, 170.0, 46.0, 0.8, true, 610)
+    // rubber squeal tail
+    add_tone(mut buf, Tone { kind: 1, f0: 980.0, f1: 300.0, sweep: 5.5, amp: 0.42, attack: 0.01, decay: 6.5, dur: 0.72, delay: 0.08, vib_hz: 25.0, vib_depth: 0.15, release: 0.08 })
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Leaf blower family: garden machinery
+// ---------------------------------------------------------------------------
+
+pub fn sfx_leafblower_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    add_tone(mut buf, Tone { kind: 2, f0: 64.0, f1: 132.0, sweep: 6.5, amp: 0.6, attack: 0.03, decay: 2.6, dur: 0.48, trem_hz: 54.0, trem_depth: 0.42, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 2, f0: 128.0, f1: 264.0, sweep: 6.5, amp: 0.22, attack: 0.03, decay: 3.2, dur: 0.46, trem_hz: 54.0, trem_depth: 0.4, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 0, f0: 520.0, f1: 640.0, sweep: 4.0, amp: 0.14, attack: 0.05, decay: 4.0, dur: 0.44, trem_hz: 54.0, trem_depth: 0.3, release: 0.05 })
+    add_noise(mut buf, 0.0, 0.48, 0.22, 1, 2600.0, 1800.0, 3.0, 0.06, 621)
+    buf
+}
+
+pub fn sfx_leafblower_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.66))
+    add_noise(mut buf, 0.0, 0.62, 0.85, 2, 2400.0, 900.0, 7.5, 0.018, 622)
+    add_noise(mut buf, 0.0, 0.56, 0.5, 3, 1400.0, 700.0, 9.0, 0.012, 623)
+    add_tone(mut buf, Tone { kind: 2, f0: 104.0, f1: 150.0, sweep: 7.0, amp: 0.34, attack: 0.012, decay: 5.0, dur: 0.55, trem_hz: 61.0, trem_depth: 0.5, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 0, f0: 160.0, f1: 70.0, sweep: 12.0, amp: 0.55, attack: 0.003, decay: 16.0, dur: 0.2, release: 0.03 })
+    add_noise(mut buf, 0.0, 0.05, 0.6, 0, 0.0, 0.0, 40.0, 0.001, 624)
+    buf
+}
+
+pub fn sfx_leafblower_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.25))
+    add_boom(mut buf, 0.0, 1.2, 0.95, 5200.0, 150.0, 5.2, 140.0, 38.0, 0.85, true, 630)
+    // air-jet turbine whine fading out
+    add_tone(mut buf, Tone { kind: 2, f0: 170.0, f1: 48.0, sweep: 5.0, amp: 0.42, attack: 0.01, decay: 4.5, dur: 0.95, delay: 0.02, trem_hz: 48.0, trem_depth: 0.45, release: 0.12 })
+    add_tone(mut buf, Tone { kind: 0, f0: 760.0, f1: 210.0, sweep: 5.5, amp: 0.24, attack: 0.008, decay: 6.5, dur: 0.8, delay: 0.02, release: 0.1 })
+    add_noise(mut buf, 0.05, 1.0, 0.42, 3, 1700.0, 420.0, 4.2, 0.015, 631)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Boulder family: heavy stone
+// ---------------------------------------------------------------------------
+
+pub fn sfx_boulder_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    add_tone(mut buf, Tone { kind: 2, f0: 52.0, f1: 66.0, sweep: 5.0, amp: 0.55, attack: 0.05, decay: 1.8, dur: 0.48, vib_hz: 15.0, vib_depth: 0.08, release: 0.08 })
+    add_tone(mut buf, Tone { kind: 1, f0: 104.0, f1: 118.0, sweep: 5.0, amp: 0.3, attack: 0.05, decay: 2.2, dur: 0.46, vib_hz: 15.0, vib_depth: 0.08, release: 0.06 })
+    add_noise(mut buf, 0.0, 0.48, 0.38, 3, 420.0, 240.0, 2.4, 0.08, 641)
+    add_noise(mut buf, 0.04, 0.42, 0.14, 4, 1600.0, 1100.0, 4.0, 0.08, 642)
+    buf
+}
+
+pub fn sfx_boulder_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.62))
+    add_tone(mut buf, Tone { kind: 0, f0: 105.0, f1: 42.0, sweep: 13.0, amp: 0.9, attack: 0.004, decay: 10.0, dur: 0.58, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 2, f0: 72.0, f1: 36.0, sweep: 9.0, amp: 0.34, attack: 0.004, decay: 12.0, dur: 0.5, release: 0.05 })
+    add_noise(mut buf, 0.0, 0.55, 0.55, 1, 700.0, 130.0, 10.0, 0.006, 643)
+    add_noise(mut buf, 0.0, 0.16, 0.4, 4, 1200.0, 600.0, 14.0, 0.004, 644)
+    buf
+}
+
+pub fn sfx_boulder_hit() -> Vec<f64> {
+    let buf = new_buf(n_of(0.66))
+    add_tone(mut buf, Tone { kind: 0, f0: 138.0, f1: 30.0, sweep: 16.0, amp: 0.95, attack: 0.003, decay: 18.0, dur: 0.5, release: 0.04 })
+    add_noise(mut buf, 0.0, 0.5, 0.8, 1, 1300.0, 180.0, 15.0, 0.002, 645)
+    add_noise(mut buf, 0.0, 0.46, 0.5, 4, 1900.0, 900.0, 11.0, 0.006, 646)
+    add_noise(mut buf, 0.02, 0.36, 0.35, 3, 950.0, 420.0, 16.0, 0.01, 647)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Citation family: obsessive street captain's dart
+// ---------------------------------------------------------------------------
+
+pub fn sfx_citation_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.36))
+    add_noise(mut buf, 0.0, 0.32, 0.5, 2, 2900.0, 5200.0, 5.5, 0.045, 651)
+    add_tone(mut buf, Tone { kind: 0, f0: 1880.0, f1: 2360.0, sweep: 4.0, amp: 0.16, attack: 0.04, decay: 7.0, dur: 0.28, release: 0.04 })
+    add_tone(mut buf, Tone { kind: 5, f0: 940.0, f1: 940.0, amp: 0.14, attack: 0.03, decay: 9.0, dur: 0.26, fm_ratio: 3.01, fm_index: 1.8 })
+    buf
+}
+
+pub fn sfx_citation_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.36))
+    add_tone(mut buf, Tone { kind: 0, f0: 2700.0, f1: 880.0, sweep: 24.0, amp: 0.62, attack: 0.002, decay: 24.0, dur: 0.22, release: 0.03 })
+    add_tone(mut buf, Tone { kind: 3, f0: 1900.0, f1: 640.0, sweep: 26.0, amp: 0.2, attack: 0.002, decay: 28.0, dur: 0.16 })
+    add_noise(mut buf, 0.0, 0.2, 0.65, 2, 5600.0, 2100.0, 30.0, 0.001, 652)
+    add_noise(mut buf, 0.05, 0.3, 0.18, 4, 4200.0, 2600.0, 9.0, 0.02, 653)
+    buf
+}
+
+pub fn sfx_citation_hit() -> Vec<f64> {
+    let buf = new_buf(n_of(0.4))
+    add_tone(mut buf, Tone { kind: 0, f0: 2250.0, f1: 1500.0, sweep: 16.0, amp: 0.65, attack: 0.001, decay: 19.0, dur: 0.32, release: 0.04 })
+    add_bell(mut buf, 0.0, 1640.0, 0.45, 15.0, 0.34, 2.4, 2.76)
+    add_tone(mut buf, Tone { kind: 1, f0: 3100.0, f1: 2900.0, amp: 0.22, attack: 0.001, decay: 24.0, dur: 0.26 })
+    add_noise(mut buf, 0.0, 0.02, 0.55, 2, 6000.0, 3200.0, 85.0, 0.0005, 654)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Skyrocket family: pyrotechnic tubes with a permit issue
+// ---------------------------------------------------------------------------
+
+pub fn sfx_skyrocket_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.56))
+    add_noise(mut buf, 0.0, 0.52, 0.62, 2, 4600.0, 3200.0, 3.2, 0.06, 661)
+    add_noise(mut buf, 0.03, 0.48, 0.38, 4, 3600.0, 2600.0, 4.0, 0.08, 662)
+    add_tone(mut buf, Tone { kind: 0, f0: 3200.0, f1: 3400.0, amp: 0.08, attack: 0.08, decay: 4.0, dur: 0.48, trem_hz: 31.0, trem_depth: 0.6 })
+    buf
+}
+
+pub fn sfx_skyrocket_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.86))
+    add_tone(mut buf, Tone { kind: 0, f0: 520.0, f1: 1950.0, sweep: 3.4, amp: 0.45, attack: 0.02, decay: 3.0, dur: 0.8, vib_hz: 31.0, vib_depth: 0.03, release: 0.08 })
+    add_tone(mut buf, Tone { kind: 1, f0: 1040.0, f1: 3900.0, sweep: 3.4, amp: 0.16, attack: 0.02, decay: 4.0, dur: 0.75, vib_hz: 31.0, vib_depth: 0.03, release: 0.06 })
+    add_noise(mut buf, 0.0, 0.82, 0.6, 2, 2500.0, 1300.0, 4.2, 0.02, 663)
+    add_noise(mut buf, 0.02, 0.74, 0.28, 4, 3800.0, 2600.0, 4.5, 0.03, 664)
+    add_tone(mut buf, Tone { kind: 0, f0: 155.0, f1: 58.0, sweep: 14.0, amp: 0.7, attack: 0.003, decay: 13.0, dur: 0.22, release: 0.03 })
+    buf
+}
+
+pub fn sfx_skyrocket_loop() -> Vec<f64> {
+    let buf = new_buf(n_of(0.76))
+    // circular rocket swoop: up then down with whirring vibrato and fizz
+    add_tone(mut buf, Tone { kind: 0, f0: 680.0, f1: 1380.0, sweep: 4.2, amp: 0.5, attack: 0.02, decay: 2.6, dur: 0.72, vib_hz: 25.0, vib_depth: 0.045, release: 0.08 })
+    add_tone(mut buf, Tone { kind: 1, f0: 340.0, f1: 690.0, sweep: 4.2, amp: 0.2, attack: 0.02, decay: 3.0, dur: 0.72, vib_hz: 25.0, vib_depth: 0.045, release: 0.08 })
+    add_tone(mut buf, Tone { kind: 0, f0: 1500.0, f1: 900.0, sweep: 3.2, amp: 0.2, attack: 0.05, decay: 3.5, dur: 0.58, delay: 0.16, vib_hz: 18.0, vib_depth: 0.03, release: 0.08 })
+    add_noise(mut buf, 0.0, 0.7, 0.3, 4, 4200.0, 3000.0, 4.0, 0.03, 665)
+    buf
+}
+
+pub fn sfx_skyrocket_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.32))
+    add_noise(mut buf, 0.0, 0.08, 1.0, 2, 6200.0, 2400.0, 36.0, 0.0005, 666)
+    add_boom(mut buf, 0.01, 1.26, 0.95, 6200.0, 170.0, 4.6, 165.0, 40.0, 0.8, true, 667)
+    // sparkle crackle tail
+    add_noise(mut buf, 0.12, 1.1, 0.45, 4, 3000.0, 1700.0, 3.2, 0.04, 668)
+    // falling whistle tail
+    add_tone(mut buf, Tone { kind: 0, f0: 1600.0, f1: 420.0, sweep: 2.2, amp: 0.18, attack: 0.02, decay: 3.6, dur: 1.0, delay: 0.08, vib_hz: 16.0, vib_depth: 0.02, release: 0.12 })
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Triples family: giant water pod and sprinkler droplets
+// ---------------------------------------------------------------------------
+
+pub fn sfx_triples_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.5))
+    add_noise(mut buf, 0.0, 0.46, 0.5, 3, 420.0, 980.0, 3.0, 0.09, 671)
+    add_tone(mut buf, Tone { kind: 1, f0: 170.0, f1: 248.0, sweep: 5.0, amp: 0.34, attack: 0.06, decay: 3.2, dur: 0.44, vib_hz: 12.0, vib_depth: 0.09, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 0, f0: 340.0, f1: 500.0, sweep: 5.0, amp: 0.12, attack: 0.08, decay: 4.0, dur: 0.4, vib_hz: 12.0, vib_depth: 0.1 })
+    buf
+}
+
+pub fn sfx_triples_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.56))
+    add_tone(mut buf, Tone { kind: 0, f0: 185.0, f1: 105.0, sweep: 12.0, amp: 0.8, attack: 0.004, decay: 11.0, dur: 0.5, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 1, f0: 370.0, f1: 210.0, sweep: 10.0, amp: 0.3, attack: 0.006, decay: 12.0, dur: 0.42, release: 0.05 })
+    add_noise(mut buf, 0.0, 0.5, 0.45, 3, 1100.0, 360.0, 9.0, 0.01, 672)
+    add_pop(mut buf, 0.01, 320.0, 780.0, 55.0, 0.1, 0.5, 28.0)
+    buf
+}
+
+pub fn sfx_triples_split() -> Vec<f64> {
+    let buf = new_buf(n_of(0.48))
+    for i in 0..3 {
+        let d = i.to_f64() * 0.07
+        let f = 480.0 + i.to_f64() * 130.0
+        add_pop(mut buf, d, f, f * 1.9, 60.0, 0.11, 0.7, 30.0)
+        add_noise(mut buf, d, 0.02, 0.45, 2, 3400.0, 2000.0, 70.0, 0.0005, 680u64 + i)
+        add_noise(mut buf, d + 0.02, 0.1, 0.2, 3, 900.0, 500.0, 22.0, 0.004, 690u64 + i)
+    }
+    add_tone(mut buf, Tone { kind: 1, f0: 220.0, f1: 620.0, sweep: 9.0, amp: 0.25, attack: 0.01, decay: 8.0, dur: 0.34, delay: 0.05, vib_hz: 24.0, vib_depth: 0.1 })
+    buf
+}
+
+pub fn sfx_triples_hit() -> Vec<f64> {
+    let buf = new_buf(n_of(0.58))
+    add_noise(mut buf, 0.0, 0.52, 0.85, 1, 2600.0, 420.0, 9.5, 0.003, 673)
+    add_noise(mut buf, 0.0, 0.3, 0.45, 3, 1600.0, 500.0, 16.0, 0.004, 674)
+    add_tone(mut buf, Tone { kind: 0, f0: 150.0, f1: 70.0, sweep: 14.0, amp: 0.6, attack: 0.002, decay: 15.0, dur: 0.25, release: 0.03 })
+    // bubbly splash droplets
+    add_pop(mut buf, 0.07, 320.0, 640.0, 40.0, 0.11, 0.34, 28.0)
+    add_pop(mut buf, 0.16, 420.0, 860.0, 48.0, 0.12, 0.3, 30.0)
+    add_pop(mut buf, 0.26, 560.0, 980.0, 44.0, 0.11, 0.24, 34.0)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Granola family: crunchy clusters
+// ---------------------------------------------------------------------------
+
+pub fn sfx_granola_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    for i in 0..4 {
+        add_noise(mut buf, i.to_f64() * 0.085, 0.09, 0.55, 4, 2600.0 + i.to_f64() * 180.0, 2000.0, 14.0, 0.004, 701u64 + i)
+    }
+    add_tone(mut buf, Tone { kind: 1, f0: 240.0, f1: 300.0, sweep: 5.0, amp: 0.2, attack: 0.03, decay: 4.0, dur: 0.4, vib_hz: 16.0, vib_depth: 0.05 })
+    add_noise(mut buf, 0.0, 0.4, 0.14, 3, 1500.0, 1900.0, 4.0, 0.05, 705)
+    buf
+}
+
+pub fn sfx_granola_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.5))
+    add_noise(mut buf, 0.0, 0.45, 0.55, 3, 560.0, 1550.0, 6.0, 0.012, 706)
+    add_tone(mut buf, Tone { kind: 1, f0: 150.0, f1: 290.0, sweep: 11.0, amp: 0.65, attack: 0.004, decay: 10.0, dur: 0.42, vib_hz: 17.0, vib_depth: 0.07, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 0, f0: 300.0, f1: 580.0, sweep: 11.0, amp: 0.25, attack: 0.004, decay: 13.0, dur: 0.36, release: 0.05 })
+    add_noise(mut buf, 0.02, 0.3, 0.3, 4, 2800.0, 2000.0, 12.0, 0.008, 707)
+    buf
+}
+
+pub fn sfx_granola_split() -> Vec<f64> {
+    let buf = new_buf(n_of(0.47))
+    for i in 0..7 {
+        let d = i.to_f64() * 0.036
+        let amp = 0.75 - i.to_f64() * 0.06
+        add_noise(mut buf, d, 0.035, amp, 3, 1700.0 + i.to_f64() * 210.0, 800.0, 58.0, 0.0008, 710u64 + i)
+        add_pop(mut buf, d, 300.0 + i.to_f64() * 46.0, 170.0 + i.to_f64() * 30.0, 50.0, 0.06, amp * 0.6, 42.0)
+    }
+    add_noise(mut buf, 0.0, 0.42, 0.26, 4, 3000.0, 2100.0, 7.0, 0.004, 720)
+    add_tone(mut buf, Tone { kind: 0, f0: 130.0, f1: 75.0, sweep: 14.0, amp: 0.5, attack: 0.002, decay: 18.0, dur: 0.16 })
+    buf
+}
+
+pub fn sfx_granola_mini_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    add_boom(mut buf, 0.0, 0.48, 0.8, 3200.0, 240.0, 11.0, 150.0, 58.0, 0.75, true, 730)
+    add_noise(mut buf, 0.01, 0.1, 0.55, 3, 2100.0, 900.0, 30.0, 0.001, 731)
+    buf
+}
+
+pub fn sfx_granola_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.02))
+    add_boom(mut buf, 0.0, 0.98, 0.95, 4600.0, 190.0, 6.4, 155.0, 44.0, 0.85, true, 732)
+    add_noise(mut buf, 0.02, 0.8, 0.5, 4, 2800.0, 1700.0, 5.5, 0.008, 733)
+    add_noise(mut buf, 0.05, 0.55, 0.4, 3, 1300.0, 520.0, 9.0, 0.01, 734)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Squirrel family: committee of backyard rodents (cartoon synth)
+// ---------------------------------------------------------------------------
+
+pub fn sfx_squirrel_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    add_tone(mut buf, Tone { kind: 1, f0: 900.0, f1: 1550.0, sweep: 8.0, amp: 0.5, attack: 0.008, decay: 9.0, dur: 0.11, vib_hz: 38.0, vib_depth: 0.12, release: 0.015 })
+    add_tone(mut buf, Tone { kind: 1, f0: 1050.0, f1: 1750.0, sweep: 8.0, amp: 0.46, attack: 0.008, decay: 9.0, dur: 0.1, delay: 0.12, vib_hz: 38.0, vib_depth: 0.12, release: 0.015 })
+    add_tone(mut buf, Tone { kind: 5, f0: 820.0, f1: 1420.0, sweep: 5.0, amp: 0.44, attack: 0.015, decay: 5.5, dur: 0.26, delay: 0.25, vib_hz: 32.0, vib_depth: 0.1, fm_ratio: 3.01, fm_index: 2.4, fm_decay: 3.0, release: 0.03 })
+    add_noise(mut buf, 0.0, 0.46, 0.12, 3, 2400.0, 1900.0, 5.0, 0.04, 741)
+    buf
+}
+
+pub fn sfx_squirrel_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.56))
+    spring_boing(mut buf, 0.0, 0.46, 280.0, 640.0, 0.72, 8.0, 22.0, 0.14, 742)
+    add_tone(mut buf, Tone { kind: 1, f0: 1150.0, f1: 1850.0, sweep: 10.0, amp: 0.34, attack: 0.008, decay: 11.0, dur: 0.15, delay: 0.06, vib_hz: 36.0, vib_depth: 0.1 })
+    add_noise(mut buf, 0.0, 0.12, 0.25, 3, 1900.0, 900.0, 20.0, 0.004, 743)
+    buf
+}
+
+pub fn sfx_squirrel_hop() -> Vec<f64> {
+    let buf = new_buf(n_of(0.45))
+    spring_boing(mut buf, 0.0, 0.38, 250.0, 610.0, 0.78, 14.0, 25.0, 0.17, 744)
+    add_tone(mut buf, Tone { kind: 1, f0: 900.0, f1: 1320.0, sweep: 22.0, amp: 0.34, attack: 0.004, decay: 16.0, dur: 0.2, vib_hz: 34.0, vib_depth: 0.1 })
+    buf
+}
+
+pub fn sfx_squirrel_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(0.98))
+    add_boom(mut buf, 0.0, 0.94, 0.9, 3900.0, 170.0, 7.0, 150.0, 42.0, 0.8, true, 745)
+    // startled squeal arcing up then tumbling down
+    add_tone(mut buf, Tone { kind: 5, f0: 780.0, f1: 1750.0, sweep: 7.0, amp: 0.44, attack: 0.01, decay: 6.0, dur: 0.3, delay: 0.04, vib_hz: 34.0, vib_depth: 0.12, fm_ratio: 3.01, fm_index: 2.6, fm_decay: 3.0, release: 0.03 })
+    add_tone(mut buf, Tone { kind: 1, f0: 1500.0, f1: 480.0, sweep: 5.0, amp: 0.3, attack: 0.01, decay: 7.0, dur: 0.42, delay: 0.28, vib_hz: 30.0, vib_depth: 0.12, release: 0.05 })
+    add_noise(mut buf, 0.1, 0.7, 0.3, 4, 3400.0, 2400.0, 6.0, 0.01, 746)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Drone family: nosy quadcopter and package drops
+// ---------------------------------------------------------------------------
+
+fn quad_rotor(mut buf: [f64], delay: f64, dur: f64, f0: f64, f1: f64, amp: f64, decay: f64, rate: f64) {
+    add_tone(mut buf, Tone { kind: 2, f0: f0, f1: f1, sweep: 4.0, amp: amp, attack: 0.025, decay: decay, dur: dur, delay: delay, trem_hz: 44.0, trem_depth: 0.46, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 2, f0: f0 * 1.498, f1: f1 * 1.498, sweep: 4.0, amp: amp * 0.55, attack: 0.025, decay: decay * 1.1, dur: dur, delay: delay, trem_hz: 47.0, trem_depth: 0.46, release: 0.05 })
+    add_tone(mut buf, Tone { kind: 0, f0: f0 * 5.02, f1: f1 * 5.02, sweep: 4.0, amp: amp * 0.28, attack: 0.03, decay: decay * 1.2, dur: dur, delay: delay, trem_hz: 44.0, trem_depth: 0.3, release: 0.05 })
+    add_noise(mut buf, delay, dur, amp * 0.32, 3, f1 * 7.0, f1 * 4.0, decay + 1.0, 0.03, 751)
+    add_tone(mut buf, Tone { kind: 0, f0: rate, f1: rate * 1.08, amp: amp * 0.1, attack: 0.04, decay: decay, dur: dur * 0.9, delay: delay, release: 0.05 })
+}
+
+pub fn sfx_drone_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.56))
+    quad_rotor(mut buf, 0.0, 0.52, 92.0, 124.0, 0.6, 1.6, 720.0)
+    buf
+}
+
+pub fn sfx_drone_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.68))
+    quad_rotor(mut buf, 0.0, 0.64, 88.0, 172.0, 0.72, 2.4, 640.0)
+    add_noise(mut buf, 0.0, 0.5, 0.45, 3, 900.0, 2400.0, 6.0, 0.015, 752)
+    add_tone(mut buf, Tone { kind: 0, f0: 140.0, f1: 95.0, sweep: 12.0, amp: 0.4, attack: 0.004, decay: 14.0, dur: 0.2, release: 0.03 })
+    buf
+}
+
+pub fn sfx_drone_drop() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    // package clack (two knocks) + drop whistle
+    add_pop(mut buf, 0.0, 780.0, 480.0, 80.0, 0.07, 0.72, 40.0)
+    add_noise(mut buf, 0.0, 0.018, 0.45, 2, 3200.0, 2000.0, 80.0, 0.0005, 753)
+    add_pop(mut buf, 0.065, 640.0, 380.0, 70.0, 0.08, 0.55, 36.0)
+    add_tone(mut buf, Tone { kind: 1, f0: 320.0, f1: 190.0, sweep: 8.0, amp: 0.28, attack: 0.002, decay: 22.0, dur: 0.12, delay: 0.02 })
+    add_tone(mut buf, Tone { kind: 0, f0: 1000.0, f1: 460.0, sweep: 5.0, amp: 0.22, attack: 0.02, decay: 7.0, dur: 0.3, delay: 0.06, vib_hz: 18.0, vib_depth: 0.02, release: 0.05 })
+    buf
+}
+
+pub fn sfx_drone_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.12))
+    // heavy cardboard box clack then blast
+    add_pop(mut buf, 0.0, 720.0, 320.0, 90.0, 0.09, 0.65, 38.0)
+    add_noise(mut buf, 0.0, 0.03, 0.55, 3, 2400.0, 1100.0, 60.0, 0.001, 754)
+    add_boom(mut buf, 0.01, 1.08, 0.95, 4600.0, 180.0, 6.4, 150.0, 42.0, 0.85, true, 755)
+    quad_rotor(mut buf, 0.05, 0.5, 130.0, 70.0, 0.2, 5.0, 520.0)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Lawn chair launch cannon
+// ---------------------------------------------------------------------------
+
+pub fn sfx_lawnchair_aim() -> Vec<f64> {
+    let buf = new_buf(n_of(0.6))
+    for i in 0..5 {
+        let d = i.to_f64() * 0.08
+        add_noise(mut buf, d, 0.025, 0.5, 2, 2600.0 + i.to_f64() * 200.0, 1500.0, 65.0, 0.001, 760u64 + i)
+        add_pop(mut buf, d, 210.0 + i.to_f64() * 30.0, 150.0 + i.to_f64() * 22.0, 22.0, 0.06, 0.4, 34.0)
+    }
+    add_tone(mut buf, Tone { kind: 2, f0: 150.0, f1: 360.0, sweep: 5.0, amp: 0.4, attack: 0.05, decay: 2.6, dur: 0.55, vib_hz: 11.0, vib_depth: 0.05, release: 0.06 })
+    add_noise(mut buf, 0.0, 0.52, 0.2, 1, 900.0, 1800.0, 2.5, 0.1, 766)
+    buf
+}
+
+pub fn sfx_lawnchair_fire() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    add_noise(mut buf, 0.0, 0.46, 1.0, 1, 5200.0, 240.0, 8.5, 0.002, 767)
+    add_noise(mut buf, 0.0, 0.08, 0.9, 0, 0.0, 0.0, 34.0, 0.0005, 768)
+    add_tone(mut buf, Tone { kind: 0, f0: 165.0, f1: 32.0, sweep: 15.0, amp: 0.95, attack: 0.002, decay: 11.0, dur: 0.48, release: 0.04 })
+    add_noise(mut buf, 0.0, 0.4, 0.6, 4, 1700.0, 800.0, 12.0, 0.004, 769)
+    add_noise(mut buf, 0.03, 0.4, 0.3, 2, 2400.0, 900.0, 9.0, 0.004, 770)
+    buf
+}
+
+pub fn sfx_lawnchair_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(1.72))
+    // huge blast
+    add_noise(mut buf, 0.0, 0.1, 1.0, 0, 0.0, 0.0, 30.0, 0.0005, 771)
+    add_boom(mut buf, 0.0, 1.65, 1.0, 5600.0, 150.0, 4.4, 175.0, 28.0, 1.0, true, 772)
+    add_noise(mut buf, 0.05, 1.3, 0.55, 6, 700.0, 160.0, 2.2, 0.02, 773)
+    // slide whistle launch
+    add_tone(mut buf, Tone { kind: 0, f0: 480.0, f1: 1950.0, sweep: 2.4, amp: 0.34, attack: 0.03, decay: 2.0, dur: 0.56, delay: 0.16, vib_hz: 7.0, vib_depth: 0.025, release: 0.06 })
+    add_tone(mut buf, Tone { kind: 0, f0: 1950.0, f1: 680.0, sweep: 3.0, amp: 0.3, attack: 0.02, decay: 2.2, dur: 0.68, delay: 0.72, vib_hz: 7.0, vib_depth: 0.03, release: 0.1 })
+    add_tone(mut buf, Tone { kind: 1, f0: 240.0, f1: 970.0, sweep: 2.4, amp: 0.12, attack: 0.03, decay: 2.2, dur: 0.54, delay: 0.16, vib_hz: 7.0, vib_depth: 0.025, release: 0.06 })
+    add_noise(mut buf, 0.3, 1.2, 0.22, 4, 3200.0, 2200.0, 2.6, 0.1, 774)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Hail and demolition
+// ---------------------------------------------------------------------------
+
+pub fn sfx_hail_impact() -> Vec<f64> {
+    let buf = new_buf(n_of(0.42))
+    add_noise(mut buf, 0.0, 0.24, 0.85, 2, 5600.0, 3100.0, 30.0, 0.0005, 781)
+    add_tone(mut buf, Tone { kind: 0, f0: 3300.0, f1: 2600.0, sweep: 16.0, amp: 0.55, attack: 0.001, decay: 30.0, dur: 0.3, release: 0.03 })
+    add_tone(mut buf, Tone { kind: 0, f0: 4150.0, f1: 3400.0, sweep: 14.0, amp: 0.4, attack: 0.001, decay: 36.0, dur: 0.26, delay: 0.012, release: 0.03 })
+    add_tone(mut buf, Tone { kind: 5, f0: 2100.0, f1: 2100.0, amp: 0.34, attack: 0.001, decay: 28.0, dur: 0.3, fm_ratio: 2.41, fm_index: 3.0, fm_decay: 6.0 })
+    add_tone(mut buf, Tone { kind: 0, f0: 230.0, f1: 120.0, sweep: 18.0, amp: 0.5, attack: 0.002, decay: 26.0, dur: 0.14 })
+    add_noise(mut buf, 0.02, 0.2, 0.3, 4, 4200.0, 3200.0, 16.0, 0.004, 782)
+    buf
+}
+
+pub fn sfx_demolition_boom() -> Vec<f64> {
+    let buf = new_buf(n_of(2.32))
+    add_noise(mut buf, 0.0, 0.12, 1.0, 2, 4200.0, 1600.0, 24.0, 0.0005, 791)
+    add_boom(mut buf, 0.0, 2.28, 1.0, 2400.0, 90.0, 2.2, 92.0, 22.0, 1.0, false, 792)
+    add_noise(mut buf, 0.02, 2.2, 0.9, 1, 1200.0, 45.0, 2.6, 0.006, 793)
+    add_noise(mut buf, 0.05, 2.1, 0.5, 6, 320.0, 80.0, 1.6, 0.02, 794)
+    add_tone(mut buf, Tone { kind: 0, f0: 84.0, f1: 24.0, sweep: 3.2, amp: 0.95, attack: 0.003, decay: 2.4, dur: 2.1, release: 0.12 })
+    add_tone(mut buf, Tone { kind: 2, f0: 48.0, f1: 22.0, sweep: 2.8, amp: 0.4, attack: 0.004, decay: 2.6, dur: 1.9, release: 0.15 })
+    add_noise(mut buf, 0.12, 1.9, 0.55, 4, 1800.0, 900.0, 2.4, 0.03, 795)
+    add_noise(mut buf, 0.25, 1.6, 0.4, 3, 800.0, 260.0, 2.2, 0.05, 796)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Material breaks
+// ---------------------------------------------------------------------------
+
+pub fn sfx_break_thatch() -> Vec<f64> {
+    let buf = new_buf(n_of(0.42))
+    add_noise(mut buf, 0.0, 0.36, 0.7, 3, 2500.0, 1150.0, 17.0, 0.003, 801)
+    add_noise(mut buf, 0.1, 0.28, 0.45, 4, 2800.0, 1900.0, 12.0, 0.01, 802)
+    add_tone(mut buf, Tone { kind: 0, f0: 145.0, f1: 88.0, sweep: 14.0, amp: 0.45, attack: 0.003, decay: 18.0, dur: 0.18 })
+    add_noise(mut buf, 0.0, 0.3, 0.25, 1, 2400.0, 700.0, 11.0, 0.004, 803)
+    buf
+}
+
+pub fn sfx_break_shrub() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    add_noise(mut buf, 0.0, 0.42, 0.62, 3, 1500.0, 640.0, 12.0, 0.025, 811)
+    add_noise(mut buf, 0.04, 0.34, 0.3, 4, 1900.0, 1100.0, 16.0, 0.02, 812)
+    add_tone(mut buf, Tone { kind: 1, f0: 500.0, f1: 250.0, sweep: 14.0, amp: 0.34, attack: 0.003, decay: 20.0, dur: 0.16, delay: 0.03, vib_hz: 26.0, vib_depth: 0.1 })
+    add_pop(mut buf, 0.14, 360.0, 620.0, 55.0, 0.08, 0.28, 34.0)
+    add_pop(mut buf, 0.22, 300.0, 540.0, 48.0, 0.08, 0.22, 36.0)
+    buf
+}
+
+pub fn sfx_break_wood() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    // split crack
+    add_noise(mut buf, 0.0, 0.035, 0.85, 2, 3400.0, 1700.0, 68.0, 0.0005, 821)
+    add_noise(mut buf, 0.05, 0.03, 0.65, 2, 2500.0, 1300.0, 70.0, 0.0005, 822)
+    add_tone(mut buf, Tone { kind: 1, f0: 355.0, f1: 125.0, sweep: 17.0, amp: 0.62, attack: 0.002, decay: 23.0, dur: 0.4, vib_hz: 18.0, vib_depth: 0.06, release: 0.04 })
+    add_tone(mut buf, Tone { kind: 0, f0: 880.0, f1: 520.0, sweep: 12.0, amp: 0.24, attack: 0.003, decay: 18.0, dur: 0.26, delay: 0.01 })
+    add_noise(mut buf, 0.02, 0.32, 0.4, 3, 1100.0, 460.0, 15.0, 0.003, 823)
+    buf
+}
+
+pub fn sfx_break_brick() -> Vec<f64> {
+    let buf = new_buf(n_of(0.56))
+    for i in 0..4 {
+        let d = i.to_f64() * 0.062
+        add_pop(mut buf, d, 300.0 - i.to_f64() * 28.0, 140.0, 55.0, 0.1, 0.65 - i.to_f64() * 0.07, 30.0)
+        add_noise(mut buf, d, 0.04, 0.55, 3, 950.0 - i.to_f64() * 90.0, 500.0, 46.0, 0.001, 830u64 + i)
+    }
+    add_noise(mut buf, 0.02, 0.45, 0.34, 4, 2000.0, 1100.0, 10.0, 0.01, 835)
+    add_tone(mut buf, Tone { kind: 1, f0: 200.0, f1: 95.0, sweep: 13.0, amp: 0.4, attack: 0.002, decay: 17.0, dur: 0.32 })
+    buf
+}
+
+pub fn sfx_break_concrete() -> Vec<f64> {
+    let buf = new_buf(n_of(0.68))
+    add_noise(mut buf, 0.0, 0.62, 0.9, 1, 2200.0, 230.0, 10.5, 0.003, 841)
+    add_tone(mut buf, Tone { kind: 0, f0: 150.0, f1: 40.0, sweep: 15.0, amp: 0.85, attack: 0.002, decay: 13.0, dur: 0.55, release: 0.05 })
+    add_noise(mut buf, 0.0, 0.08, 0.65, 2, 2600.0, 1200.0, 34.0, 0.001, 842)
+    add_noise(mut buf, 0.06, 0.55, 0.45, 4, 1800.0, 1000.0, 8.0, 0.01, 843)
+    add_noise(mut buf, 0.12, 0.45, 0.26, 3, 780.0, 320.0, 9.0, 0.02, 844)
+    buf
+}
+
+pub fn sfx_break_foam() -> Vec<f64> {
+    let buf = new_buf(n_of(0.46))
+    add_noise(mut buf, 0.0, 0.4, 0.68, 3, 3100.0, 1200.0, 16.0, 0.003, 851)
+    add_noise(mut buf, 0.03, 0.34, 0.4, 4, 3500.0, 2300.0, 14.0, 0.006, 852)
+    add_pop(mut buf, 0.0, 420.0, 190.0, 70.0, 0.07, 0.4, 38.0)
+    add_tone(mut buf, Tone { kind: 0, f0: 230.0, f1: 175.0, sweep: 18.0, amp: 0.32, attack: 0.003, decay: 22.0, dur: 0.14 })
+    add_noise(mut buf, 0.08, 0.28, 0.2, 1, 3200.0, 900.0, 10.0, 0.01, 853)
+    buf
+}
+
+pub fn sfx_break_furniture() -> Vec<f64> {
+    let buf = new_buf(n_of(0.52))
+    // plastic patio chair clatter + metal leg ring
+    add_pop(mut buf, 0.0, 920.0, 500.0, 85.0, 0.08, 0.68, 40.0)
+    add_pop(mut buf, 0.07, 700.0, 380.0, 75.0, 0.09, 0.55, 36.0)
+    add_pop(mut buf, 0.15, 560.0, 300.0, 68.0, 0.09, 0.45, 34.0)
+    add_noise(mut buf, 0.0, 0.02, 0.45, 2, 2900.0, 1700.0, 80.0, 0.0005, 861)
+    add_noise(mut buf, 0.07, 0.02, 0.35, 2, 2400.0, 1400.0, 80.0, 0.0005, 862)
+    add_bell(mut buf, 0.02, 1760.0, 0.22, 14.0, 0.3, 2.6, 3.4)
+    add_noise(mut buf, 0.05, 0.38, 0.28, 3, 1300.0, 520.0, 13.0, 0.006, 863)
+    buf
+}
+
+// ---------------------------------------------------------------------------
+// Character chirps (purely synthesized voices, no recordings)
+// ---------------------------------------------------------------------------
+
+pub fn sfx_neighbor_yell() -> Vec<f64> {
+    let buf = new_buf(n_of(0.86))
+    yell_syllable(mut buf, 0.0, 0.2, 540.0, 760.0, 0.75, 8.0, 0.05, 3.4, 901)
+    yell_syllable(mut buf, 0.17, 0.34, 820.0, 470.0, 0.7, 9.0, 0.07, 3.0, 902)
+    yell_syllable(mut buf, 0.5, 0.3, 420.0, 210.0, 0.55, 6.0, 0.04, 2.2, 903)
+    add_noise(mut buf, 0.0, 0.8, 0.2, 3, 1200.0, 700.0, 3.0, 0.02, 904)
+    buf
+}
+
+pub fn sfx_neighbor_happy() -> Vec<f64> {
+    let buf = new_buf(n_of(0.76))
+    yell_syllable(mut buf, 0.0, 0.18, 520.0, 900.0, 0.7, 10.0, 0.06, 2.8, 911)
+    yell_syllable(mut buf, 0.16, 0.14, 760.0, 660.0, 0.55, 12.0, 0.05, 2.2, 912)
+    yell_syllable(mut buf, 0.3, 0.38, 820.0, 1320.0, 0.72, 11.0, 0.06, 2.6, 913)
+    add_bell(mut buf, 0.34, 1568.0, 0.22, 9.0, 0.36, 2.2, 3.0)
+    add_bell(mut buf, 0.46, 2093.0, 0.18, 11.0, 0.28, 2.0, 3.0)
+    buf
+}
+
+pub fn sfx_neighbor_panic() -> Vec<f64> {
+    let buf = new_buf(n_of(0.82))
+    yell_syllable(mut buf, 0.0, 0.17, 800.0, 540.0, 0.72, 14.0, 0.07, 3.2, 921)
+    yell_syllable(mut buf, 0.15, 0.17, 720.0, 470.0, 0.68, 14.0, 0.07, 3.2, 922)
+    yell_syllable(mut buf, 0.3, 0.2, 660.0, 420.0, 0.64, 15.0, 0.08, 3.4, 923)
+    yell_syllable(mut buf, 0.47, 0.28, 590.0, 330.0, 0.56, 16.0, 0.08, 3.0, 924)
+    add_noise(mut buf, 0.0, 0.76, 0.2, 3, 1600.0, 1000.0, 3.4, 0.02, 925)
+    buf
+}

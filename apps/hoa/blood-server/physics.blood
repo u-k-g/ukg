@@ -1,0 +1,977 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// Rigid body world (substepped XPBD): dynamic / kinematic bodies, joints,
+// contacts with restitution and friction, broadphase grid, contact events.
+// Pure Blood, no services.
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct Body {
+    pub id: u32 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub px: f64 = 0.0
+    pub py: f64 = 0.0
+    pub pangle: f64 = 0.0
+    pub vx: f64 = 0.0
+    pub vy: f64 = 0.0
+    pub angle: f64 = 0.0
+    pub angVel: f64 = 0.0
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+    pub shape: u64 = SHAPE_BOX
+    pub mass: f64 = 1.0
+    pub invMass: f64 = 1.0
+    pub inertia: f64 = 1.0
+    pub invInertia: f64 = 1.0
+    pub gravityScale: f64 = 1.0
+    pub linDrag: f64 = 0.0
+    pub angDrag: f64 = 0.0
+    pub restitution: f64 = 0.0
+    pub friction: f64 = 0.5
+    pub flags: u64 = 0
+    pub matIndex: u64 = 0
+    pub hp: f64 = 10.0
+    pub maxHp: f64 = 10.0
+    pub invulnerable: bool = false
+    pub sensor: bool = false
+    pub role: u64 = ROLE_BLOCK
+    pub alive: bool = true
+    pub kinematic: bool = false
+    pub kinVx: f64 = 0.0
+    pub kinVy: f64 = 0.0
+    pub rayBlock: bool = true
+    pub crate: bool = false
+    pub lootMask: u64 = 0
+    pub crateDangerous: bool = false
+    pub lastDamagedByTeam: i64 = -1
+    pub hitCooldown: f64 = 0.0
+    pub hitByUid: u32 = 0
+    pub charIdx: u64 = 0
+    pub charSlot: u64 = 0
+    pub team: i64 = -1
+}
+
+@derive(Copy, Eq, Show)
+pub struct Joint {
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub laX: f64 = 0.0
+    pub laY: f64 = 0.0
+    pub lbX: f64 = 0.0
+    pub lbY: f64 = 0.0
+    pub restAngle: f64 = 0.0
+    pub breakImpulse: f64 = 900.0
+    pub alive: bool = true
+    pub stress: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct ContactEvent {
+    pub bulletBid: u32 = 0
+    pub otherBid: u32 = 0
+    pub nx: f64 = 0.0
+    pub ny: f64 = 0.0
+    pub px: f64 = 0.0
+    pub py: f64 = 0.0
+    pub speed: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Contact {
+    a: u64
+    b: u64
+    nx: f64
+    ny: f64
+    px: f64
+    py: f64
+    preVn: f64
+    lambdaN: f64
+}
+
+@derive(Copy)
+struct Geom {
+    nx: f64
+    ny: f64
+    depth: f64
+    px: f64
+    py: f64
+}
+
+const GRID_MIN_X: f64 = -140.0
+const GRID_MIN_Y: f64 = -84.0
+const GRID_CELL: f64 = 8.0
+const GRID_COLS: u64 = 36
+const GRID_ROWS: u64 = 26
+const GRID_N: u64 = GRID_COLS * GRID_ROWS
+const BOUNCE_SOUND_THRESHOLD: f64 = 0.8
+const MAX_CONTACT_CORR: f64 = 0.05
+const MAX_JOINT_CORR: f64 = 0.05
+const MAX_ANGLE_CORR: f64 = 0.08
+const JOINT_STRESS_SCALE: f64 = 15.0
+
+pub fn world_new() -> World {
+    let g: Vec<Vec<u64>> = []
+    for _ in 0..GRID_N { g.push([]) }
+    World {
+        bodies: [],
+        joints: [],
+        nextId: 1,
+        grid: g,
+        gridUsed: [],
+        events: [],
+        pendingKeys: [],
+        pendingEvents: [],
+        prevPairs: [],
+        tickPairs: [],
+        tickPairCount: 0,
+        marks: [],
+        stampCounter: 1,
+        adj: [],
+        contacts: [],
+        impulseScale: IMPULSE_SCALE_DEFAULT,
+        substeps: PHYSICS_SUBSTEPS,
+        iters: SOLVER_ITERS,
+        gravity: 9.81,
+        brokenThisTick: 0,
+        idToIndex: Map.new(),
+    }
+}
+
+pub struct World {
+    pub bodies: Vec<Body>
+    pub joints: Vec<Joint>
+    pub nextId: u32
+    pub grid: Vec<Vec<u64>>
+    pub gridUsed: Vec<u64>
+    pub events: Vec<ContactEvent>
+    pub pendingKeys: Vec<u64>
+    pub pendingEvents: Vec<ContactEvent>
+    pub prevPairs: Vec<u64>
+    pub tickPairs: Vec<u64>
+    pub tickPairCount: u64
+    pub marks: Vec<u32>
+    pub stampCounter: u32
+    pub adj: Vec<Vec<u64>>
+    pub contacts: Vec<Contact>
+    pub impulseScale: f64
+    pub substeps: u64
+    pub iters: u64
+    pub gravity: f64
+    pub brokenThisTick: u64
+    pub idToIndex: Map<u32, u64>
+}
+
+/// Recompute mass properties from flags/mass and assign a fresh id. Returns body id.
+pub fn World.spawn(mut w: World, move b: Body) -> u32 {
+    let bid = w.nextId
+    w.nextId += 1u32
+    let b2 = b
+    b2.id = bid
+    b2.alive = true
+    if (b2.flags & FLAG_STATIC) != 0u64 || b2.invMass == 0.0 || b2.kinematic {
+        b2.kinematic = true
+        b2.invMass = 0.0
+        b2.invInertia = 0.0
+        b2.inertia = 0.0
+        b2.vx = 0.0
+        b2.vy = 0.0
+        b2.angVel = 0.0
+        b2.kinVx = 0.0
+        b2.kinVy = 0.0
+    } else {
+        if b2.mass <= 0.0 { b2.mass = 0.001 }
+        b2.invMass = 1.0 / b2.mass
+        let inertia = if b2.shape == SHAPE_CIRCLE {
+            0.5 * b2.mass * b2.w * b2.w
+        } else {
+            b2.mass * (b2.w * b2.w + b2.h * b2.h) / 12.0
+        }
+        b2.inertia = inertia
+        b2.invInertia = if inertia > 0.0 { 1.0 / inertia } else { 0.0 }
+    }
+    b2.px = b2.x
+    b2.py = b2.y
+    b2.pangle = b2.angle
+    w.bodies.push(b2)
+    let _ = w.idToIndex.put(bid, w.bodies.len() - 1u64)
+    while w.marks.len() < w.bodies.len() { w.marks.push(0u32) }
+    bid
+}
+
+pub fn World.find(w: World, bid: u32) -> i64 {
+    if bid == 0u32 { return -1 }
+    match w.idToIndex.lookup(bid) {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+pub fn World.body_ref(w: World, bid: u32) -> Option<Body> {
+    let idx = w.find(bid)
+    if idx < 0 { Option.None } else { Option.Some(w.bodies[idx.to_u64()]) }
+}
+
+/// Copy of a body by id; a dead default body if missing.
+pub fn World.get(w: World, bid: u32) -> Body {
+    let idx = w.find(bid)
+    if idx < 0 { return Body { alive: false, id: bid } }
+    w.bodies[idx.to_u64()]
+}
+
+priv fn rebuild_adj(mut w: World) {
+    let n = w.bodies.len()
+    w.adj.truncate(n)
+    let missing = n - w.adj.len()
+    if missing > 0u64 {
+        w.adj.reserve(missing)
+        for _ in 0..missing { w.adj.push([]) }
+    }
+    for i in 0..n { w.adj[i].clear() }
+    for j in w.joints {
+        if !j.alive { continue }
+        w.adj[j.a].push(j.b)
+        w.adj[j.b].push(j.a)
+    }
+}
+
+pub fn World.remove_body(mut w: World, bid: u32) {
+    let idx = w.find(bid)
+    if idx < 0 { return }
+    let ui = idx.to_u64()
+    w.bodies[ui].alive = false
+    w.remove_joints_for(ui)
+}
+
+pub fn World.remove_index(mut w: World, i: u64) {
+    if i >= w.bodies.len() { return }
+    w.bodies[i].alive = false
+    w.remove_joints_for(i)
+}
+
+pub fn World.remove_joints_for(mut w: World, bodyIdx: u64) {
+    for j in mut w.joints {
+        if j.alive && (j.a == bodyIdx || j.b == bodyIdx) {
+            j.alive = false
+        }
+    }
+}
+
+/// Add a rigid joint between bodies at indices a and b, anchored at a world point.
+pub fn World.add_joint(mut w: World, a: u64, b: u64, wx: f64, wy: f64, breakImpulse: f64) -> u64 {
+    let ba = w.bodies[a]
+    let bb = w.bodies[b]
+    let ca = ba.angle.cos()
+    let sa = ba.angle.sin()
+    let dxa = wx - ba.x
+    let dya = wy - ba.y
+    let laX = ca * dxa + sa * dya
+    let laY = -sa * dxa + ca * dya
+    let cb = bb.angle.cos()
+    let sb = bb.angle.sin()
+    let dxb = wx - bb.x
+    let dyb = wy - bb.y
+    let lbX = cb * dxb + sb * dyb
+    let lbY = -sb * dxb + cb * dyb
+    let ji = w.joints.len()
+    w.joints.push(Joint {
+        a,
+        b,
+        laX,
+        laY,
+        lbX,
+        lbY,
+        restAngle: wrap_pi(bb.angle - ba.angle),
+        breakImpulse,
+        alive: true,
+        stress: 0.0,
+    })
+    ji
+}
+
+/// Compact dead bodies & joints; keeps live joint indices valid.
+pub fn World.compact(mut w: World) {
+    let n = w.bodies.len()
+    let any = false
+    for i in 0..n {
+        if !w.bodies[i].alive { any = true }
+    }
+    for j in 0..w.joints.len() {
+        if !w.joints[j].alive { any = true }
+    }
+    if !any { return }
+    let map: Vec<i64> = []
+    for _ in 0..n { map.push(-1) }
+    let kept: Vec<Body> = []
+    let k: u64 = 0
+    for i in 0..n {
+        if w.bodies[i].alive {
+            map[i] = k.to_i64()
+            kept.push(w.bodies[i])
+            k += 1u64
+        }
+    }
+    let keptJ: Vec<Joint> = []
+    for j in 0..w.joints.len() {
+        if !w.joints[j].alive { continue }
+        let a = map[w.joints[j].a]
+        let b = map[w.joints[j].b]
+        if a < 0 || b < 0 { continue }
+        let jj = w.joints[j]
+        jj.a = a.to_u64()
+        jj.b = b.to_u64()
+        keptJ.push(jj)
+    }
+    w.bodies = kept
+    w.joints = keptJ
+    w.idToIndex.clear()
+    for i in 0..w.bodies.len() {
+        let _ = w.idToIndex.put(w.bodies[i].id, i)
+    }
+    w.brokenThisTick = 0
+}
+
+// ---------------------------------------------------------------------------
+// Geometry helpers
+// ---------------------------------------------------------------------------
+
+pub fn body_half_extents(b: Body) -> (f64, f64) {
+    if b.shape == SHAPE_CIRCLE { (b.w, b.w) } else { (b.w * 0.5, b.h * 0.5) }
+}
+
+pub fn body_aabb(b: Body) -> (f64, f64, f64, f64) {
+    if b.shape == SHAPE_CIRCLE {
+        (b.x - b.w, b.y - b.w, b.x + b.w, b.y + b.w)
+    } else {
+        let c = b.angle.cos().abs()
+        let s = b.angle.sin().abs()
+        let hx = 0.5 * b.w
+        let hy = 0.5 * b.h
+        let ex = c * hx + s * hy
+        let ey = s * hx + c * hy
+        (b.x - ex, b.y - ey, b.x + ex, b.y + ey)
+    }
+}
+
+fn circle_vs_obb(cx: f64, cy: f64, cr: f64, box: Body) -> (bool, Geom) {
+    let ca = box.angle.cos()
+    let sa = box.angle.sin()
+    let dx = cx - box.x
+    let dy = cy - box.y
+    let lx = ca * dx + sa * dy
+    let ly = -sa * dx + ca * dy
+    let hx = box.w * 0.5
+    let hy = box.h * 0.5
+    let qx = clampf(lx, -hx, hx)
+    let qy = clampf(ly, -hy, hy)
+    let ddx = lx - qx
+    let ddy = ly - qy
+    let d2 = ddx * ddx + ddy * ddy
+    if d2 > cr * cr { return (false, Geom { nx: 0.0, ny: 0.0, depth: 0.0, px: 0.0, py: 0.0 }) }
+    let nlx = 0.0
+    let nly = 0.0
+    let depth = 0.0
+    let px = 0.0
+    let py = 0.0
+    if d2 > 1e-12 {
+        let d = d2.sqrt()
+        // normal from circle toward box center
+        nlx = -ddx / d
+        nly = -ddy / d
+        depth = cr - d
+        px = qx
+        py = qy
+    } else {
+        // circle center inside box
+        let fx = hx - lx.abs()
+        let fy = hy - ly.abs()
+        if fx < fy {
+            let sgn = if lx >= 0.0 { 1.0 } else { -1.0 }
+            nlx = -sgn
+            nly = 0.0
+            depth = cr + fx
+            px = sgn * hx
+            py = ly
+        } else {
+            let sgn = if ly >= 0.0 { 1.0 } else { -1.0 }
+            nlx = 0.0
+            nly = -sgn
+            depth = cr + fy
+            px = lx
+            py = sgn * hy
+        }
+    }
+    let nx = ca * nlx - sa * nly
+    let ny = sa * nlx + ca * nly
+    let wx = box.x + ca * px - sa * py
+    let wy = box.y + sa * px + ca * py
+    (true, Geom { nx, ny, depth, px: wx, py: wy })
+}
+
+fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
+    let ca = a.angle.cos()
+    let sa = a.angle.sin()
+    let cb = b.angle.cos()
+    let sb = b.angle.sin()
+    let axes: [(f64, f64); 4] = [(ca, sa), (-sa, ca), (cb, sb), (-sb, cb)]
+    let hxa = a.w * 0.5
+    let hya = a.h * 0.5
+    let hxb = b.w * 0.5
+    let hyb = b.h * 0.5
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let best = 1.0e300
+    let bnx = 1.0
+    let bny = 0.0
+    for k in 0..4 {
+        let ax = axes[k].0
+        let ay = axes[k].1
+        let ra = (ca * ax + sa * ay).abs() * hxa + (-sa * ax + ca * ay).abs() * hya
+        let rb = (cb * ax + sb * ay).abs() * hxb + (-sb * ax + cb * ay).abs() * hyb
+        let d = dx * ax + dy * ay
+        let overlap = ra + rb - d.abs()
+        if overlap <= 0.0 { return (false, Geom { nx: 0.0, ny: 0.0, depth: 0.0, px: 0.0, py: 0.0 }) }
+        if overlap < best {
+            best = overlap
+            if d < 0.0 {
+                bnx = -ax
+                bny = -ay
+            } else {
+                bnx = ax
+                bny = ay
+            }
+        }
+    }
+    let raN = ra_on_axis(a, bnx, bny)
+    let rbN = ra_on_axis(b, bnx, bny)
+    let caN = a.x * bnx + a.y * bny
+    let cbN = b.x * bnx + b.y * bny
+    let sN = 0.5 * ((caN + raN) + (cbN - rbN))
+    let tx = -bny
+    let ty = bnx
+    let caT = a.x * tx + a.y * ty
+    let cbT = b.x * tx + b.y * ty
+    let raT = ra_on_axis(a, tx, ty)
+    let rbT = ra_on_axis(b, tx, ty)
+    let loT = if caT - raT > cbT - rbT { caT - raT } else { cbT - rbT }
+    let hiT = if caT + raT < cbT + rbT { caT + raT } else { cbT + rbT }
+    let wA = raT
+    let wB = rbT
+    let sT = if wA < wB - 0.05 { caT } else if wB < wA - 0.05 { cbT } else { 0.5 * (loT + hiT) }
+    let px = bnx * sN + tx * sT
+    let py = bny * sN + ty * sT
+    (true, Geom { nx: bnx, ny: bny, depth: best, px, py })
+}
+
+fn ra_on_axis(body: Body, ax: f64, ay: f64) -> f64 {
+    if body.shape == SHAPE_CIRCLE { return body.w }
+    let c = body.angle.cos()
+    let s = body.angle.sin()
+    (c * ax + s * ay).abs() * (body.w * 0.5) + (-s * ax + c * ay).abs() * (body.h * 0.5)
+}
+
+fn circle_vs_circle(a: Body, b: Body) -> (bool, Geom) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let r = a.w + b.w
+    let d2 = dx * dx + dy * dy
+    if d2 > r * r { return (false, Geom { nx: 0.0, ny: 0.0, depth: 0.0, px: 0.0, py: 0.0 }) }
+    let d = d2.sqrt()
+    if d < 1e-9 {
+        return (true, Geom { nx: 1.0, ny: 0.0, depth: r, px: a.x, py: a.y })
+    }
+    let nx = dx / d
+    let ny = dy / d
+    (true, Geom { nx, ny, depth: r - d, px: a.x + nx * a.w, py: a.y + ny * a.w })
+}
+
+/// Contact geometry with normal pointing from A to B.
+pub fn contact_pair(a: Body, b: Body) -> (bool, Geom) {
+    if a.shape == SHAPE_CIRCLE && b.shape == SHAPE_CIRCLE {
+        return circle_vs_circle(a, b)
+    }
+    if a.shape == SHAPE_CIRCLE && b.shape != SHAPE_CIRCLE {
+        // circle_vs_obb returns normal circle->box which is A->B
+        return circle_vs_obb(a.x, a.y, a.w, b)
+    }
+    if a.shape != SHAPE_CIRCLE && b.shape == SHAPE_CIRCLE {
+        let (hit, g) = circle_vs_obb(b.x, b.y, b.w, a)
+        // g normal points circle(B) -> box(A); negate for A->B
+        return (hit, Geom { nx: -g.nx, ny: -g.ny, depth: g.depth, px: g.px, py: g.py })
+    }
+    obb_vs_obb(a, b)
+}
+
+/// True if a circle overlaps a body (used for sensor / character hit tests).
+pub fn circle_overlaps_body(cx: f64, cy: f64, r: f64, b: Body) -> bool {
+    if b.shape == SHAPE_CIRCLE {
+        let dx = cx - b.x
+        let dy = cy - b.y
+        let rr = r + b.w
+        return dx * dx + dy * dy <= rr * rr
+    }
+    let (hit, _) = circle_vs_obb(cx, cy, r, b)
+    hit
+}
+
+/// Ray vs body: returns t of first hit in [0, maxT], or -1 if none.
+pub fn ray_vs_body(ox: f64, oy: f64, dx: f64, dy: f64, maxT: f64, b: Body) -> f64 {
+    if b.shape == SHAPE_CIRCLE {
+        let ex = ox - b.x
+        let ey = oy - b.y
+        let r = b.w
+        let c = ex * ex + ey * ey - r * r
+        if c <= 0.0 { return 0.0 }
+        let bq = ex * dx + ey * dy
+        if bq > 0.0 { return -1.0 }
+        let disc = bq * bq - c
+        if disc < 0.0 { return -1.0 }
+        let t = -bq - disc.sqrt()
+        if t >= 0.0 && t <= maxT { t } else { -1.0 }
+    } else {
+        let ca = b.angle.cos()
+        let sa = b.angle.sin()
+        let rx = ox - b.x
+        let ry = oy - b.y
+        let lox = ca * rx + sa * ry
+        let loy = -sa * rx + ca * ry
+        let ldx = ca * dx + sa * dy
+        let ldy = -sa * dx + ca * dy
+        let hx = b.w * 0.5
+        let hy = b.h * 0.5
+        let tmin = 0.0
+        let tmax = maxT
+        // x slab
+        if ldx.abs() < 1e-12 {
+            if lox < -hx || lox > hx { return -1.0 }
+        } else {
+            let t1 = (-hx - lox) / ldx
+            let t2 = (hx - lox) / ldx
+            if t1 > t2 { let tmp = t1; t1 = t2; t2 = tmp }
+            if t1 > tmin { tmin = t1 }
+            if t2 < tmax { tmax = t2 }
+            if tmin > tmax { return -1.0 }
+        }
+        if ldy.abs() < 1e-12 {
+            if loy < -hy || loy > hy { return -1.0 }
+        } else {
+            let t1 = (-hy - loy) / ldy
+            let t2 = (hy - loy) / ldy
+            if t1 > t2 { let tmp = t1; t1 = t2; t2 = tmp }
+            if t1 > tmin { tmin = t1 }
+            if t2 < tmax { tmax = t2 }
+            if tmin > tmax { return -1.0 }
+        }
+        if tmin <= maxT { tmin } else { -1.0 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stepping
+// ---------------------------------------------------------------------------
+
+fn cell_index(x: f64, y: f64) -> u64 {
+    let cx = ((x - GRID_MIN_X) / GRID_CELL).floor().to_i64()
+    let cy = ((y - GRID_MIN_Y) / GRID_CELL).floor().to_i64()
+    let cx2 = if cx < 0 { 0u64 } else if cx > (GRID_COLS - 1u64).to_i64() { GRID_COLS - 1u64 } else { cx.to_u64() }
+    let cy2 = if cy < 0 { 0u64 } else if cy > (GRID_ROWS - 1u64).to_i64() { GRID_ROWS - 1u64 } else { cy.to_u64() }
+    cy2 * GRID_COLS + cx2
+}
+
+fn cell_range(minv: f64, maxv: f64, origin: f64, limit: u64) -> (u64, u64) {
+    let a = ((minv - origin) / GRID_CELL).floor().to_i64()
+    let b = ((maxv - origin) / GRID_CELL).floor().to_i64()
+    let hi = (limit - 1u64).to_i64()
+    let a2 = if a < 0 { 0u64 } else if a > hi { hi.to_u64() } else { a.to_u64() }
+    let b2 = if b < 0 { 0u64 } else if b > hi { hi.to_u64() } else { b.to_u64() }
+    (a2, b2)
+}
+
+fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
+    let a = w.bodies[ia]
+    let b = w.bodies[ib]
+    if !a.alive || !b.alive { return false }
+    if w.adj[ia].contains(ib) { return false }
+    if a.kinematic && b.kinematic { return false }
+    if a.sensor || b.sensor { return false }
+    if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE {
+        let other = if a.role == ROLE_PROJECTILE { b } else { a }
+        if other.role == ROLE_PROJECTILE { return false }
+        if other.role == ROLE_CHAR { return false }
+        return true
+    }
+    true
+}
+
+fn project_contact_once(mut w: World, ci: u64) -> bool {
+    let c = w.contacts[ci]
+    let a = w.bodies[c.a]
+    let b = w.bodies[c.b]
+    let (hit, g) = contact_pair(a, b)
+    if !hit { return false }
+    let wa = a.invMass
+    let wb = b.invMass
+    if wa + wb <= 0.0 { return false }
+    let rax = g.px - a.x
+    let ray = g.py - a.y
+    let rbx = g.px - b.x
+    let rby = g.py - b.y
+    let sna = rax * g.ny - ray * g.nx
+    let snb = rbx * g.ny - rby * g.nx
+    let k = wa + wb + a.invInertia * sna * sna + b.invInertia * snb * snb
+    if k <= 1e-12 { return false }
+    let lambda = g.depth / k
+    let maxDisp = if wa > wb { wa * lambda } else { wb * lambda }
+    if maxDisp > MAX_CONTACT_CORR { lambda = lambda * (MAX_CONTACT_CORR / maxDisp) }
+    let a2 = a
+    let b2 = b
+    a2.x -= wa * lambda * g.nx
+    a2.y -= wa * lambda * g.ny
+    a2.angle -= a.invInertia * sna * lambda
+    b2.x += wb * lambda * g.nx
+    b2.y += wb * lambda * g.ny
+    b2.angle += b.invInertia * snb * lambda
+    w.bodies[c.a] = a2
+    w.bodies[c.b] = b2
+    w.contacts[ci].lambdaN += lambda
+    true
+}
+
+fn solve_joint_once(mut w: World, ji: u64, invH: f64) {
+    let j = w.joints[ji]
+    if !j.alive { return }
+    let a = w.bodies[j.a]
+    let b = w.bodies[j.b]
+    let wa = a.invMass
+    let wb = b.invMass
+    let ia = a.invInertia
+    let ib = b.invInertia
+    if wa + wb <= 0.0 && ia + ib <= 0.0 { return }
+    let ca = a.angle.cos()
+    let sa = a.angle.sin()
+    let cb = b.angle.cos()
+    let sb = b.angle.sin()
+    let raX = ca * j.laX - sa * j.laY
+    let raY = sa * j.laX + ca * j.laY
+    let rbX = cb * j.lbX - sb * j.lbY
+    let rbY = sb * j.lbX + cb * j.lbY
+    let cx = (b.x + rbX) - (a.x + raX)
+    let cy = (b.y + rbY) - (a.y + raY)
+    let sAx = -raY
+    let sAy = raX
+    let sBx2 = -rbY
+    let sBy2 = rbX
+    let k00 = wa + wb + ia * sAx * sAx + ib * sBx2 * sBx2
+    let k01 = ia * sAx * sAy + ib * sBx2 * sBy2
+    let k11 = wa + wb + ia * sAy * sAy + ib * sBy2 * sBy2
+    let det = k00 * k11 - k01 * k01
+    if det.abs() > 1e-12 {
+        let lx0 = (k11 * cx - k01 * cy) / det
+        let ly0 = (-k01 * cx + k00 * cy) / det
+        let mag0 = (lx0 * lx0 + ly0 * ly0).sqrt()
+        let wmax = if wa > wb { wa } else { wb }
+        let lx = lx0
+        let ly = ly0
+        if wmax * mag0 > MAX_JOINT_CORR && mag0 > 0.0 {
+            let sc = MAX_JOINT_CORR / (wmax * mag0)
+            lx = lx0 * sc
+        }
+        let magApplied = (lx * lx + ly * ly).sqrt()
+        a.x += wa * lx
+        a.y += wa * ly
+        a.angle += ia * (sAx * lx + sAy * ly)
+        b.x -= wb * lx
+        b.y -= wb * ly
+        b.angle -= ib * (sBx2 * lx + sBy2 * ly)
+        let jj = j
+        jj.stress += magApplied * invH * JOINT_STRESS_SCALE
+        // relative angle constraint
+        let caAng = wrap_pi((b.angle - a.angle) - j.restAngle)
+        let denom = ia + ib
+        if denom > 1e-12 {
+            let la = caAng / denom
+            let da = (ia * la).abs()
+            let db = (ib * la).abs()
+            let dmax = if da > db { da } else { db }
+            if dmax > MAX_ANGLE_CORR && dmax > 0.0 { la = la * (MAX_ANGLE_CORR / dmax) }
+            a.angle += ia * la
+            b.angle -= ib * la
+            jj.stress += (ia * la).abs() * invH * JOINT_STRESS_SCALE
+        }
+        w.joints[ji] = jj
+    }
+    w.bodies[j.a] = a
+    w.bodies[j.b] = b
+}
+
+fn bounce_flag(b: Body) -> bool { (b.flags & FLAG_BOUNCE) != 0u64 }
+
+fn apply_impulse(mut b: Body, jx: f64, jy: f64, rx: f64, ry: f64) {
+    if b.kinematic { return }
+    b.vx += b.invMass * jx
+    b.vy += b.invMass * jy
+    b.angVel += b.invInertia * (rx * jy - ry * jx)
+}
+
+fn velocity_pass(mut w: World, h: f64) {
+    let invH = 1.0 / h
+    for ci in 0..w.contacts.len() {
+        let c = w.contacts[ci]
+        let a = w.bodies[c.a]
+        let b = w.bodies[c.b]
+        let rax = c.px - a.x
+        let ray = c.py - a.y
+        let rbx = c.px - b.x
+        let rby = c.py - b.y
+        let nx = c.nx
+        let ny = c.ny
+        let bounceBar = bounce_flag(a) || bounce_flag(b)
+        let e = if bounceBar { 1.0 } else if a.restitution > b.restitution { a.restitution } else { b.restitution }
+        let mu = (a.friction * b.friction).max(0.0).sqrt()
+        let thr = if bounceBar { 0.03 } else { BOUNCE_SOUND_THRESHOLD }
+        // relative velocity at contact: B minus A
+        let avx = a.vx - a.angVel * ray
+        let avy = a.vy + a.angVel * rax
+        let bvx = b.vx - b.angVel * rby
+        let bvy = b.vy + b.angVel * rbx
+        let rvx = bvx - avx
+        let rvy = bvy - avy
+        let vn = rvx * nx + rvy * ny
+        let sna = rax * ny - ray * nx
+        let snb = rbx * ny - rby * nx
+        let kn = a.invMass + b.invMass + a.invInertia * sna * sna + b.invInertia * snb * snb
+        if kn <= 1e-12 { continue }
+        let jnAcc = 0.0
+        if c.preVn < -thr && e > 0.0 {
+            let target = -e * c.preVn
+            if vn < target {
+                let jn = (target - vn) / kn
+                apply_impulse(mut a, -jn * nx, -jn * ny, rax, ray)
+                apply_impulse(mut b, jn * nx, jn * ny, rbx, rby)
+                jnAcc = jn
+            }
+        }
+        // friction
+        let tx = -ny
+        let ty = nx
+        let rvx2 = (b.vx - b.angVel * rby) - (a.vx - a.angVel * ray)
+        let rvy2 = (b.vy + b.angVel * rbx) - (a.vy + a.angVel * rax)
+        let vt = rvx2 * tx + rvy2 * ty
+        let sta = rax * ty - ray * tx
+        let stb = rbx * ty - rby * tx
+        let kt = a.invMass + b.invMass + a.invInertia * sta * sta + b.invInertia * stb * stb
+        let jnTotal = jnAcc + c.lambdaN * invH
+        if kt > 1e-12 && jnTotal > 0.0 {
+            let jt = -vt / kt
+            let maxF = mu * jnTotal
+            if jt > maxF { jt = maxF }
+            if jt < -maxF { jt = -maxF }
+            if jt.abs() > 0.0 {
+                apply_impulse(mut a, -jt * tx, -jt * ty, rax, ray)
+                apply_impulse(mut b, jt * tx, jt * ty, rbx, rby)
+            }
+        }
+        w.bodies[c.a] = a
+        w.bodies[c.b] = b
+    }
+}
+
+fn pair_key(a: u32, b: u32) -> u64 {
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    (lo.to_u64() << 32u64) | hi.to_u64()
+}
+
+/// Advance the world one tick: clears events, runs substeps, computes joint
+/// breaks, resets joint stress, emits new solid-contact events.
+pub fn World.step(mut w: World, dt: f64) {
+    w.events.clear()
+    w.tickPairs.clear()
+    w.pendingKeys.clear()
+    w.pendingEvents.clear()
+    w.brokenThisTick = 0
+    if dt <= 0.0 { return }
+    let n = w.bodies.len()
+    rebuild_adj(mut w)
+    let sub = w.substeps
+    let h = dt / sub.to_f64()
+    let invH = 1.0 / h
+    for _s in 0..sub {
+        w.contacts.clear()
+        // 1. velocity update + save prev + predict positions
+        for i in 0..n {
+            let b = w.bodies[i]
+            if !b.alive { continue }
+            b.px = b.x
+            b.py = b.y
+            b.pangle = b.angle
+            if b.kinematic {
+                b.vx = b.kinVx
+                b.vy = b.kinVy
+                b.angVel = 0.0
+                b.x += b.kinVx * h
+                b.y += b.kinVy * h
+            } else {
+                b.vy -= w.gravity * b.gravityScale * h
+                if b.linDrag > 0.0 {
+                    let f = 1.0 / (1.0 + b.linDrag * h)
+                    b.vx *= f
+                    b.vy *= f
+                }
+                if b.angDrag > 0.0 {
+                    b.angVel *= 1.0 / (1.0 + b.angDrag * h)
+                }
+                b.x += b.vx * h
+                b.y += b.vy * h
+                b.pangle = b.angle
+                b.angle += b.angVel * h
+            }
+            w.bodies[i] = b
+        }
+        // 2. broadphase grid rebuild (clear only used cells)
+        for gi in 0..w.gridUsed.len() {
+            let ci = w.gridUsed[gi]
+            w.grid[ci].clear()
+        }
+        w.gridUsed.clear()
+        for i in 0..n {
+            let b = w.bodies[i]
+            if !b.alive { continue }
+            let (minx, miny, maxx, maxy) = body_aabb(b)
+            let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
+            let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
+            let yy = y0
+            while yy <= y1 {
+                let xx = x0
+                while xx <= x1 {
+                    let ci = yy * GRID_COLS + xx
+                    if w.grid[ci].len() == 0u64 { w.gridUsed.push(ci) }
+                    w.grid[ci].push(i)
+                    xx += 1u64
+                }
+                yy += 1u64
+            }
+        }
+        // 3. pair generation
+        for i in 0..n {
+            let a = w.bodies[i]
+            if !a.alive { continue }
+            let stamp = w.stampCounter
+            w.stampCounter += 1u32
+            let (minx, miny, maxx, maxy) = body_aabb(a)
+            let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
+            let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
+            let yy = y0
+            while yy <= y1 {
+                let xx = x0
+                while xx <= x1 {
+                    let cell = w.grid[yy * GRID_COLS + xx]
+                    for k in 0..cell.len() {
+                        let j = cell[k]
+                        if j <= i { continue }
+                        if w.marks[j] == stamp { continue }
+                        w.marks[j] = stamp
+                        let b = w.bodies[j]
+                        if !pair_allowed(w, i, j) { continue }
+                        let (hit, g) = contact_pair(a, b)
+                        if !hit { continue }
+                        // preVn relative normal velocity B - A
+                        let avx = a.vx - a.angVel * (g.py - a.y)
+                        let avy = a.vy + a.angVel * (g.px - a.x)
+                        let bvx = b.vx - b.angVel * (g.py - b.y)
+                        let bvy = b.vy + b.angVel * (g.px - b.x)
+                        let preVn = (bvx - avx) * g.nx + (bvy - avy) * g.ny
+                        w.contacts.push(Contact { a: i, b: j, nx: g.nx, ny: g.ny, px: g.px, py: g.py, preVn, lambdaN: 0.0 })
+                        if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE || a.role == ROLE_CHAR || b.role == ROLE_CHAR {
+                            let key = pair_key(a.id, b.id)
+                            if !w.tickPairs.contains(key) {
+                                w.tickPairs.push(key)
+                            }
+                            if !w.pendingKeys.contains(key) {
+                                w.pendingKeys.push(key)
+                                let aProj = a.role == ROLE_PROJECTILE
+                                let aChar = a.role == ROLE_CHAR
+                                let bChar = b.role == ROLE_CHAR
+                                let aActor = aProj || (aChar && !bChar)
+                                let (actorId, otherId, enx, eny) = if aActor {
+                                    (a.id, b.id, g.nx, g.ny)
+                                } else {
+                                    (b.id, a.id, -g.nx, -g.ny)
+                                }
+                                let spd = if preVn < 0.0 { -preVn } else { 0.0 }
+                                w.pendingEvents.push(ContactEvent {
+                                    bulletBid: actorId,
+                                    otherBid: otherId,
+                                    nx: enx,
+                                    ny: eny,
+                                    px: g.px,
+                                    py: g.py,
+                                    speed: spd,
+                                })
+                            }
+                        }
+                    }
+                    xx += 1u64
+                }
+                yy += 1u64
+            }
+        }
+        // 4. constraint iterations
+        let iters = w.iters
+        for _it in 0..iters {
+            for ji in 0..w.joints.len() {
+                solve_joint_once(mut w, ji, invH)
+            }
+            for ci in 0..w.contacts.len() {
+                let _ = project_contact_once(mut w, ci)
+            }
+        }
+        // 5. derive velocities
+        for i in 0..n {
+            let b = w.bodies[i]
+            if !b.alive { continue }
+            if b.kinematic {
+                b.vx = b.kinVx
+                b.vy = b.kinVy
+                b.angVel = 0.0
+            } else {
+                b.vx = (b.x - b.px) * invH
+                b.vy = (b.y - b.py) * invH
+                let da = wrap_pi(b.angle - b.pangle)
+                b.angVel = da * invH
+                // clamp runaway speeds
+                let sp2 = b.vx * b.vx + b.vy * b.vy
+                if sp2 > 250000.0 {
+                    let f = 500.0 / sp2.sqrt()
+                    b.vx *= f
+                    b.vy *= f
+                }
+                b.angle = wrap_pi(b.angle)
+            }
+            w.bodies[i] = b
+        }
+        // 6. restitution & friction pass
+        velocity_pass(mut w, h)
+    }
+    // 7. joint break check + reset stress
+    for ji in 0..w.joints.len() {
+        if !w.joints[ji].alive { continue }
+        let s = w.joints[ji].stress
+        if s > w.joints[ji].breakImpulse {
+            w.joints[ji].alive = false
+            w.brokenThisTick += 1u64
+        }
+        w.joints[ji].stress = 0.0
+    }
+    // 8. contact events for new projectile/character pairs
+    for k in 0..w.pendingEvents.len() {
+        let key = w.pendingKeys[k]
+        if w.prevPairs.contains(key) { continue }
+        w.events.push(w.pendingEvents[k])
+    }
+    let oldPrev = std.mem.take(mut w.prevPairs)
+    w.prevPairs = std.mem.take(mut w.tickPairs)
+    w.tickPairs = oldPrev
+    w.contacts.clear()
+}

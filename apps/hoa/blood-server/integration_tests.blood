@@ -1,0 +1,268 @@
+namespace hoa
+
+// Integration tests for the real generated layouts and the game server bridge
+// assumptions. Layout JSON files live in dist/layouts (override with
+// HOA_LAYOUTS_DIR); the build/test scripts generate them before running tests.
+
+fn layouts_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOA_LAYOUTS_DIR") ?? "../dist/layouts"
+}
+
+fn new_two_player_game(move layouts: Vec<Layout>, teamA: str, teamB: str, central: str, seed: u64) -> Game {
+    let g = game_new(seed)
+    g.layouts = layouts
+    g.set_layouts_selection(teamA, teamB, central)
+    g.add_player("p0", "Green")
+    g.add_player("p1", "Purple")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g
+}
+
+fn check_team_layout(move layouts: Vec<Layout>, id: str, seed: u64) {
+    let g = new_two_player_game(move layouts, id, id, "trampoline-park", seed)
+    assert g.phase == PHASE_PLAYING
+    assert g.teamLayouts[0] == id && g.teamLayouts[1] == id
+    assert g.count_alive(0u64) == 6u64
+    assert g.count_alive(1u64) == 6u64
+    let snapSpawn = g.snapshot_json()
+    assert snapSpawn.contains("\"aliveCount\":6")
+    for _ in 0..600 {
+        g.tick()
+    }
+    assert g.count_alive(0u64) == 6u64
+    assert g.count_alive(1u64) == 6u64
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            assert c.alive
+            let b = g.world.get(c.bid)
+            assert b.alive
+            assert b.y > OUT_OF_BOUNDS_Y
+        }
+    }
+}
+
+test "real layouts: all 15 load from dist/layouts with canonical ids and kinds" {
+    provide { std.sys.Host } {
+        let dir = layouts_dir()
+        let layouts = load_layouts_dir(dir)?
+        assert layouts.len() == 15u64
+        let teams: u64 = 0u64
+        let neutrals: u64 = 0u64
+        let specials: u64 = 0u64
+        for l in layouts {
+            if l.kind == "team" { teams += 1u64 }
+            if l.kind == "neutral" { neutrals += 1u64 }
+            if l.kind == "special" { specials += 1u64 }
+            assert l.blocks.len() > 0u64
+        }
+        assert teams == 8u64
+        assert neutrals == 6u64
+        assert specials == 1u64
+        assert find_layout(layouts, "split-level") >= 0i64
+        assert find_layout(layouts, "mansion") >= 0i64
+        assert find_layout(layouts, "condo-tower") >= 0i64
+        assert find_layout(layouts, "townhomes") >= 0i64
+        assert find_layout(layouts, "floating-lots") >= 0i64
+        assert find_layout(layouts, "club-gazebo") >= 0i64
+        assert find_layout(layouts, "prepper-bunker") >= 0i64
+        assert find_layout(layouts, "garden-court") >= 0i64
+        assert find_layout(layouts, "driveway-ramp") >= 0i64
+        assert find_layout(layouts, "garden-maze") >= 0i64
+        assert find_layout(layouts, "trampoline-park") >= 0i64
+        assert find_layout(layouts, "pump-well") >= 0i64
+        assert find_layout(layouts, "sky-rocks") >= 0i64
+        assert find_layout(layouts, "teeter-pile") >= 0i64
+        assert find_layout(layouts, "demolition-rig") >= 0i64
+    }
+}
+
+test "layout split-level: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "split-level", 501u64)
+    }
+}
+
+test "layout mansion: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "mansion", 502u64)
+    }
+}
+
+test "layout condo-tower: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "condo-tower", 503u64)
+    }
+}
+
+test "layout townhomes: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "townhomes", 504u64)
+    }
+}
+
+test "layout floating-lots: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "floating-lots", 505u64)
+    }
+}
+
+test "layout club-gazebo: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "club-gazebo", 506u64)
+    }
+}
+
+test "layout prepper-bunker: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "prepper-bunker", 507u64)
+    }
+}
+
+test "layout garden-court: 6 alive per team survive 600 unshot ticks" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_team_layout(move layouts, "garden-court", 508u64)
+    }
+}
+
+test "neutral layouts: no unshot deaths with driveway-ramp and trampoline-park" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        for cid in ["driveway-ramp", "trampoline-park"] {
+            let g = new_two_player_game(move layouts.clone(), "split-level", "mansion", cid, 610u64)
+            assert g.teamLayouts[0] == "split-level" && g.teamLayouts[1] == "mansion"
+            assert g.count_alive(0u64) == 6u64
+            assert g.count_alive(1u64) == 6u64
+            for _ in 0..300 {
+                g.tick()
+            }
+            assert g.count_alive(0u64) == 6u64
+            assert g.count_alive(1u64) == 6u64
+        }
+    }
+}
+
+test "real demolition-rig cart oscillates cleanly, leaves static rail blocks fixed, counts down and explodes" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        let g = new_two_player_game(move layouts.clone(), "split-level", "mansion", "demolition-rig", 777u64)
+        assert g.hasRig && g.rigActive
+        assert g.teamLayouts.len() == 2u64
+        let turns0 = g.rigTurns
+        assert turns0 >= 6u64 && turns0 <= 12u64
+        let cart = g.world.get(g.rigBid)
+        assert cart.alive && cart.role == ROLE_CART && cart.kinematic
+        assert (cart.flags & FLAG_CART) != 0u64
+        assert (cart.y - (ROOT_Y + 8.0)).abs() < 0.01
+        // record the initial transform of every static foundation piece in the central rig area
+        let staticIds: Vec<u32> = []
+        let staticX: Vec<f64> = []
+        let staticY: Vec<f64> = []
+        let staticAngle: Vec<f64> = []
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.alive { continue }
+            if b.role == ROLE_CART { continue }
+            if (b.flags & FLAG_RAIL) != 0u64 || (b.matIndex == 8u64 && b.x.abs() < 31.0 && b.y < ROOT_Y + 9.0) {
+                staticIds.push(b.id)
+                staticX.push(b.x)
+                staticY.push(b.y)
+                staticAngle.push(b.angle)
+            }
+        }
+        assert staticIds.len() >= 3u64
+        let minX = cart.x
+        let maxX = cart.x
+        let maxSpeed = 0.0
+        for _ in 0..600 {
+            g.tick()
+            let c = g.world.get(g.rigBid)
+            assert c.alive
+            if c.x < minX { minX = c.x }
+            if c.x > maxX { maxX = c.x }
+            let sp = (c.vx * c.vx + c.vy * c.vy).sqrt()
+            if sp > maxSpeed { maxSpeed = sp }
+        }
+        let sawHazard = g.snapshot_json().contains("\"hazardTurns\":{\"x\":")
+        assert minX <= -12.2 && minX >= -12.4
+        assert maxX >= 12.2 && maxX <= 12.4
+        assert maxSpeed > 5.5 && maxSpeed < 6.5
+        assert sawHazard
+        let cartEnd = g.world.get(g.rigBid)
+        assert (cartEnd.y - (ROOT_Y + 8.0)).abs() < 0.01
+        for i in 0..staticIds.len() {
+            let idx = g.world.find(staticIds[i])
+            assert idx >= 0
+            let b = g.world.bodies[idx.to_u64()]
+            assert b.alive
+            assert (b.x - staticX[i]).abs() < 0.0001
+            assert (b.y - staticY[i]).abs() < 0.0001
+            assert (b.angle - staticAngle[i]).abs() < 0.0001
+        }
+        // countdown decrements after each team turn and explodes at zero
+        for k in 0..(turns0 - 1u64) {
+            g.end_turn()
+            assert g.rigActive
+            assert g.rigTurns == turns0 - 1u64 - k
+            if g.phase != PHASE_PLAYING { break }
+        }
+        assert g.rigActive
+        g.fx.clear()
+        g.sounds.clear()
+        g.end_turn()
+        assert !g.rigActive
+        let boomFx = 0u64
+        let boomRadius = 0.0
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius > 20.0 {
+                boomFx += 1u64
+                boomRadius = f.radius
+            }
+        }
+        assert boomFx == 1u64
+        assert boomRadius == 32.0
+        assert tk_has_sound(g, "demolition_boom")
+        assert g.snapshot_json().contains("\"hazardTurns\":null")
+        assert !g.world.get(g.rigBid).alive
+    }
+}
+
+test "bridge assumptions: config ignores unknown bloodMode key and screen local player can start solo" {
+    let g = game_new(901u64)
+    assert g.add_player("p1", "Alex") == "p1"
+    assert g.is_master("p1")
+    let _ = g.on_message("p1", "{\"t\":\"config\",\"bloodMode\":true,\"mode\":\"bo3\"}")
+    assert g.mode == 0u64
+    let pong = g.on_message("p1", "{\"t\":\"ping\",\"ts\":456}")
+    assert pong.contains("\"t\":\"pong\"") && pong.contains("\"ts\":456")
+    g.add_player("local-1", "This Screen")
+    g.join_team("local-1", 0)
+    let _ = g.on_message("local-1", "{\"t\":\"start_solo\"}")
+    assert g.phase == PHASE_PLAYING
+    assert g.solo
+    assert g.players[0].team == 0i64 || g.players[1].team == 0i64
+    assert g.count_alive(0u64) == 6u64
+    assert g.count_alive(1u64) == 6u64
+    let v = g.controller_view_json("local-1")
+    assert v.contains("\"t\":\"view\"")
+    let _ = g.on_message("local-1", "{\"t\":\"pause\",\"paused\":true}")
+    assert g.paused
+    let _ = g.on_message("local-1", "{\"t\":\"pause\",\"paused\":false}")
+    assert !g.paused
+    let g2 = game_new(902u64)
+    g2.add_player("p1", "Alex")
+    g2.add_player("p2", "Sam")
+    assert g2.masterId == "p1"
+    g2.remove_player("p1")
+    assert g2.masterId == "p2"
+}

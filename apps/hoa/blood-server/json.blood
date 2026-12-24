@@ -1,0 +1,772 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// JSON serializers (lobby, controller view, world snapshot) and message glue
+// ---------------------------------------------------------------------------
+
+pub struct JsonBuf {
+    pub s: str = ""
+}
+
+pub fn jb() -> JsonBuf { JsonBuf { s: "" } }
+
+pub fn JsonBuf.raw(mut b: JsonBuf, t: str) { b.s.push(t) }
+
+pub fn JsonBuf.ch(mut b: JsonBuf, c: u8) { b.s.push_byte(c & 127u8) }
+
+pub fn jstr(s: str) -> str {
+    std.json.encode(s)
+}
+
+pub fn JsonBuf.str(mut b: JsonBuf, s: str) {
+    b.s.push(std.json.encode(s))
+}
+
+pub fn JsonBuf.uint(mut b: JsonBuf, v: u64) {
+    std.text.push_u64(mut b.s, v)
+}
+
+pub fn JsonBuf.sint(mut b: JsonBuf, v: i64) {
+    std.text.push_i64(mut b.s, v)
+}
+
+/// Compact decimal number with at most `dec` fractional digits, trailing zeros trimmed.
+pub fn JsonBuf.num(mut b: JsonBuf, v: f64, dec: u64) {
+    if !v.is_finite() {
+        b.s.push("0")
+        return
+    }
+    let ten: f64 = 10.0
+    let sc: f64 = ten.pow(dec.to_f64())
+    let r = (v * sc).round() / sc
+    if r == 0.0 {
+        b.s.push("0")
+        return
+    }
+    if r > 1.0e12 || r < -1.0e12 {
+        b.s.push("0")
+        return
+    }
+    let tmp = ""
+    std.text.push_f64(mut tmp, r, dec.to_u8())
+    if dec == 0u64 {
+        b.s.push(tmp)
+        return
+    }
+    let end = tmp.len()
+    while end > 0u64 {
+        let c = tmp.byte(end - 1u64)
+        if c == '0' { end -= 1u64 } else { break }
+    }
+    if end > 0u64 && tmp.byte(end - 1u64) == '.' { end -= 1u64 }
+    if end == 0u64 {
+        b.s.push("0")
+    } else if end < tmp.len() {
+        b.s.push(tmp[0..end])
+    } else {
+        b.s.push(tmp)
+    }
+}
+
+pub fn JsonBuf.bool(mut b: JsonBuf, x: bool) {
+    if x { b.s.push("true") } else { b.s.push("false") }
+}
+
+pub fn JsonBuf.key(mut b: JsonBuf, k: str) {
+    b.s.push("\"")
+    b.s.push(k)
+    b.s.push("\":")
+}
+
+// ---------------------------------------------------------------------------
+// Lobby JSON
+// ---------------------------------------------------------------------------
+
+pub fn Game.lobby_json(g: Game) -> str {
+    let b = jb()
+    b.ch('{')
+    b.key("t")
+    b.str("lobby")
+    b.raw(",\"phase\":")
+    b.str(phase_name(g.phase))
+    b.raw(",\"room\":")
+    b.str(g.room)
+    b.raw(",\"mode\":")
+    b.str(mode_name(g.mode))
+    b.raw(",\"stream\":")
+    b.bool(g.stream)
+    b.raw(",\"mirror\":")
+    b.bool(g.mirror)
+    b.raw(",\"tutorial\":")
+    b.bool(g.tutorialMode)
+    b.raw(",\"masterId\":")
+    b.str(g.masterId)
+    b.raw(",\"players\":[")
+    let first = true
+    for i in 0..g.players.len() {
+        let p = g.players[i]
+        if !p.connected { continue }
+        if !first { b.ch(',') }
+        first = false
+        b.raw("{\"id\":")
+        b.str(p.id)
+        b.raw(",\"name\":")
+        b.str(p.name)
+        b.raw(",\"team\":")
+        b.sint(p.team)
+        b.raw(",\"color\":")
+        b.str(p.color)
+        b.raw(",\"ai\":")
+        b.bool(p.isAI)
+        b.ch('}')
+    }
+    b.raw("],\"weapons\":[")
+    let pool = g.base_pool()
+    for i in 0..pool.len() {
+        if i > 0u64 { b.ch(',') }
+        b.str(weapon_def(pool[i]).id)
+    }
+    b.raw("],\"layouts\":{\"teamA\":")
+    b.str(g.layoutTeamA)
+    b.raw(",\"teamB\":")
+    b.str(g.layoutTeamB)
+    b.raw(",\"central\":")
+    b.str(g.layoutCentral)
+    b.raw("},\"previewSlot\":")
+    if g.previewSlot == "" { b.raw("null") } else { b.str(g.previewSlot) }
+    let humans = g.humans_for_team(0u64).len() + g.humans_for_team(1u64).len()
+    let canStart = g.phase == PHASE_LOBBY && humans >= 1u64
+    b.raw(",\"canStart\":")
+    b.bool(canStart)
+    b.raw(",\"scoreA\":")
+    b.uint(g.scoreA)
+    b.raw(",\"scoreB\":")
+    b.uint(g.scoreB)
+    b.raw(",\"publicOrigin\":")
+    b.str(g.publicOrigin)
+    b.raw(",\"lanOrigin\":")
+    b.str(g.lanOrigin)
+    let joinPath = "/play?room=${g.room}"
+    b.raw(",\"joinPath\":")
+    b.str(joinPath)
+    b.raw(",\"paused\":")
+    b.bool(g.paused)
+    b.ch('}')
+    let _ = first
+    b.s
+}
+
+// ---------------------------------------------------------------------------
+// Controller view JSON
+// ---------------------------------------------------------------------------
+
+pub fn Game.can_kamikaze_for(g: Game, playerId: str) -> bool {
+    if g.phase != PHASE_PLAYING || g.subphase != SUB_AIM || g.paused { return false }
+    if g.activeIsAI { return false }
+    if g.activePlayerId != playerId { return false }
+    let ch = g.teams[g.activeTeam].chars[g.activeChar]
+    ch.alive && !ch.kamikazeUsed
+}
+
+pub fn Game.controller_view_id(g: Game, playerId: str) -> str {
+    let pi = g.find_player_any(playerId)
+    let team: i64 = if pi >= 0 { g.players[pi.to_u64()].team } else { -1 }
+    if g.phase == PHASE_LOBBY {
+        if pi >= 0 && playerId == g.masterId {
+            let page = g.players[pi.to_u64()].uiPage
+            if page == "settings" || page == "weapons" || page == "structures" { return page.clone() }
+        }
+        return "lobby"
+    }
+    if g.phase == PHASE_ROUND_END { return "roundended" }
+    if g.phase == PHASE_MATCH_END { return "gameended" }
+    // playing
+    if team < 0 {
+        if g.solo { return "solowaiting" }
+        return "enemyturn"
+    }
+    let activeTeamI = g.activeTeam.to_i64()
+    if team != activeTeamI {
+        if g.solo { return "solowaiting" }
+        return "enemyturn"
+    }
+    if g.subphase == SUB_COUNTDOWN {
+        return "yourturn"
+    }
+    if g.activeIsAI {
+        return "mateturn"
+    }
+    if playerId == g.activePlayerId {
+        if g.subphase == SUB_FLIGHT && g.actionable_bullet() >= 0 {
+            return "trigger"
+        }
+        return "yourturn"
+    }
+    "mateturn"
+}
+
+pub fn Game.controller_view_json(g: Game, playerId: str) -> str {
+    let pi = g.find_player_any(playerId)
+    let pid = if pi >= 0 { g.players[pi.to_u64()].id.clone() } else { "" }
+    let pname = if pi >= 0 { g.players[pi.to_u64()].name.clone() } else { "" }
+    let pteam: i64 = if pi >= 0 { g.players[pi.to_u64()].team } else { -1 }
+    let pprog: u64 = if pi >= 0 { g.players[pi.to_u64()].progression } else { 0 }
+    let viewId = g.controller_view_id(playerId)
+    let playing = g.phase == PHASE_PLAYING || g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END
+    let wid = ""
+    let wname = ""
+    let wdesc = ""
+    if g.phase == PHASE_PLAYING || g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END {
+        let wd = weapon_def(g.activeWeapon)
+        wid = wd.id.clone()
+        wname = wd.name.clone()
+        wdesc = wd.desc.clone()
+    }
+    let timerInt = if g.phase == PHASE_PLAYING && g.timer > 0.0 { g.timer.floor().to_i64() } else { 0i64 }
+    let tutTitle = if g.tutorialMode { g.tutorialTitle.clone() } else { "" }
+    let tutText = if g.tutorialMode { g.tutorialText.clone() } else { "" }
+    let b = jb()
+    b.ch('{')
+    b.key("t")
+    b.str("view")
+    b.raw(",\"view\":")
+    b.str(viewId)
+    b.raw(",\"nickname\":")
+    b.str(pname)
+    b.raw(",\"team\":")
+    b.sint(pteam)
+    b.raw(",\"weaponId\":")
+    b.str(wid)
+    b.raw(",\"weaponName\":")
+    b.str(wname)
+    b.raw(",\"weaponDesc\":")
+    b.str(wdesc)
+    b.raw(",\"canKamikaze\":")
+    b.bool(g.can_kamikaze_for(pid))
+    b.raw(",\"timer\":")
+    b.sint(timerInt)
+    b.raw(",\"scoreA\":")
+    b.uint(g.scoreA)
+    b.raw(",\"scoreB\":")
+    b.uint(g.scoreB)
+    b.raw(",\"paused\":")
+    b.bool(g.paused)
+    b.raw(",\"winnerText\":")
+    b.str(g.winnerText)
+    b.raw(",\"tutorialTitle\":")
+    b.str(tutTitle)
+    b.raw(",\"tutorialText\":")
+    b.str(tutText)
+    b.raw(",\"progression\":")
+    b.uint(pprog)
+    b.ch('}')
+    let _ = playing
+    b.s
+}
+
+/// HUD timer message (sent once per second while playing).
+pub fn Game.controller_hud_json(g: Game) -> str {
+    let t = if g.timer > 0.0 { g.timer.floor().to_i64() } else { 0i64 }
+    "{\"t\":\"hud\",\"timer\":${t}}"
+}
+
+// ---------------------------------------------------------------------------
+// World snapshot JSON (drains pending fx & sounds)
+// ---------------------------------------------------------------------------
+
+pub fn Game.snapshot_json(mut g: Game) -> str {
+    let fxRows = std.mem.take(mut g.fx)
+    let sndRows = std.mem.take(mut g.sounds)
+    let playing = g.phase == PHASE_PLAYING
+    let phaseStr = if playing { subphase_name(g.subphase) } else { phase_name(g.phase) }
+    let activeChar = g.teams[g.activeTeam].chars[g.activeChar]
+    let activeCharId = if g.phase == PHASE_LOBBY { "" } else { character_def(activeChar.charIndex).id.clone() }
+    let wd = weapon_def(g.activeWeapon)
+    let wid = if g.phase == PHASE_LOBBY { "" } else { wd.id.clone() }
+    let wname = if g.phase == PHASE_LOBBY { "" } else { wd.name.clone() }
+    let b = jb()
+    b.ch('{')
+    b.key("t")
+    b.str("snapshot")
+    b.raw(",\"phase\":")
+    b.str(phaseStr)
+    b.raw(",\"room\":")
+    b.str(g.room)
+    b.raw(",\"round\":")
+    b.uint(g.round)
+    b.raw(",\"mode\":")
+    b.str(mode_name(g.mode))
+    b.raw(",\"scoreA\":")
+    b.uint(g.scoreA)
+    b.raw(",\"scoreB\":")
+    b.uint(g.scoreB)
+    b.raw(",\"seriesTarget\":")
+    b.uint(series_target(g.mode))
+    b.raw(",\"activeTeam\":")
+    b.uint(g.activeTeam)
+    b.raw(",\"activePlayerName\":")
+    b.str(g.activePlayerName)
+    b.raw(",\"activeCharId\":")
+    b.str(activeCharId)
+    b.raw(",\"weaponId\":")
+    b.str(wid)
+    b.raw(",\"weaponName\":")
+    b.str(wname)
+    b.raw(",\"timer\":")
+    b.num(g.timer, 2u64)
+    b.raw(",\"countdown\":")
+    b.num(g.countdown, 2u64)
+    b.raw(",\"sidesFlipped\":false")
+    b.raw(",\"paused\":")
+    b.bool(g.paused)
+    b.raw(",\"tutorialTitle\":")
+    if g.tutorialMode && g.tutorialBannerTimer > 0.0 { b.str(g.tutorialTitle) } else { b.str("") }
+    b.raw(",\"tutorialText\":")
+    if g.tutorialMode && g.tutorialBannerTimer > 0.0 { b.str(g.tutorialText) } else { b.str("") }
+    let actionable = if playing { g.actionable_bullet() } else { -1 }
+    b.raw(",\"triggerHint\":")
+    b.bool(actionable >= 0)
+    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed && !g.activeIsAI
+    b.raw(",\"canKamikaze\":")
+    b.bool(canK)
+    b.raw(",\"tapPrompt\":")
+    if actionable >= 0 {
+        let tb = g.world.get(g.bullets[actionable.to_u64()].bid)
+        b.raw("{\"x\":")
+        b.num(tb.x, 2u64)
+        b.raw(",\"y\":")
+        b.num(tb.y, 2u64)
+        b.ch('}')
+    } else {
+        b.raw("null")
+    }
+    b.raw(",\"banner\":{\"title\":")
+    b.str(g.bannerTitle)
+    b.raw(",\"sub\":")
+    b.str(g.bannerSub)
+    b.raw(",\"kind\":")
+    b.str(g.bannerKind)
+    b.ch('}')
+    // ---- teams ----
+    b.raw(",\"teams\":[")
+    for t in 0..2u64 {
+        if t > 0u64 { b.ch(',') }
+        let lay = if t < g.teamLayouts.len() { g.teamLayouts[t].clone() } else { "" }
+        b.raw("{\"team\":")
+        b.uint(t)
+        b.raw(",\"layout\":")
+        b.str(lay)
+        b.raw(",\"aliveCount\":")
+        b.uint(g.count_alive(t))
+        b.raw(",\"chars\":[")
+        for k in 0..6u64 {
+            if k > 0u64 { b.ch(',') }
+            let c = g.teams[t].chars[k]
+            b.raw("{\"charId\":")
+            b.str(character_def(c.charIndex).id)
+            b.raw(",\"alive\":")
+            b.bool(c.alive)
+            b.raw(",\"active\":")
+            b.bool(playing && t == g.activeTeam && k == g.activeChar)
+            b.ch('}')
+        }
+        b.raw("]}")
+    }
+    b.raw("]")
+    // ---- camera ----
+    let camMode: str = "global"
+    let camX: f64 = 0.0
+    let camY: f64 = -14.0
+    let camZoom: f64 = 1.0
+    let camPip: bool = false
+    if playing && g.subphase == SUB_AIM {
+        camMode = "aim"
+        let cb = g.world.get(activeChar.bid)
+        camX = cb.x
+        camY = cb.y
+        camZoom = 1.25
+        camPip = true
+    } else if g.blastTimer > 0.0 {
+        camMode = "blast"
+        camX = g.blastX
+        camY = g.blastY
+        camZoom = g.blastZoom
+    } else if playing && g.storm_active() {
+        camMode = "blast"
+        camX = 0.0
+        camY = 12.0
+        camZoom = 0.85
+    } else if playing && g.bullets.len() > 0u64 {
+        let tb = g.world.get(g.bullets[0].bid)
+        if tb.alive {
+            camMode = "follow"
+            camX = tb.x
+            camY = tb.y
+            camZoom = 1.0
+        }
+    }
+    if playing && g.subphase == SUB_AIM && g.blastTimer > 0.0 {
+        camMode = "blast"
+        camX = g.blastX
+        camY = g.blastY
+        camZoom = g.blastZoom
+        camPip = true
+    }
+    let shake = if g.camShakeTime > 0.0 && g.camShakeDur > 0.0 { g.camShakeMag * (g.camShakeTime / g.camShakeDur) } else { 0.0 }
+    b.raw(",\"cam\":{\"mode\":")
+    b.str(camMode)
+    b.raw(",\"x\":")
+    b.num(camX, 2u64)
+    b.raw(",\"y\":")
+    b.num(camY, 2u64)
+    b.raw(",\"zoom\":")
+    b.num(camZoom, 3u64)
+    b.raw(",\"shake\":")
+    b.num(shake, 3u64)
+    b.raw(",\"pip\":")
+    b.bool(camPip)
+    b.ch('}')
+    // ---- activeAim & trajectory ----
+    let aimVisible = playing && g.subphase == SUB_AIM && g.aimVisible
+    let aimBody = g.world.get(activeChar.bid)
+    let aimX = if aimBody.alive { aimBody.x } else { 0.0 }
+    let aimY = if aimBody.alive { aimBody.y } else { 0.0 }
+    b.raw(",\"activeAim\":{\"visible\":")
+    b.bool(aimVisible)
+    b.raw(",\"x\":")
+    b.num(aimX, 2u64)
+    b.raw(",\"y\":")
+    b.num(aimY, 2u64)
+    b.raw(",\"angle\":")
+    b.num(g.aimAngle, 2u64)
+    b.raw(",\"power\":")
+    b.num(g.aimPower, 3u64)
+    b.ch('}')
+    b.raw(",\"traj\":[")
+    if aimVisible {
+        let awd = weapon_def(g.activeWeapon)
+        let abd = bullet_def(awd.bulletKind)
+        let angR = deg_to_rad(g.aimAngle)
+        let dirx = angR.cos()
+        let diry = angR.sin()
+        let px = aimX + dirx * awd.fingerOffset
+        let py = aimY + diry * awd.fingerOffset
+        let spd = weapon_speed(awd, g.aimPower)
+        let vx = dirx * spd
+        let vy = diry * spd
+        let geff = 9.81 * abd.gravityScale
+        let n = awd.dots
+        let dtp = awd.predTime / n.to_f64()
+        for k in 1..=n {
+            if k > 1u64 { b.ch(',') }
+            let t = k.to_f64() * dtp
+            let x = px + vx * t
+            let y = py + vy * t - 0.5 * geff * t * t
+            b.ch('[')
+            b.num(x, 3u64)
+            b.ch(',')
+            b.num(y, 3u64)
+            b.ch(']')
+        }
+    }
+    b.raw("]")
+    // ---- bodies ----
+    b.raw(",\"bodies\":[")
+    let bfirst = true
+    for i in 0..g.world.bodies.len() {
+        let bd = g.world.bodies[i]
+        if !bd.alive { continue }
+        if bd.role != ROLE_BLOCK && bd.role != ROLE_FENCE && bd.role != ROLE_BOUNCE && bd.role != ROLE_CART { continue }
+        if !bfirst { b.ch(',') }
+        bfirst = false
+        let hpf = if bd.invulnerable || bd.maxHp <= 0.0 { 1.0 } else { clampf(bd.hp / bd.maxHp, 0.0, 1.0) }
+        b.ch('[')
+        b.uint(bd.id.to_u64())
+        b.ch(',')
+        b.num(bd.x, 3u64)
+        b.ch(',')
+        b.num(bd.y, 3u64)
+        b.ch(',')
+        b.num(rad_to_deg(bd.angle), 2u64)
+        b.ch(',')
+        b.num(bd.w, 3u64)
+        b.ch(',')
+        b.num(if bd.shape == SHAPE_CIRCLE { bd.w } else { bd.h }, 3u64)
+        b.ch(',')
+        b.uint(bd.shape)
+        b.ch(',')
+        b.uint(bd.matIndex)
+        b.ch(',')
+        b.num(hpf, 3u64)
+        b.ch(',')
+        b.uint(bd.flags)
+        b.ch(']')
+    }
+    b.raw("]")
+    // ---- chars ----
+    b.raw(",\"chars\":[")
+    let cfirst = true
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            if !c.alive { continue }
+            let cb = g.world.get(c.bid)
+            if !cb.alive { continue }
+            if !cfirst { b.ch(',') }
+            cfirst = false
+            let isActive = playing && t == g.activeTeam && k == g.activeChar
+            b.ch('[')
+            b.uint(c.charIndex)
+            b.ch(',')
+            b.num(cb.x, 3u64)
+            b.ch(',')
+            b.num(cb.y, 3u64)
+            b.ch(',')
+            b.num(rad_to_deg(cb.angle), 2u64)
+            b.ch(',')
+            b.sint(c.facing.to_i64())
+            b.ch(',')
+            b.uint(c.state)
+            b.ch(',')
+            b.uint(t)
+            b.ch(',')
+            b.uint(if isActive { 1u64 } else { 0u64 })
+            b.ch(']')
+        }
+    }
+    b.raw("]")
+    // ---- bullets ----
+    b.raw(",\"bullets\":[")
+    let blfirst = true
+    for i in 0..g.bullets.len() {
+        let bu = g.bullets[i]
+        if bu.bid == 0u32 { continue }
+        let bb = g.world.get(bu.bid)
+        if !bb.alive { continue }
+        if !blfirst { b.ch(',') }
+        blfirst = false
+        b.ch('[')
+        b.uint(bu.kind)
+        b.ch(',')
+        b.num(bb.x, 3u64)
+        b.ch(',')
+        b.num(bb.y, 3u64)
+        b.ch(',')
+        b.num(rad_to_deg(bb.angle), 2u64)
+        b.ch(',')
+        b.num(1.0, 2u64)
+        b.ch(',')
+        b.uint(if bu.boosted { 1u64 } else { 0u64 })
+        b.ch(']')
+    }
+    b.raw("]")
+    // ---- fx ----
+    b.raw(",\"fx\":[")
+    for i in 0..fxRows.len() {
+        let f = fxRows[i]
+        if i > 0u64 { b.ch(',') }
+        b.ch('[')
+        b.uint(f.kind)
+        b.ch(',')
+        b.num(f.x, 2u64)
+        b.ch(',')
+        b.num(f.y, 2u64)
+        b.ch(',')
+        b.num(f.radius, 2u64)
+        b.ch(',')
+        b.num(f.e0, 2u64)
+        b.ch(',')
+        b.num(f.e1, 2u64)
+        b.ch(',')
+        b.num(f.e2, 2u64)
+        b.ch(']')
+    }
+    b.raw("]")
+    // ---- sounds ----
+    b.raw(",\"sounds\":[")
+    for i in 0..sndRows.len() {
+        let s = sndRows[i]
+        if i > 0u64 { b.ch(',') }
+        b.ch('[')
+        b.str(s.id)
+        b.ch(',')
+        b.num(s.gain, 2u64)
+        b.ch(',')
+        b.num(s.rate, 2u64)
+        b.ch(']')
+    }
+    b.raw("]")
+    // ---- hazardTurns ----
+    b.raw(",\"hazardTurns\":")
+    if g.hasRig && g.rigActive {
+        let cb = g.world.get(g.rigBid)
+        b.raw("{\"x\":")
+        b.num(cb.x, 2u64)
+        b.raw(",\"y\":")
+        b.num(cb.y, 2u64)
+        b.raw(",\"turns\":")
+        b.uint(g.rigTurns)
+        b.ch('}')
+    } else {
+        b.raw("null")
+    }
+    b.ch('}')
+    b.s
+}
+
+// ---------------------------------------------------------------------------
+// Client message glue (returns an immediate JSON reply or "")
+// ---------------------------------------------------------------------------
+
+/// Handle an aim message from the active player (drag updates + release to fire).
+pub fn Game.handle_aim(mut g: Game, playerId: str, distance: f64, degree: f64, cancelled: bool, touch: bool) -> bool {
+    if g.phase != PHASE_PLAYING || g.subphase != SUB_AIM || g.paused { return false }
+    if g.activeIsAI || playerId != g.activePlayerId { return false }
+    g.apply_aim_input(distance, degree, cancelled, touch)
+    true
+}
+
+/// Raw aim application (used by handle_aim and by the server for screen local assist).
+pub fn Game.apply_aim_input(mut g: Game, distance: f64, degree: f64, cancelled: bool, touch: bool) -> bool {
+    if g.phase != PHASE_PLAYING || g.subphase != SUB_AIM || g.paused { return false }
+    let wd = weapon_def(g.activeWeapon)
+    let lo = if wd.maxPower > 0.0 { wd.minPower / wd.maxPower } else { 0.0 }
+    if cancelled {
+        return false
+    }
+    if distance > 0.0 {
+        let ratio = clampf(distance / 340.0, lo, 1.0)
+        g.aimAngle = wrap360(degree)
+        g.aimPower = ratio
+    }
+    if !touch {
+        if distance < 20.0 {
+            // release too close to origin: cancel shot, keep aiming
+            return false
+        }
+        return g.fire_active(g.aimAngle, g.aimPower)
+    }
+    true
+}
+
+pub fn opt_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    c.get_field(key) ?? Option.None
+}
+
+pub fn next_elem_opt(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    c.next_elem() ?? Option.None
+}
+
+pub fn Game.on_message(mut g: Game, playerId: str, json: str) -> str {
+    let c = std.json.Cursor.new(json)
+    let t = c.str_or("t", "") ?? return ""
+    if t == "ping" {
+        let ts = c.u64_or("ts", 0u64) ?? 0u64
+        return "{\"t\":\"pong\",\"ts\":${ts}}"
+    }
+    if t == "join_team" {
+        let team = c.i64_or("team", -1i64) ?? -1i64
+        g.join_team(playerId, team)
+        return ""
+    }
+    if t == "rename" {
+        let nm = c.str_or("name", "") ?? ""
+        g.rename_player(playerId, nm)
+        return ""
+    }
+    if t == "start_solo" {
+        g.start_solo(playerId)
+        return ""
+    }
+    if t == "start_game" {
+        if g.is_master(playerId) { g.start_game(playerId) }
+        return ""
+    }
+    if t == "config" {
+        if !g.is_master(playerId) { return "" }
+        if opt_field(c, "mode") is .Some(mc) {
+            let ms = mc.as_str() ?? ""
+            if ms != "" { g.set_mode(ms) }
+        }
+        if opt_field(c, "stream") is .Some(sc) { let v = sc.as_bool() ?? g.stream; g.set_stream(v) }
+        if opt_field(c, "mirror") is .Some(mc2) { let v = mc2.as_bool() ?? g.mirror; g.set_mirror(v) }
+        if opt_field(c, "tutorial") is .Some(tc) { let v = tc.as_bool() ?? g.tutorialMode; g.set_tutorial_mode(v) }
+        return ""
+    }
+    if t == "set_weapons" {
+        if !g.is_master(playerId) { return "" }
+        if opt_field(c, "ids") is .Some(ic) {
+            let ids: Vec<str> = []
+            let it = ic
+            let elOpt = next_elem_opt(mut it)
+            while elOpt is .Some(el) {
+                let s = el.as_str() ?? ""
+                if s != "" { ids.push(s) }
+                elOpt = next_elem_opt(mut it)
+            }
+            g.set_allowed_weapons(ids)
+        }
+        return ""
+    }
+    if t == "set_layouts" {
+        if !g.is_master(playerId) { return "" }
+        let a = g.layoutTeamA.clone()
+        let bL = g.layoutTeamB.clone()
+        let ce = g.layoutCentral.clone()
+        if opt_field(c, "teamA") is .Some(x) { let s = x.as_str() ?? ""; if s != "" { a = s } }
+        if opt_field(c, "teamB") is .Some(x) { let s = x.as_str() ?? ""; if s != "" { bL = s } }
+        if opt_field(c, "central") is .Some(x) { let s = x.as_str() ?? ""; if s != "" { ce = s } }
+        g.set_layouts_selection(a, bL, ce)
+        return ""
+    }
+    if t == "preview_layout" {
+        if !g.is_master(playerId) { return "" }
+        let slot = c.str_or("slot", "") ?? ""
+        let dirS = c.str_or("dir", "right") ?? "right"
+        let dir: i64 = 1
+        if dirS == "left" || dirS == "up" { dir = -1 }
+        let _ = g.preview_layout_cycle(slot, dir)
+        return ""
+    }
+    if t == "aim" {
+        let distance = c.f64_or("distance", 0.0) ?? 0.0
+        let degree = c.f64_or("degree", 0.0) ?? 0.0
+        let cancelled = c.bool_or("cancelled", false) ?? false
+        let touch = c.bool_or("touch", false) ?? false
+        let _ = g.handle_aim(playerId, distance, degree, cancelled, touch)
+        return ""
+    }
+    if t == "trigger" {
+        if g.phase == PHASE_PLAYING && g.activePlayerId == playerId && !g.activeIsAI {
+            let _ = g.trigger_active()
+        }
+        return ""
+    }
+    if t == "kamikaze" {
+        if g.can_kamikaze_for(playerId) {
+            let _ = g.kamikaze()
+        }
+        return ""
+    }
+    if t == "pause" {
+        let paused = c.bool_or("paused", false) ?? false
+        if g.is_master(playerId) || playerId == "__screen__" || g.solo {
+            g.set_paused(paused)
+        }
+        return ""
+    }
+    if t == "next_round" {
+        if g.is_master(playerId) { g.next_round() }
+        return ""
+    }
+    if t == "quit_match" {
+        if g.is_master(playerId) { g.quit_match() }
+        return ""
+    }
+    if t == "ui_page" {
+        let page = c.str_or("page", "lobby") ?? "lobby"
+        g.set_ui_page(playerId, page)
+        return ""
+    }
+    ""
+}

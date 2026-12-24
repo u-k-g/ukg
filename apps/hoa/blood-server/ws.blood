@@ -1,0 +1,282 @@
+// Pure RFC 6455 WebSocket frame codec, handshake key derivation and client-frame
+// state machine (fragmentation reassembly, ping/pong, close). No sockets, timers or
+// unsafe code live here, so it is shared by the host server and unit tests.
+namespace net.ws
+
+pub const WS_OPCODE_CONTINUATION: u8 = 0x0;
+pub const WS_OPCODE_TEXT: u8 = 0x1;
+pub const WS_OPCODE_BINARY: u8 = 0x2;
+pub const WS_OPCODE_CLOSE: u8 = 0x8;
+pub const WS_OPCODE_PING: u8 = 0x9;
+pub const WS_OPCODE_PONG: u8 = 0xa;
+
+pub const WS_CLOSE_NORMAL: u16 = 1000u16;
+pub const WS_CLOSE_PROTOCOL_ERROR: u16 = 1002u16;
+pub const WS_CLOSE_INVALID_PAYLOAD: u16 = 1007u16;
+pub const WS_CLOSE_MESSAGE_TOO_BIG: u16 = 1009u16;
+
+priv const WS_ACCEPT_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// One decoded RFC 6455 frame. `masked` records the wire MASK bit (client frames must be
+/// masked; `payload` is already unmasked).
+@derive(std.Eq, std.Show)
+pub struct WsFrame {
+    pub fin: bool
+    pub opcode: u8
+    pub payload: Vec<u8>
+    pub masked: bool = false
+}
+
+/// Result of `decode_frame`: need more bytes, one complete frame and its consumed byte
+/// count, a declared payload larger than the caller's cap, or an invalid header.
+@derive(std.Eq, std.Show)
+pub enum WsDecoded {
+    Incomplete
+    Frame { frame: WsFrame, consumed: u64 }
+    TooLarge { len: u64, max: u64 }
+    Malformed
+}
+
+/// Per-connection reassembly state for fragmented data messages.
+pub struct WsFragment {
+    active: bool = false
+    opcode: u8 = 0u8
+    buf: std.bytes.Bytes
+}
+
+pub fn WsFragment.new() -> WsFragment {
+    WsFragment { active: false, opcode: 0u8, buf: std.bytes.Bytes.new() }
+}
+
+/// What one client frame means to the host loop.
+pub enum WsAction {
+    Nothing
+    Message { text: str }
+    Pong { payload: Vec<u8> }
+    Close { payload: Vec<u8> }
+    ProtocolError { code: u16 }
+}
+
+/// The RFC 6455 §1.3 `Sec-WebSocket-Accept` value for a client key:
+/// `base64(SHA1(key + GUID))`. Trims optional HTTP whitespace and requires a canonical
+/// 24-character base64 encoding of 16 octets; returns `""` otherwise.
+pub fn net.ws.websocket_accept_key(client_key: str) -> str {
+    let key = client_key.trim()
+    if key.len != 24u64 { return "" }
+    let nonce: [u8; 16] = [0u8; 16]
+    let key_bytes = std.bytes.of_str(key)
+    let size = std.enc.base64_decode_into(key_bytes.view_of(), std.enc.Base64.Standard, mut nonce) ?? 255u64
+    if size != 16u64 { return "" }
+    let joined = std.bytes.Bytes.with_capacity(60u64)
+    joined.push_str(key)
+    joined.push_str(WS_ACCEPT_GUID)
+    let digest: [u8; 20] = std.crypto.sha1(joined.view_of())
+    std.enc.base64_str(digest, std.enc.Base64.Standard)
+}
+
+priv fn push_header(mut out: std.bytes.Bytes, fin: bool, opcode: u8, plen: u64, masked: bool) {
+    let b0: u8 = (if fin { 0x80u8 } else { 0u8 }) | (opcode & 0x0fu8)
+    out.push_byte(b0)
+    let mbit: u8 = if masked { 0x80u8 } else { 0u8 }
+    if plen < 126u64 {
+        out.push_byte(mbit | plen.to_u8())
+    } else if plen <= 0xffffu64 {
+        out.push_byte(mbit | 126u8)
+        out.push_u16_be(plen.to_u16())
+    } else {
+        out.push_byte(mbit | 127u8)
+        out.push_u64_be(plen)
+    }
+}
+
+/// Encodes one unmasked server frame (FIN/opcode/payload with 7/16/64-bit length).
+pub fn net.ws.encode_frame(fin: bool, opcode: u8, payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 14u64)
+    push_header(mut out, fin, opcode, payload.len, false)
+    out.push_bytes(payload)
+    out
+}
+
+/// Encodes one masked client-style frame (used by tests and client helpers).
+priv fn encode_frame_masked(fin: bool, opcode: u8, payload: [u8], mask: [u8; 4]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 14u64)
+    push_header(mut out, fin, opcode, payload.len, true)
+    out.push_bytes(mask)
+    let i: u64 = 0
+    while i < payload.len {
+        out.push_byte(payload[i] ^ mask[i & 3u64])
+        i += 1u64
+    }
+    out
+}
+
+pub fn net.ws.encode_text(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len + 14u64)
+    push_header(mut out, true, WS_OPCODE_TEXT, text.len, false)
+    out.push_str(text)
+    out
+}
+
+pub fn net.ws.encode_frame_empty(fin: bool, opcode: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(2u64)
+    push_header(mut out, fin, opcode, 0u64, false)
+    out
+}
+
+pub fn net.ws.encode_close(code: u16) -> std.bytes.Bytes {
+    let payload: [u8; 2] = [(code >> 8u16).to_u8(), (code & 0xffu16).to_u8()]
+    encode_frame(true, WS_OPCODE_CLOSE, payload)
+}
+
+/// Decodes one RFC 6455 frame from `rx` without reading past the slice. Returns
+/// `Incomplete` when more bytes are needed, `TooLarge` when the declared payload exceeds
+/// `max_payload`, and `Malformed` for reserved bits/opcodes, invalid control frames or
+/// non-minimal lengths. Masking is reported in `frame.masked`; the caller enforces that
+/// client frames are masked.
+pub fn net.ws.decode_frame(rx: [u8], max_payload: u64) -> WsDecoded {
+    let n = rx.len()
+    if n < 2u64 { return .Incomplete }
+    let b0 = rx[0]
+    let b1 = rx[1]
+    if (b0 & 0x70u8) != 0u8 { return .Malformed }
+    let fin: bool = (b0 & 0x80u8) != 0u8
+    let opcode: u8 = b0 & 0x0fu8
+    let op_ok: bool = opcode == 0u8 || opcode == 1u8 || opcode == 2u8 || opcode == 8u8 || opcode == 9u8 || opcode == 10u8
+    if !op_ok { return .Malformed }
+    let masked: bool = (b1 & 0x80u8) != 0u8
+    let len7: u8 = b1 & 0x7fu8
+    let at: u64 = if len7 < 126u8 {
+        2u64
+    } else if len7 == 126u8 {
+        if n < 4u64 { return .Incomplete }
+        4u64
+    } else {
+        if n < 10u64 { return .Incomplete }
+        10u64
+    }
+    let plen: u64 = if len7 < 126u8 {
+        len7.to_u64()
+    } else if len7 == 126u8 {
+        (rx[2].to_u64() << 8u64) | rx[3].to_u64()
+    } else {
+        std.bytes.load_u64_be(rx, 2u64)
+    }
+    if len7 == 126u8 && plen < 126u64 { return .Malformed }
+    if len7 == 127u8 {
+        if (plen >> 63u64) != 0u64 { return .Malformed }
+        if plen <= 0xffffu64 { return .Malformed }
+    }
+    if opcode >= 8u8 && (!fin || plen > 125u64) { return .Malformed }
+    if opcode == WS_OPCODE_CLOSE && plen == 1u64 { return .Malformed }
+    if plen > max_payload { return .TooLarge { len: plen, max: max_payload } }
+    let key: [u8; 4] = [0u8; 4]
+    let start: u64 = if masked {
+        if n < at + 4u64 { return .Incomplete }
+        key[0] = rx[at]
+        key[1] = rx[at + 1u64]
+        key[2] = rx[at + 2u64]
+        key[3] = rx[at + 3u64]
+        at + 4u64
+    } else {
+        at
+    }
+    if n < start || plen > n - start { return .Incomplete }
+    let payload: Vec<u8> = Vec.with_capacity(plen)
+    if masked {
+        let i: u64 = 0
+        while i < plen {
+            payload.push_byte(rx[start + i] ^ key[i & 3u64])
+            i += 1u64
+        }
+    } else {
+        payload.push_bytes(rx[start..start + plen])
+    }
+    .Frame {
+        frame: WsFrame { fin, opcode, payload, masked },
+        consumed: start + plen,
+    }
+}
+
+fn message_action(opcode: u8, payload: [u8]) -> WsAction {
+    if opcode == WS_OPCODE_TEXT {
+        if !std.bytes.is_valid_utf8(payload) {
+            return .ProtocolError { code: WS_CLOSE_INVALID_PAYLOAD }
+        }
+        let text = std.bytes.to_str(payload) ?? ""
+        return .Message { text }
+    }
+    // Binary opcode: emit as a message only when the payload is valid UTF-8.
+    if std.bytes.is_valid_utf8(payload) {
+        let text = std.bytes.to_str(payload) ?? ""
+        return .Message { text }
+    }
+    .Nothing
+}
+
+/// Feeds one decoded client frame into reassembly state and returns the response action:
+/// text messages (and UTF-8-valid binary), pong for ping, close echo for close, protocol
+/// errors for unmasked/invalid sequences, or nothing.
+pub fn net.ws.apply_client_frame(mut frag: WsFragment, frame: WsFrame, max_payload: u64) -> WsAction {
+    if !frame.masked {
+        return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR }
+    }
+    let op = frame.opcode
+    if op == WS_OPCODE_PING {
+        return .Pong { payload: frame.payload.clone() }
+    }
+    if op == WS_OPCODE_PONG {
+        return .Nothing
+    }
+    if op == WS_OPCODE_CLOSE {
+        return .Close { payload: frame.payload.clone() }
+    }
+    if op == WS_OPCODE_CONTINUATION {
+        if !frag.active {
+            return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR }
+        }
+        if frag.buf.len() + frame.payload.len() > max_payload {
+            return .ProtocolError { code: WS_CLOSE_MESSAGE_TOO_BIG }
+        }
+        frag.buf.push_bytes(frame.payload.view_of())
+        if !frame.fin {
+            return .Nothing
+        }
+        let msg_op = frag.opcode
+        let valid = std.bytes.is_valid_utf8(frag.buf.view_of())
+        frag.active = false
+        frag.opcode = 0u8
+        if msg_op == WS_OPCODE_TEXT {
+            if !valid {
+                frag.buf.truncate(0u64)
+                return .ProtocolError { code: WS_CLOSE_INVALID_PAYLOAD }
+            }
+            let text = std.bytes.to_str(frag.buf.view_of()) ?? ""
+            frag.buf.truncate(0u64)
+            return .Message { text }
+        }
+        if valid {
+            let text = std.bytes.to_str(frag.buf.view_of()) ?? ""
+            frag.buf.truncate(0u64)
+            return .Message { text }
+        }
+        frag.buf.truncate(0u64)
+        return .Nothing
+    }
+    if op == WS_OPCODE_TEXT || op == WS_OPCODE_BINARY {
+        if frag.active {
+            return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR }
+        }
+        if frame.fin {
+            return message_action(op, frame.payload.view_of())
+        }
+        if frame.payload.len() > max_payload {
+            return .ProtocolError { code: WS_CLOSE_MESSAGE_TOO_BIG }
+        }
+        frag.active = true
+        frag.opcode = op
+        frag.buf.truncate(0u64)
+        frag.buf.push_bytes(frame.payload.view_of())
+        return .Nothing
+    }
+    .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR }
+}

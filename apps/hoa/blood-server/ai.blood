@@ -1,0 +1,163 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// AI bot: ballistic aim, delayed fire, scheduled taps for multi-stage weapons
+// ---------------------------------------------------------------------------
+
+pub fn Game.ai_aim_step(mut g: Game, dt: f64) {
+    if !g.activeIsAI || g.subphase != SUB_AIM { return }
+    if g.aiThink > 0.0 {
+        g.aiThink -= dt
+        if g.aiThink <= 0.0 {
+            g.ai_choose_shot()
+        }
+        return
+    }
+    if g.aiFirePending {
+        g.aiFireDelay -= dt
+        if g.aiFireDelay <= 0.0 {
+            g.aiFirePending = false
+            let ang = g.aimAngle
+            let pw = g.aimPower
+            if g.fire_active(ang, pw) {
+                g.ai_schedule_taps()
+            }
+        }
+    }
+}
+
+pub fn Game.ai_schedule_taps(mut g: Game) {
+    let wd = weapon_def(g.activeWeapon)
+    let k = wd.bulletKind
+    g.aiTapCount = 0u64
+    g.aiTapNext = 0u64
+    if k == BK_TRI_MAIN || k == BK_GRAN_MAIN {
+        g.aiTapTimes[0] = 0.5
+        g.aiTapCount = 1u64
+    } else if k == BK_SQUIRREL {
+        g.aiTapTimes[0] = 0.5
+        g.aiTapTimes[1] = 1.05
+        g.aiTapTimes[2] = 1.6
+        g.aiTapCount = 3u64
+    } else if k == BK_DRONE {
+        g.aiTapTimes[0] = 0.7
+        g.aiTapTimes[1] = 1.3
+        g.aiTapTimes[2] = 1.9
+        g.aiTapCount = 3u64
+    } else if k == BK_SKYROCKET {
+        g.aiTapTimes[0] = 0.6
+        g.aiTapTimes[1] = 1.25
+        g.aiTapTimes[2] = 1.9
+        g.aiTapCount = 3u64
+    }
+}
+
+pub fn Game.ai_flight_step(mut g: Game, dt: f64) {
+    let _ = dt
+    if !g.activeIsAI || g.subphase != SUB_FLIGHT { return }
+    if g.aiTapNext < g.aiTapCount && g.flightTimer >= g.aiTapTimes[g.aiTapNext] {
+        if g.actionable_bullet() >= 0 {
+            if g.trigger_active() {
+                g.aiTapNext += 1u64
+            }
+        } else {
+            g.aiTapNext = g.aiTapCount
+        }
+    }
+}
+
+/// Pick a target and solve a ballistic launch angle/power for the active weapon.
+pub fn Game.ai_choose_shot(mut g: Game) {
+    let team = g.activeTeam
+    let enemy = 1u64 - team
+    let ch = g.teams[team].chars[g.activeChar]
+    let cb = g.world.get(ch.bid)
+    let sx = cb.x
+    let sy = cb.y
+    // pick a target: living enemy character, else an enemy block/crate, else enemy base
+    let txA: Vec<f64> = []
+    let tyA: Vec<f64> = []
+    for k in 0..6u64 {
+        let ec = g.teams[enemy].chars[k]
+        if !ec.alive { continue }
+        let eb = g.world.get(ec.bid)
+        if eb.alive {
+            txA.push(eb.x)
+            tyA.push(eb.y)
+        }
+    }
+    if txA.len() == 0u64 {
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.alive { continue }
+            if b.role != ROLE_BLOCK { continue }
+            if enemy == 0u64 && b.x > -2.0 { continue }
+            if enemy == 1u64 && b.x < 2.0 { continue }
+            txA.push(b.x)
+            tyA.push(b.y)
+        }
+    }
+    let tx = if enemy == 0u64 { ROOT_AX } else { ROOT_BX }
+    let ty = ROOT_Y + 8.0
+    if txA.len() > 0u64 {
+        let pick = g.aiRng.below(txA.len())
+        tx = txA[pick]
+        ty = tyA[pick]
+    }
+    let wd = weapon_def(g.activeWeapon)
+    let bd = bullet_def(wd.bulletKind)
+    let gs = bd.gravityScale
+    let dx = tx - sx
+    let dy = ty - sy
+    let angleDeg: f64 = 45.0
+    let ratio: f64 = 0.7
+    if gs <= 0.001 {
+        // straight-line weapon (skyrocket)
+        angleDeg = rad_to_deg(dy.atan2(dx))
+        ratio = 1.0
+    } else {
+        let geff = 9.81 * gs
+        let vmin = wd.minPower
+        let vmax = wd.maxPower
+        if vmax <= 0.0001 {
+            ratio = 0.0
+        } else {
+            let lo = vmin / vmax
+            let span = vmax - vmin
+            let v = clampf(vmax * g.aiRng.range_f(0.8, 0.97), vmin, vmax)
+            // choose speed so the shot is comfortably in range
+            let a = geff * dx * dx / (2.0 * v * v)
+            let D = dx * dx - 4.0 * a * (dy + a)
+            if D < 0.0 {
+                v = vmax
+                a = geff * dx * dx / (2.0 * v * v)
+                D = dx * dx - 4.0 * a * (dy + a)
+            }
+            if dx.abs() < 0.01 {
+                angleDeg = if dy >= 0.0 { 90.0 } else { 270.0 }
+            } else if D < 0.0 {
+                angleDeg = if dx >= 0.0 { 48.0 } else { 132.0 }
+                v = vmax
+            } else {
+                let sq = D.sqrt()
+                let sgn = if dx > 0.0 { 1.0 } else { -1.0 }
+                let t = (dx - sgn * sq) / (2.0 * a)
+                let base = t.atan()
+                angleDeg = if dx >= 0.0 { rad_to_deg(base) } else { rad_to_deg(base) + 180.0 }
+            }
+            ratio = if span > 0.0 { clampf((v - vmin) / span, lo, 1.0) } else { 1.0 }
+        }
+    }
+    // seeded jitter
+    angleDeg += g.aiRng.range_f(-3.0, 3.0)
+    ratio = clampf(ratio + g.aiRng.range_f(-0.05, 0.05), 0.0, 1.0)
+    // respect power bounds
+    if wd.maxPower > 0.0 {
+        ratio = clampf(ratio, wd.minPower / wd.maxPower, 1.0)
+    }
+    g.aimAngle = wrap360(angleDeg)
+    g.aimPower = ratio
+    g.aimVisible = true
+    g.aiFirePending = true
+    g.aiFireDelay = 0.5
+}

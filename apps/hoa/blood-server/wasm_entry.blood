@@ -1,0 +1,12 @@
+namespace hoa
+
+/// Tiny wasm32 smoke entry: runs a deterministic AI match slice and serializes a snapshot.
+pub fn wasm_entry() -> u8 {
+    let g = game_new(7u64)
+    g.add_player("spec", "Spec")
+    g.begin_match()
+    for _ in 0..60 { g.tick() }
+    let s = g.snapshot_json()
+    let v = g.controller_view_json("spec")
+    if s.len() + v.len() > 100u64 { 0u8 } else { 1u8 }
+}

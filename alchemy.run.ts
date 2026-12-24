@@ -1,5 +1,5 @@
 import alchemy from "alchemy";
-import { Website } from "alchemy/cloudflare";
+import { DurableObjectNamespace, Website } from "alchemy/cloudflare";
 import { CloudflareStateStore } from "alchemy/state";
 
 const attachProductionDomain = process.env.ATTACH_PRODUCTION_DOMAIN === "true";
@@ -120,5 +120,54 @@ const jadensPrinter = await Website("jadens-printer", {
 });
 
 console.log(`Deployed JADENS printer: ${jadensPrinter.url}`);
+
+const hoa = await Website("hoa", {
+  name: "ukg-hoa",
+  build: "node apps/hoa/build.cjs",
+  entrypoint: "./apps/hoa/worker/index.ts",
+  bindings: {
+    ROOMS: DurableObjectNamespace("hoa-rooms", {
+      className: "HoaRoom",
+      sqlite: true,
+    }),
+  },
+  assets: {
+    directory: "./apps/hoa/dist",
+    html_handling: "auto-trailing-slash",
+    not_found_handling: "none",
+    run_worker_first: ["/api/*"],
+    _headers: `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/*
+  Cache-Control: public, max-age=2592000
+/audio/*
+  Cache-Control: public, max-age=604800
+/layouts/*
+  Cache-Control: public, max-age=60
+/layouts-bundle.json
+  Cache-Control: public, max-age=60
+/game-core.wasm
+  Cache-Control: public, max-age=3600
+/api/*
+  Cache-Control: no-store
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/play
+  Cache-Control: no-cache
+/play.html
+  Cache-Control: no-cache`,
+  },
+  domains: attachProductionDomain ? [{ domainName: "hoa.ukg.one", adopt: true }] : undefined,
+  previewSubdomains: false,
+  url: true,
+});
+
+console.log(`Deployed THE HOA: ${hoa.url}`);
 
 await app.finalize();

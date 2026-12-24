@@ -1,0 +1,277 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// Layout data model, JSON parser, directory loader (Fs isolated here), and
+// built-in test fixtures.
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct LayoutBlock {
+    pub mat: u64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+    pub angle: f64 = 0.0
+    pub fixed: bool = false
+}
+
+pub struct LayoutSpawn {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub chars: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+pub struct LayoutAnchor {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub angle: f64 = 0.0
+}
+
+pub struct LayoutCrate {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub loot: Vec<str> = []
+}
+
+pub struct Layout {
+    pub id: str = ""
+    pub name: str = ""
+    pub kind: str = "team"
+    pub blockCount: u64 = 0
+    pub blocks: Vec<LayoutBlock> = []
+    pub spawnPoints: Vec<LayoutSpawn> = []
+    pub shieldAnchors: Vec<LayoutAnchor> = []
+    pub hasTrampoline: bool = false
+    pub trampAx: f64 = 0.0
+    pub trampAy: f64 = 0.0
+    pub trampBx: f64 = 0.0
+    pub trampBy: f64 = 0.0
+    pub crateSpawns: Vec<LayoutCrate> = []
+    pub hasRig: bool = false
+    pub rigMinX: f64 = -12.27
+    pub rigMaxX: f64 = 12.27
+    pub rigRailY: f64 = 8.0
+}
+
+/// True when a trampoline path is present and non-degenerate (length >= 1).
+pub fn Layout.trampolineValid(l: Layout) -> bool {
+    l.hasTrampoline && ((l.trampAx - l.trampBx).abs() > 0.01 || (l.trampAy - l.trampBy).abs() > 0.01)
+}
+
+fn empty_layout() -> Layout {
+    Layout {}
+}
+
+/// Parse one layout JSON document (schema from CANONICAL-SPEC). Throws std.json.Bad.
+pub fn parse_layout_json(text: str) -> Layout fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let l = empty_layout()
+    l.id = c.str_or("id", "")?.clone()
+    l.name = c.str_or("name", "")?.clone()
+    l.kind = c.str_or("kind", "team")?.clone()
+    l.blockCount = c.u64_or("blockCount", 0u64)?
+    let blocksC = c.field("blocks")?
+    while blocksC.next_elem()? is .Some(el) {
+        let matId = el.str_or("mat", "")?.clone()
+        let mi = material_index(matId)
+        let mat: u64 = if mi < 0 { 0 } else { mi.to_u64() }
+        l.blocks.push(LayoutBlock {
+            mat,
+            x: el.f64_or("x", 0.0)?,
+            y: el.f64_or("y", 0.0)?,
+            w: el.f64_or("w", 1.0)?,
+            h: el.f64_or("h", 1.0)?,
+            angle: el.f64_or("angle", 0.0)?,
+            fixed: el.bool_or("fixedToGround", false)?,
+        })
+    }
+    let spOpt = c.get_field("spawnPoints")?
+    if spOpt is .Some(spC0) {
+        let spC = spC0
+        if !(spC.kind()? is .Null) {
+            while spC.next_elem()? is .Some(el) {
+                let sp = LayoutSpawn { x: el.f64_or("x", 0.0)?, y: el.f64_or("y", 0.0)?, chars: [] }
+                let charsC = el.field("chars")?
+                while charsC.next_elem()? is .Some(ch) {
+                    let s = ch.as_str()?
+                    sp.chars.push(s)
+                }
+                l.spawnPoints.push(sp)
+            }
+        }
+    }
+    let shOpt = c.get_field("shieldAnchors")?
+    if shOpt is .Some(shC0) {
+        let shC = shC0
+        if !(shC.kind()? is .Null) {
+            while shC.next_elem()? is .Some(el) {
+                l.shieldAnchors.push(LayoutAnchor { x: el.f64_or("x", 0.0)?, y: el.f64_or("y", 0.0)?, angle: el.f64_or("angle", 0.0)? })
+            }
+        }
+    }
+    let tpOpt = c.get_field("trampolinePath")?
+    if tpOpt is .Some(tpC0) {
+        let tpC = tpC0
+        if !(tpC.kind()? is .Null) {
+            l.hasTrampoline = true
+            l.trampAx = tpC.f64_or("ax", 0.0)?
+            l.trampAy = tpC.f64_or("ay", 0.0)?
+            l.trampBx = tpC.f64_or("bx", 0.0)?
+            l.trampBy = tpC.f64_or("by", 0.0)?
+        }
+    }
+    let csOpt = c.get_field("crateSpawns")?
+    if csOpt is .Some(csC0) {
+        let csC = csC0
+        if !(csC.kind()? is .Null) {
+            while csC.next_elem()? is .Some(el) {
+                let cr = LayoutCrate { x: el.f64_or("x", 0.0)?, y: el.f64_or("y", 0.0)?, loot: [] }
+                let lootC = el.field("loot")?
+                while lootC.next_elem()? is .Some(li) {
+                    let s = li.as_str()?
+                    cr.loot.push(s)
+                }
+                l.crateSpawns.push(cr)
+            }
+        }
+    }
+    let rigOpt = c.get_field("rig")?
+    if rigOpt is .Some(rigC0) {
+        let rigC = rigC0
+        if !(rigC.kind()? is .Null) {
+            l.hasRig = true
+            l.rigMinX = rigC.f64_or("minX", -12.27)?
+            l.rigMaxX = rigC.f64_or("maxX", 12.27)?
+            l.rigRailY = rigC.f64_or("railY", 8.0)?
+        }
+    }
+    l
+}
+
+/// Load all layouts from a directory: index.json + <id>.json per entry.
+/// Filesystem access is isolated to this function (needs std.sys.Fs).
+pub fn load_layouts_dir(dir: str) -> Vec<Layout> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let indexPath = std.path.join(dir, "index.json")
+    let indexText = std.sys.Fs.read_text(indexPath)?
+    let out: Vec<Layout> = []
+    let c = std.json.Cursor.new(indexText)
+    load_group(mut out, c, dir, "team")?
+    load_group(mut out, c, dir, "neutral")?
+    load_group(mut out, c, dir, "special")?
+    out
+}
+
+fn load_group(mut out: Vec<Layout>, c: std.json.Cursor, dir: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let arrOpt = c.get_field(key)?
+    if arrOpt is .Some(arr0) {
+        let arr = arr0
+        if !(arr.kind()? is .Null) {
+            while arr.next_elem()? is .Some(idC) {
+                let id = idC.as_str()?
+                let path = std.path.join(dir, "${id}.json")
+                let text = std.sys.Fs.read_text(path)?
+                out.push(parse_layout_json(text)?)
+            }
+        }
+    }
+}
+
+/// Register a layout, replacing any existing layout with the same id.
+pub fn add_layout(mut layouts: Vec<Layout>, l: Layout) {
+    for i in 0..layouts.len() {
+        if layouts[i].id == l.id {
+            layouts[i] = l.clone()
+            return
+        }
+    }
+    layouts.push(l.clone())
+}
+
+pub fn find_layout(layouts: Vec<Layout>, id: str) -> i64 {
+    for i in 0..layouts.len() {
+        if layouts[i].id == id { return i.to_i64() }
+    }
+    -1
+}
+
+// ---------------------------------------------------------------------------
+// Built-in fixture JSON (small self-contained layouts for tests)
+// ---------------------------------------------------------------------------
+
+pub fn builtin_team_tower_json() -> str {
+    r#"{
+  "id": "test-tower",
+  "name": "Test Tower",
+  "kind": "team",
+  "blockCount": 5,
+  "blocks": [
+    { "mat": "foundation", "x": -4.0, "y": 0.5, "w": 8.0, "h": 1.0, "angle": 0.0, "fixedToGround": true },
+    { "mat": "foundation", "x": 4.0, "y": 0.5, "w": 8.0, "h": 1.0, "angle": 0.0, "fixedToGround": true },
+    { "mat": "lumber", "x": -4.4, "y": 1.4, "w": 4.4, "h": 0.8, "angle": 0.0, "fixedToGround": false },
+    { "mat": "lumber", "x": 0.0, "y": 1.4, "w": 4.4, "h": 0.8, "angle": 0.0, "fixedToGround": false },
+    { "mat": "lumber", "x": 4.4, "y": 1.4, "w": 4.4, "h": 0.8, "angle": 0.0, "fixedToGround": false }
+  ],
+  "spawnPoints": [
+    { "x": -5.6, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": -4.0, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": -2.4, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": -0.8, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": 0.8, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": 2.4, "y": 2.95, "chars": ["betty", "pete", "twins", "nora", "gus", "chad", "ron", "hank", "mort"] },
+    { "x": 4.0, "y": 2.95, "chars": ["pete", "betty", "twins"] },
+    { "x": 5.6, "y": 2.95, "chars": ["pete", "betty", "twins"] }
+  ],
+  "shieldAnchors": [
+    { "x": -8.0, "y": 4.0, "angle": 75.0 },
+    { "x": 0.0, "y": 9.0, "angle": 90.0 },
+    { "x": 8.0, "y": 4.0, "angle": -75.0 }
+  ],
+  "trampolinePath": { "ax": -9.0, "ay": 10.0, "bx": 9.0, "by": 10.0 },
+  "crateSpawns": [],
+  "rig": null
+}"#
+}
+
+pub fn builtin_neutral_json() -> str {
+    r#"{
+  "id": "test-yard",
+  "name": "Test Yard",
+  "kind": "neutral",
+  "blockCount": 3,
+  "blocks": [
+    { "mat": "foundation", "x": 0.0, "y": 0.5, "w": 26.0, "h": 1.0, "angle": 0.0, "fixedToGround": true },
+    { "mat": "lumber", "x": -8.0, "y": 2.0, "w": 1.0, "h": 2.0, "angle": 0.0, "fixedToGround": false },
+    { "mat": "lumber", "x": 8.0, "y": 2.0, "w": 1.0, "h": 2.0, "angle": 0.0, "fixedToGround": false }
+  ],
+  "spawnPoints": [],
+  "shieldAnchors": [],
+  "trampolinePath": null,
+  "crateSpawns": [
+    { "x": -5.0, "y": 2.0, "loot": ["fence", "bouncecastle", "upgrade"] },
+    { "x": 5.0, "y": 2.0, "loot": ["hailstorm"] },
+    { "x": 9.5, "y": 2.0, "loot": ["upgrade"] }
+  ],
+  "rig": null
+}"#
+}
+
+pub fn builtin_rig_json() -> str {
+    r#"{
+  "id": "test-rig",
+  "name": "Test Rig",
+  "kind": "special",
+  "blockCount": 4,
+  "blocks": [
+    { "mat": "foundation", "x": 0.0, "y": 0.5, "w": 32.0, "h": 1.0, "angle": 0.0, "fixedToGround": true },
+    { "mat": "foundation", "x": -14.5, "y": 4.5, "w": 2.0, "h": 8.0, "angle": 0.0, "fixedToGround": true },
+    { "mat": "foundation", "x": 14.5, "y": 4.5, "w": 2.0, "h": 8.0, "angle": 0.0, "fixedToGround": true }
+  ],
+  "spawnPoints": [],
+  "shieldAnchors": [],
+  "trampolinePath": null,
+  "crateSpawns": [],
+  "rig": { "minX": -12.27, "maxX": 12.27, "railY": 8.0 }
+}"#
+}

@@ -1,0 +1,479 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// WebAssembly ABI for THE HOA pure game core (section 1 of WEB-ARCHITECTURE).
+// Every @export takes and returns f64 so JS sees plain Numbers. Handles are
+// small generation-tagged slot ids mapped to std.hot boxes in a C static state
+// area; the same area holds the shared UTF-8 result buffer. Plain
+// wasm_impl_* helpers carry the real work so native tests can exercise them
+// without calling an @export root.
+// ---------------------------------------------------------------------------
+
+extern service WasmState {
+    fn hoa_state_base() -> u64 = "hoa_state_base"
+}
+
+const WASM_MAX_SLOTS: u64 = 128u64
+const WASM_SLOT_BASE: u64 = 16u64
+const WASM_SLOT_BYTES: u64 = 16u64
+const WASM_OUT_LEN_OFF: u64 = 0u64
+const WASM_OUT_OFF: u64 = 4096u64
+const WASM_OUT_CAP: u64 = 520192u64
+const WASM_MAX_INPUT: f64 = 4194304.0
+const WASM_MAX_SAFE_INT: f64 = 9007199254740991.0
+const WASM_MAX_GEN: u64 = 4294967295u64
+
+priv fn wasm_base() -> u64 needs { WasmState } {
+    WasmState.hoa_state_base()
+}
+
+priv fn wasm_read_u64(off: u64) -> u64 needs { WasmState, std.Unsafe } {
+    let p = std.ffi.Ptr.from_raw<u64>(wasm_base() + off)
+    p.read()
+}
+
+priv fn wasm_write_u64(off: u64, v: u64) needs { WasmState, std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u64>(wasm_base() + off)
+    p.write(v)
+}
+
+priv fn wasm_slot_off(slot: u64) -> u64 {
+    WASM_SLOT_BASE + slot * WASM_SLOT_BYTES
+}
+
+priv fn wasm_find_free_slot() -> u64 needs { WasmState, std.Unsafe } {
+    let i: u64 = 0u64
+    while i < WASM_MAX_SLOTS {
+        if wasm_read_u64(wasm_slot_off(i)) == 0u64 {
+            return i
+        }
+        i += 1u64
+    }
+    WASM_MAX_SLOTS
+}
+
+/// Resolve a small JS-facing handle to the raw std.hot box handle, or 0.
+priv fn wasm_game_raw(h: f64) -> u64 needs { WasmState, std.Unsafe } {
+    if !(h >= 1.0) {
+        return 0u64
+    }
+    if h > WASM_MAX_SAFE_INT {
+        return 0u64
+    }
+    let hv = h.to_u64()
+    let slot = hv & 255u64
+    let gen = hv >> 8u64
+    if slot >= WASM_MAX_SLOTS || gen == 0u64 {
+        return 0u64
+    }
+    let off = wasm_slot_off(slot)
+    let raw = wasm_read_u64(off)
+    let storedGen = wasm_read_u64(off + 8u64)
+    if raw == 0u64 || storedGen != gen {
+        return 0u64
+    }
+    raw
+}
+
+/// Read a UTF-8 string from wasm linear memory (ptr, len). Invalid ranges -> "".
+priv fn wasm_read_in(ptr: f64, len: f64) -> str needs { std.Unsafe } {
+    if !(len >= 1.0) {
+        return ""
+    }
+    if len > WASM_MAX_INPUT || !(ptr >= 1.0) {
+        return ""
+    }
+    let n = len.to_u64()
+    let p = std.ffi.Ptr.from_raw<u8>(ptr.to_u64())
+    let b = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte(p.add(i).read())
+        i += 1u64
+    }
+    b.to_str() ?? ""
+}
+
+/// Copy a UTF-8 string into the shared static result buffer and return byte length.
+priv fn wasm_write_out(s: str) -> u64 needs { WasmState, std.Unsafe } {
+    let n = s.len()
+    if n > WASM_OUT_CAP {
+        wasm_write_u64(WASM_OUT_LEN_OFF, 0u64)
+        return 0u64
+    }
+    let p = std.ffi.MutPtr.from_raw<u8>(wasm_base() + WASM_OUT_OFF)
+    let i: u64 = 0u64
+    while i < n {
+        p.add(i).write(s.byte(i))
+        i += 1u64
+    }
+    wasm_write_u64(WASM_OUT_LEN_OFF, n)
+    n
+}
+
+/// Parse the outer Record<string, string> layout bundle JSON into Layout values.
+priv fn wasm_parse_layout_bundle(text: str) -> Option<Vec<Layout>> {
+    let c = std.json.Cursor.new(text)
+    let kindOpt: Option<std.json.Kind> = try {
+        Option.Some(c.kind()?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+    match kindOpt {
+        .Some(k) => {
+            if !(k is .Object) {
+                return Option.None
+            }
+            let out: Vec<Layout> = []
+            let it = c
+            let ok = try {
+                while it.next_field()? is .Some(f) {
+                    let rawJson = f.value.as_str()?
+                    out.push(parse_layout_json(rawJson)?)
+                }
+                true
+            } catch {
+                std.json.Bad { .. } => false,
+            }
+            if ok {
+                Option.Some(out)
+            } else {
+                Option.None
+            }
+        }
+        .None => Option.None,
+    }
+}
+
+pub fn wasm_impl_create(seed: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let s = if seed >= 0.0 { seed.to_u64() } else { 0u64 }
+    let g = game_new(s)
+    let made = std.hot.try_box_new<Game>(g)
+    match made {
+        .Ok(raw) => {
+            let slot = wasm_find_free_slot()
+            if slot >= WASM_MAX_SLOTS {
+                let _ = std.hot.try_box_drop<Game>(raw)
+                0.0
+            } else {
+                let off = wasm_slot_off(slot)
+                let gen = wasm_read_u64(off + 8u64) + 1u64
+                if gen > WASM_MAX_GEN {
+                    let _ = std.hot.try_box_drop<Game>(raw)
+                    0.0
+                } else {
+                    wasm_write_u64(off, raw)
+                    wasm_write_u64(off + 8u64, gen)
+                    (gen * 256u64 + slot).to_f64()
+                }
+            }
+        }
+        .Err(_) => 0.0,
+    }
+}
+
+pub fn wasm_impl_destroy(h: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let slot = h.to_u64() & 255u64
+        wasm_write_u64(wasm_slot_off(slot), 0u64)
+        if std.hot.try_box_drop<Game>(raw) {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
+
+pub fn wasm_impl_configure(h: f64, ptr: f64, len: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let text = wasm_read_in(ptr, len)
+        if text.len() == 0u64 {
+            0.0
+        } else {
+            let c = std.json.Cursor.new(text)
+            let ok = try {
+                let room = c.str_or("room", "")?
+                let publicOrigin = c.str_or("publicOrigin", "")?
+                let lanOrigin = c.str_or("lanOrigin", "")?
+                let res = std.hot.try_with_box_mut<Game, u64>(raw, { mut g => {
+                    if room != "" {
+                        g.set_room(room)
+                    }
+                    if publicOrigin != "" {
+                        let lan = if lanOrigin != "" { lanOrigin.clone() } else { publicOrigin.clone() }
+                        g.set_public_origin(publicOrigin, lan)
+                    }
+                    1u64
+                } })
+                match res {
+                    .Some(v) => v == 1u64,
+                    .None => false,
+                }
+            } catch {
+                std.json.Bad { .. } => false,
+            }
+            if ok {
+                1.0
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_load_layouts(h: f64, ptr: f64, len: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let text = wasm_read_in(ptr, len)
+        match wasm_parse_layout_bundle(text) {
+            .Some(loaded) => {
+                let count = loaded.len()
+                if count == 0u64 {
+                    0.0
+                } else {
+                    let res = std.hot.try_with_box_mut<Game, u64>(raw, { mut g => {
+                        g.layouts.clear()
+                        for l in loaded {
+                            g.layouts.push(l.clone())
+                        }
+                        g.set_layouts_selection("split-level", "mansion", "driveway-ramp")
+                        1u64
+                    } })
+                    match res {
+                        .Some(v) => {
+                            if v == 1u64 {
+                                count.to_f64()
+                            } else {
+                                0.0
+                            }
+                        }
+                        .None => 0.0,
+                    }
+                }
+            }
+            .None => 0.0,
+        }
+    }
+}
+
+pub fn wasm_impl_tick(h: f64, steps: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let n = if steps > 0.0 {
+            let v = steps.to_u64()
+            if v > 100000u64 { 100000u64 } else { v }
+        } else {
+            0u64
+        }
+        let res = std.hot.try_with_box_mut<Game, u64>(raw, { mut g => {
+            let i: u64 = 0u64
+            while i < n {
+                g.tick()
+                i += 1u64
+            }
+            1u64
+        } })
+        match res {
+            .Some(v) => v.to_f64(),
+            .None => 0.0,
+        }
+    }
+}
+
+pub fn wasm_impl_on_message(h: f64, pidPtr: f64, pidLen: f64, msgPtr: f64, msgLen: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        let _ = wasm_write_out("")
+        0.0
+    } else {
+        let pid = wasm_read_in(pidPtr, pidLen)
+        let msg = wasm_read_in(msgPtr, msgLen)
+        let res = std.hot.try_with_box_mut<Game, str>(raw, { mut g => g.on_message(pid, msg) })
+        match res {
+            .Some(s) => wasm_write_out(s).to_f64(),
+            .None => {
+                let _ = wasm_write_out("")
+                0.0
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_add_player(h: f64, idPtr: f64, idLen: f64, namePtr: f64, nameLen: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let id = wasm_read_in(idPtr, idLen)
+        if id.len() == 0u64 {
+            0.0
+        } else {
+            let name = wasm_read_in(namePtr, nameLen)
+            let res = std.hot.try_with_box_mut<Game, u64>(raw, { mut g => {
+                let _ = g.add_player(id, name)
+                1u64
+            } })
+            match res {
+                .Some(v) => v.to_f64(),
+                .None => 0.0,
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_remove_player(h: f64, idPtr: f64, idLen: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        0.0
+    } else {
+        let id = wasm_read_in(idPtr, idLen)
+        let res = std.hot.try_with_box_mut<Game, u64>(raw, { mut g => {
+            g.remove_player(id)
+            1u64
+        } })
+        match res {
+            .Some(v) => v.to_f64(),
+            .None => 0.0,
+        }
+    }
+}
+
+pub fn wasm_impl_lobby_json(h: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        let _ = wasm_write_out("")
+        0.0
+    } else {
+        let res = std.hot.try_with_box_mut<Game, str>(raw, { mut g => g.lobby_json() })
+        match res {
+            .Some(s) => wasm_write_out(s).to_f64(),
+            .None => {
+                let _ = wasm_write_out("")
+                0.0
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_view_json(h: f64, pidPtr: f64, pidLen: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        let _ = wasm_write_out("")
+        0.0
+    } else {
+        let pid = wasm_read_in(pidPtr, pidLen)
+        let res = std.hot.try_with_box_mut<Game, str>(raw, { mut g => g.controller_view_json(pid) })
+        match res {
+            .Some(s) => wasm_write_out(s).to_f64(),
+            .None => {
+                let _ = wasm_write_out("")
+                0.0
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_snapshot_json(h: f64) -> f64 needs { WasmState, std.Unsafe } {
+    let raw = wasm_game_raw(h)
+    if raw == 0u64 {
+        let _ = wasm_write_out("")
+        0.0
+    } else {
+        let res = std.hot.try_with_box_mut<Game, str>(raw, { mut g => g.snapshot_json() })
+        match res {
+            .Some(s) => wasm_write_out(s).to_f64(),
+            .None => {
+                let _ = wasm_write_out("")
+                0.0
+            }
+        }
+    }
+}
+
+pub fn wasm_impl_out_ptr() -> f64 needs { WasmState } {
+    (wasm_base() + WASM_OUT_OFF).to_f64()
+}
+
+pub fn wasm_impl_out_len() -> f64 needs { WasmState, std.Unsafe } {
+    wasm_read_u64(WASM_OUT_LEN_OFF).to_f64()
+}
+
+@export("hoa_create")
+pub fn hoa_create(seed: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_create(seed) }
+}
+
+@export("hoa_destroy")
+pub fn hoa_destroy(h: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_destroy(h) }
+}
+
+@export("hoa_configure")
+pub fn hoa_configure(h: f64, ptr: f64, len: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_configure(h, ptr, len) }
+}
+
+@export("hoa_load_layouts")
+pub fn hoa_load_layouts(h: f64, ptr: f64, len: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_load_layouts(h, ptr, len) }
+}
+
+@export("hoa_tick")
+pub fn hoa_tick(h: f64, steps: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_tick(h, steps) }
+}
+
+@export("hoa_on_message")
+pub fn hoa_on_message(h: f64, pidPtr: f64, pidLen: f64, msgPtr: f64, msgLen: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_on_message(h, pidPtr, pidLen, msgPtr, msgLen) }
+}
+
+@export("hoa_add_player")
+pub fn hoa_add_player(h: f64, idPtr: f64, idLen: f64, namePtr: f64, nameLen: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_add_player(h, idPtr, idLen, namePtr, nameLen) }
+}
+
+@export("hoa_remove_player")
+pub fn hoa_remove_player(h: f64, idPtr: f64, idLen: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_remove_player(h, idPtr, idLen) }
+}
+
+@export("hoa_lobby_json")
+pub fn hoa_lobby_json(h: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_lobby_json(h) }
+}
+
+@export("hoa_view_json")
+pub fn hoa_view_json(h: f64, pidPtr: f64, pidLen: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_view_json(h, pidPtr, pidLen) }
+}
+
+@export("hoa_snapshot_json")
+pub fn hoa_snapshot_json(h: f64) -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_snapshot_json(h) }
+}
+
+@export("hoa_out_ptr")
+pub fn hoa_out_ptr() -> f64 {
+    provide { WasmState } { wasm_impl_out_ptr() }
+}
+
+@export("hoa_out_len")
+pub fn hoa_out_len() -> f64 {
+    provide { WasmState, std.Unsafe } { wasm_impl_out_len() }
+}
+
+/// Build entry symbol for `blood build hoa.wasm_api`; the @export functions are the real ABI.
+pub fn wasm_api() -> u8 {
+    0u8
+}

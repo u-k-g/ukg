@@ -21,6 +21,13 @@
     "apps/stake-printer/*.cjs",
     "apps/stake-printer/sw.js",
     "apps/stake-printer/README.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "apps/hoa/dist/**",
+    "apps/hoa/bin/**",
+    "apps/hoa/.blood-wasm-pkg/**",
+    "apps/hoa/node_modules/**",
+    "apps/hoa/**/.blood/**",
+    "apps/hoa/src/vendor/**",
+    "apps/hoa/*.wasm"
   ]
 }

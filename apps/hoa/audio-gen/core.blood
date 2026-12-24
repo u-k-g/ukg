@@ -1,0 +1,267 @@
+namespace hoa_audio
+
+// THE HOA original sound engine. Pure DSP synthesis, zero samples.
+// Everything is generated from oscillators, FM, envelopes, filtered noise and
+// a deterministic xorshift PRNG. Mono 16-bit PCM WAV at 24000 Hz.
+
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+const SR: f64 = 24000.0
+
+pub struct Entry {
+    pub id: str
+    pub seconds: f64
+    pub bytes: u64
+}
+
+pub struct Manifest {
+    pub dir: str = "audio-out"
+    pub entries: Vec<Entry> = [],
+}
+
+/// One synthesized voice event mixed into a mono buffer.
+pub struct Tone {
+    pub kind: u64 = 0       // 0 sine, 1 triangle, 2 saw, 3 square, 4 pluck, 5 FM
+    pub f0: f64 = 440.0
+    pub f1: f64 = 440.0
+    pub sweep: f64 = 0.0
+    pub amp: f64 = 0.5
+    pub attack: f64 = 0.004
+    pub decay: f64 = 6.0
+    pub dur: f64 = 0.3
+    pub delay: f64 = 0.0
+    pub vib_hz: f64 = 0.0
+    pub vib_depth: f64 = 0.0
+    pub fm_ratio: f64 = 1.0
+    pub fm_index: f64 = 0.0
+    pub fm_decay: f64 = 2.0
+    pub trem_hz: f64 = 0.0
+    pub trem_depth: f64 = 0.0
+    pub release: f64 = 0.006
+    pub phase: f64 = 0.0
+}
+
+pub fn mtof(m: f64) -> f64 {
+    440.0 * ((m - 69.0) / 12.0).exp2()
+}
+
+pub fn new_buf(n: u64) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity<f64>(n)
+    for _ in 0..n {
+        v.push(0.0)
+    }
+    v
+}
+
+pub fn add_tone(mut buf: [f64], t: Tone) {
+    let n = buf.len()
+    let i0 = (t.delay * SR).floor()
+    let start: u64 = if i0 < 0.0 { 0 } else { i0.to_u64() }
+    let count = (t.dur * SR).ceil().to_u64()
+    let ph: f64 = t.phase
+    let mph: f64 = 0.0
+    for k in 0..count {
+        let i = start + k
+        if i >= n {
+            break
+        }
+        let tt = k.to_f64() / SR
+        let fbase = t.f1 + (t.f0 - t.f1) * (-t.sweep * tt).exp()
+        let f = fbase * (1.0 + t.vib_depth * (TAU * t.vib_hz * tt).sin())
+        ph += TAU * f / SR
+        mph += TAU * f * t.fm_ratio / SR
+        let env: f64 = 1.0
+        if t.attack > 0.0 && tt < t.attack {
+            env = tt / t.attack
+        }
+        env *= (-t.decay * tt).exp()
+        let rem = t.dur - tt
+        if rem < t.release && t.release > 0.0 {
+            env *= rem / t.release
+        }
+        if t.trem_hz > 0.0 {
+            env *= 1.0 - t.trem_depth * (0.5 + 0.5 * (TAU * t.trem_hz * tt).sin())
+        }
+        let w: f64 = match t.kind {
+            0 => ph.sin(),
+            1 => (2.0 / PI) * ph.sin().asin(),
+            2 => 2.0 * (ph / TAU - (ph / TAU).floor()) - 1.0,
+            3 => if ph.sin() >= 0.0 { 1.0 } else { -1.0 },
+            4 => ph.sin() + 0.4 * (2.0 * ph).sin() * (-t.decay * 0.7 * tt).exp() + 0.2 * (3.0 * ph).sin() * (-t.decay * 1.5 * tt).exp(),
+            5 => (ph + t.fm_index * (-t.fm_decay * tt).exp() * mph.sin()).sin(),
+            _ => ph.sin(),
+        }
+        buf[i] += w * env * t.amp
+    }
+}
+
+/// Noise layer. modes:
+/// 0 raw white, 1 lowpass sweep f0->f1, 2 highpass sweep, 3 bandpass sweep,
+/// 4 sparse crackle, 5 soft two-stage lowpass, 6 slow-modulated wind/rumble.
+@overflow(wrap)
+pub fn add_noise(mut buf: [f64], delay: f64, dur: f64, amp: f64, mode: u64, f0: f64, f1: f64, decay: f64, attack: f64, seed: u64) {
+    let n = buf.len()
+    let i0 = (delay * SR).floor()
+    let start: u64 = if i0 < 0.0 { 0 } else { i0.to_u64() }
+    let count = (dur * SR).ceil().to_u64()
+    let rng: u64 = seed | 1u64
+    rng ^= rng << 13
+    rng ^= rng >> 7
+    rng ^= rng << 17
+    rng ^= rng * 2685821657736338717u64
+    let lp: f64 = 0.0
+    let lp2: f64 = 0.0
+    let imp: f64 = 0.0
+    for k in 0..count {
+        let i = start + k
+        if i >= n {
+            break
+        }
+        let tt = k.to_f64() / SR
+        rng ^= rng << 13
+        rng ^= rng >> 7
+        rng ^= rng << 17
+        let r = (rng >> 11).to_f64() * (1.0 / 9007199254740992.0) * 2.0 - 1.0
+        let tc = tt / dur
+        let fc = f1 + (f0 - f1) * (-3.5 * tc).exp()
+        let a = 1.0 - (-TAU * fc / SR).exp()
+        let x: f64 = r
+        if mode == 1 {
+            lp += a * (r - lp)
+            x = lp
+        } else if mode == 2 {
+            lp += a * (r - lp)
+            x = r - lp
+        } else if mode == 3 {
+            lp += a * (r - lp)
+            let a2 = 1.0 - (-TAU * (fc * 0.4) / SR).exp()
+            lp2 += a2 * (lp - lp2)
+            x = lp - lp2
+        } else if mode == 4 {
+            imp = 0.0
+            if r > 0.935 {
+                let sgn = if k % 2 == 0 { 1.0 } else { -1.0 }
+                imp = (r - 0.935) * 15.0 * sgn
+            }
+            lp += a * (imp - lp)
+            x = lp * 5.0
+        } else if mode == 5 {
+            lp += a * (r - lp)
+            lp2 += a * (lp - lp2)
+            x = lp2 * 2.4
+        } else if mode == 6 {
+            lp += a * (r - lp)
+            let m = 0.55 + 0.45 * (TAU * 0.31 * tt + delay * 2.1).sin()
+            x = lp * m * 1.7
+        }
+        let env: f64 = 1.0
+        if attack > 0.0 && tt < attack {
+            env = tt / attack
+        }
+        env *= (-decay * tt).exp()
+        let rem = dur - tt
+        if rem < 0.012 {
+            env *= rem / 0.012
+        }
+        buf[i] += x * env * amp
+    }
+}
+
+/// Layered synthesized explosion: lowpass noise sweep + high crack + thud + optional crackle.
+pub fn add_boom(mut buf: [f64], delay: f64, dur: f64, amp: f64, f_hi: f64, f_lo: f64, decay: f64, thud_f0: f64, thud_f1: f64, thud_amp: f64, crackle: bool, seed: u64) {
+    add_noise(mut buf, delay, dur, amp, 1, f_hi, f_lo, decay, 0.003, seed)
+    add_noise(mut buf, delay, dur * 0.65, amp * 0.65, 2, f_hi * 1.6, f_lo, decay * 2.4, 0.001, seed + 7)
+    add_noise(mut buf, delay, dur * 0.5, amp * 0.45, 0, 0.0, 0.0, decay * 2.6, 0.001, seed + 13)
+    add_tone(mut buf, Tone { kind: 0, f0: thud_f0, f1: thud_f1, sweep: 6.0, amp: thud_amp, attack: 0.003, decay: decay * 0.75, dur: dur, delay: delay, release: 0.04 })
+    if crackle {
+        add_noise(mut buf, delay + 0.045, dur * 0.9, amp * 0.5, 4, 2400.0, 1200.0, 2.6, 0.008, seed + 29)
+    }
+}
+
+/// Short sine pop: bubble / woodblock / toggle click.
+pub fn add_pop(mut buf: [f64], delay: f64, f0: f64, f1: f64, sweep: f64, dur: f64, amp: f64, decay: f64) {
+    add_tone(mut buf, Tone { kind: 0, f0: f0, f1: f1, sweep: sweep, amp: amp, attack: 0.002, decay: decay, dur: dur, delay: delay, release: 0.008 })
+}
+
+/// FM marimba / bell note.
+pub fn add_bell(mut buf: [f64], delay: f64, f: f64, amp: f64, decay: f64, dur: f64, idx: f64, ratio: f64) {
+    add_tone(mut buf, Tone { kind: 5, f0: f, f1: f, amp: amp, attack: 0.003, decay: decay, dur: dur, delay: delay, fm_ratio: ratio, fm_index: idx, fm_decay: 5.5, release: 0.04 })
+}
+
+/// Soft plucked pad / bass tone.
+pub fn add_pluck(mut buf: [f64], delay: f64, f: f64, amp: f64, decay: f64, dur: f64, kind: u64) {
+    add_tone(mut buf, Tone { kind: kind, f0: f, f1: f, amp: amp, attack: 0.006, decay: decay, dur: dur, delay: delay, release: 0.03 })
+}
+
+/// Fade the tail of a loopable buffer into its head so WebAudio looping is click-free.
+/// Input buffer has loop_n + fade_n samples; returns loop_n samples.
+pub fn loopify(buf: [f64], loop_n: u64, fade_n: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(loop_n)
+    for i in 0..loop_n {
+        if i < fade_n {
+            let x = i.to_f64() / fade_n.to_f64()
+            let w = x * x * (3.0 - 2.0 * x)
+            out.push(buf[i] * w + buf[loop_n + i] * (1.0 - w))
+        } else {
+            out.push(buf[i])
+        }
+    }
+    out
+}
+
+/// Normalize to a peak target and encode a 16-bit mono 24000 Hz WAV.
+pub fn encode_wav(buf: [f64], peak_target: f64) -> Vec<u8> {
+    let n = buf.len()
+    let peak: f64 = 0.000001
+    for i in 0..n {
+        let a = buf[i].abs()
+        if a > peak {
+            peak = a
+        }
+    }
+    let gain = peak_target / peak
+    let wav: Vec<u8> = Vec.with_capacity<u8>(44 + n * 2)
+    wav.push_str("RIFF")
+    wav.push_u32_le(36u32 + (n * 2u64).to_u32())
+    wav.push_str("WAVE")
+    wav.push_str("fmt ")
+    wav.push_u32_le(16u32)
+    wav.push_u16_le(1u16)
+    wav.push_u16_le(1u16)
+    wav.push_u32_le(24000u32)
+    wav.push_u32_le(48000u32)
+    wav.push_u16_le(2u16)
+    wav.push_u16_le(16u16)
+    wav.push_str("data")
+    wav.push_u32_le((n * 2u64).to_u32())
+    for i in 0..n {
+        let s = (buf[i] * gain * 32767.0).round()
+        if s > 32767.0 {
+            s = 32767.0
+        }
+        if s < -32767.0 {
+            s = -32767.0
+        }
+        let q: i64 = s.to_i64()
+        let u: u16 = if q < 0 { (q + 65536).to_u16() } else { q.to_u16() }
+        wav.push_u16_le(u)
+    }
+    wav
+}
+
+pub fn Manifest.save(mut m: Manifest, id: str, buf: Vec<f64>, peak_target: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = buf.len()
+    let wav = encode_wav(buf, peak_target)
+    let path = "${m.dir}/${id}.wav"
+    std.sys.Fs.write(path, wav)?
+    m.entries.push(Entry { id: id.clone(), seconds: n.to_f64() / SR, bytes: wav.len() })
+}
+
+fn entry_seconds(buf: Vec<f64>) -> f64 {
+    buf.len().to_f64() / SR
+}
+
+/// Save an SFX buffer of exact seconds, peak-normalized.
+pub fn Manifest.sfx(mut m: Manifest, id: str, buf: Vec<f64>, peak_target: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    m.save(id, buf, peak_target)?
+}

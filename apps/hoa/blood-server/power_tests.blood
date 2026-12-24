@@ -1,0 +1,245 @@
+namespace hoa
+
+priv fn pt_make_crate(x: f64, y: f64, lootMask: u64, dangerous: bool) -> Body {
+    Body {
+        x,
+        y,
+        w: 2.0,
+        h: 2.0,
+        shape: SHAPE_BOX,
+        mass: 0.4,
+        gravityScale: 1.0,
+        linDrag: 0.05,
+        angDrag: 0.1,
+        friction: 0.5,
+        restitution: 0.1,
+        role: ROLE_BLOCK,
+        matIndex: 2,
+        hp: 20.0,
+        maxHp: 20.0,
+        crate: true,
+        lootMask,
+        crateDangerous: dangerous,
+        flags: if dangerous { FLAG_CRATE_HAZARD } else { FLAG_CRATE_NORMAL },
+        rayBlock: true,
+    }
+}
+
+test "crate destroy grants random loot to lastDamagedByTeam and emits reward fx" {
+    let g = tk_arena(61u64)
+    // crate with fence + upgrade loot
+    let mask = (1u64 << 0u64) | (1u64 << 3u64)
+    let crate = g.world.spawn(pt_make_crate(0.0, -40.8, mask, false))
+    let idx = g.world.find(crate).to_u64()
+    let destroyed = g.apply_damage_idx(idx, 25.0, 1i64)
+    assert destroyed
+    assert g.teams[1].powerups.len() == 1u64
+    assert g.teams[0].powerups.len() == 0u64
+    let got = g.teams[1].powerups[0]
+    assert got == 0u64 || got == 3u64
+    let sawFx4 = false
+    for f in g.fx { if f.kind == 4u64 { sawFx4 = true } }
+    assert sawFx4
+    assert tk_has_sound(g, "powerup_get")
+    assert g.bannerKind == "powerup"
+    g.fx.clear()
+    g.sounds.clear()
+    // credit honors lastDamagedByTeam when destroying team is unknown
+    let crate2 = g.world.spawn(pt_make_crate(4.0, -40.8, 1u64 << 3u64, false))
+    let idx2 = g.world.find(crate2).to_u64()
+    let cb = g.world.bodies[idx2]
+    cb.lastDamagedByTeam = 0i64
+    g.world.bodies[idx2] = cb
+    let destroyed2 = g.apply_damage_idx(idx2, 25.0, -1i64)
+    assert destroyed2
+    assert g.teams[0].powerups.len() == 1u64
+    assert g.teams[0].powerups[0] == 3u64
+    // crate 20 hp takes two 12-damage hits; no reward before destruction
+    let crate3 = g.world.spawn(pt_make_crate(8.0, -40.8, 1u64 << 3u64, false))
+    let idx3 = g.world.find(crate3).to_u64()
+    assert !g.apply_damage_idx(idx3, 12.0, 0i64)
+    let c3 = g.world.get(crate3)
+    assert c3.alive && c3.hp == 8.0 && c3.lastDamagedByTeam == 0i64
+    // hazard crate flag
+    let hz = g.world.spawn(pt_make_crate(12.0, -40.8, 1u64 << 2u64, true))
+    let hzb = g.world.get(hz)
+    assert (hzb.flags & FLAG_CRATE_HAZARD) != 0u64 && (hzb.flags & FLAG_CRATE_NORMAL) == 0u64 && hzb.crateDangerous
+}
+
+test "stored upgrade auto-activates on next turn and boosts next shot once" {
+    let g = tk_arena(62u64)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -38.0)
+    g.teams[0].powerups.push(POWERUP_UPGRADE)
+    // end team 1's turn so team 0's next turn begins and consumes the queue
+    g.activeTeam = 1u64
+    g.subphase = SUB_AIM
+    g.end_turn()
+    assert g.activeTeam == 0u64
+    assert g.teams[0].boost
+    assert g.teams[0].powerups.len() == 0u64
+    tk_set_weapon(mut g, 1u64, 0u64)
+    // begin_turn in tk_set_weapon would re-activate queue (empty) - boost must persist
+    assert g.fire_active(30.0, 0.4)
+    assert g.bullets[0].boosted
+    assert !g.teams[0].boost
+}
+
+test "fence panels spawn at mirrored anchors, absorb one projectile, expire after two turns" {
+    let g = tk_arena(63u64)
+    // team 0 anchors from test-tower: (-8,4,75), (0,9,90), (8,4,-75)
+    g.teams[0].powerups.push(POWERUP_FENCE)
+    g.teams[0].charPtr = 5u64
+    g.activeChar = 0u64
+    g.begin_turn(0u64)
+    let panels: Vec<u32> = []
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && (b.flags & FLAG_FENCE) != 0u64 {
+            panels.push(b.id)
+            assert b.role == ROLE_FENCE && b.kinematic
+            assert (b.flags & FLAG_FENCE) != 0u64
+            assert (b.w - 9.48).abs() < 0.001 && (b.h - 1.46).abs() < 0.001
+            assert b.invulnerable
+        }
+    }
+    assert panels.len() == 3u64
+    assert tk_has_sound(g, "fence_up")
+    // check anchor placement (mirrored for team A = root -48.5 + local x)
+    let p3 = g.world.get(panels[2])
+    assert (p3.x - (-40.5)).abs() < 0.01
+    assert (p3.y - (-41.8 + 4.0)).abs() < 0.01
+    g.fx.clear()
+    g.sounds.clear()
+    // fire leafblower into panel 3
+    tk_set_weapon(mut g, 1u64, 0u64)
+    tk_move_char(mut g, 0u64, 0u64, -52.0, -39.5)
+    assert g.fire_active(10.0, 0.35)
+    let fenceBreaks = 0u64
+    let leafBooms = 0u64
+    let i = 0u64
+    while i < 60u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds {
+            if s.id == "fence_break" { fenceBreaks += 1u64 }
+            if s.id == "leafblower_boom" { leafBooms += 1u64 }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert i < 60u64
+    assert fenceBreaks == 1u64
+    assert leafBooms == 0u64
+    assert !g.world.get(panels[2]).alive
+    assert g.world.get(panels[0]).alive && g.world.get(panels[1]).alive
+    // expire after two team-0 turns
+    g.end_turn() // ends team 0 turn -> turnsLeft 1
+    g.end_turn() // ends team 1 turn
+    assert g.world.get(panels[0]).alive
+    g.end_turn() // ends team 0 turn -> removed
+    assert !g.world.get(panels[0]).alive
+    assert !g.world.get(panels[1]).alive
+}
+
+test "bouncecastle bar ping-pongs and reflects projectiles with boing" {
+    let g = tk_arena(64u64)
+    tk_only_shooter(mut g)
+    g.teams[0].powerups.push(POWERUP_BOUNCECASTLE)
+    g.teams[0].charPtr = 5u64
+    g.activeChar = 0u64
+    g.begin_turn(0u64)
+    let barBid = 0u32
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && (b.flags & FLAG_BOUNCE) != 0u64 {
+            barBid = b.id
+            assert b.role == ROLE_BOUNCE && b.kinematic
+            assert b.restitution == 1.0 && b.friction == 0.0
+            assert (b.w - 9.98).abs() < 0.001 && (b.h - 0.82).abs() < 0.001
+        }
+    }
+    assert barBid != 0u32
+    let b0 = g.world.get(barBid)
+    assert (b0.x - (-48.5)).abs() < 0.01 && (b0.y - (-31.8)).abs() < 0.01
+    // track motion for 3 seconds
+    let minX = b0.x
+    let maxX = b0.x
+    let maxSpeed = 0.0
+    for _ in 0..150 {
+        g.tick()
+        g.sounds.clear()
+        g.fx.clear()
+        let b = g.world.get(barBid)
+        if b.x < minX { minX = b.x }
+        if b.x > maxX { maxX = b.x }
+        let s = (b.vx * b.vx + b.vy * b.vy).sqrt()
+        if s > maxSpeed { maxSpeed = s }
+    }
+    assert minX <= -57.0 && maxX >= -40.0
+    assert maxSpeed > 15.0 && maxSpeed < 25.0
+    // drop a projectile on the bar -> reflected, boing + fx kind 7
+    let bb = g.world.get(barBid)
+    let bid = spawn_projectile_body(mut g, BK_FLAMINGO, bb.x, bb.y + 2.0, 0.0, -8.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_FLAMINGO, bid, 0u64, 0u64, 0u64, false, false, 1.0)
+    let boings = 0u64
+    let fx7 = false
+    for _ in 0..40 {
+        g.tick()
+        for s in g.sounds { if s.id == "boing" { boings += 1u64 } }
+        for f in g.fx { if f.kind == 7u64 { fx7 = true } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert boings >= 1u64
+    assert fx7
+}
+
+test "hailstorm storm spawns 75 hail, blocks turn end, and is dangerous to characters" {
+    let g = tk_arena(65u64)
+    // keep both teams standing in the open so hail can reach them
+    g.teams[1].powerups.push(POWERUP_HAILSTORM)
+    g.teams[1].charPtr = 5u64
+    g.activeChar = 0u64
+    g.begin_turn(1u64)
+    assert g.storms.len() == 1u64
+    let dur = g.storms[0].duration
+    assert dur >= 2.0 && dur <= 10.0
+    assert g.bannerTitle == "Insurance Hailstorm" && g.bannerKind == "powerup"
+    assert g.storm_active()
+    assert !g.flight_done()
+    let seenUids: Vec<u32> = []
+    let hailSeen = false
+    let hailImpacts = 0u64
+    let i = 0u64
+    while i < 1400u64 && g.phase == PHASE_PLAYING && (g.storms.len() > 0u64 || g.bullets.len() > 0u64) {
+        g.tick()
+        i += 1u64
+        for b in g.bullets {
+            if b.kind == BK_HAIL && b.bid != 0u32 {
+                hailSeen = true
+                if !seenUids.contains(b.uid) { seenUids.push(b.uid) }
+            }
+        }
+        for s in g.sounds { if s.id == "hail_impact" { hailImpacts += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert seenUids.len() == 75u64
+    assert hailSeen
+    assert hailImpacts >= 10u64
+    let deadA = 6u64 - g.count_alive(0u64)
+    let deadB = 6u64 - g.count_alive(1u64)
+    assert deadA + deadB > 0u64
+    // storm finished and turn can settle
+    assert g.subphase == SUB_SETTLE || g.subphase == SUB_AIM || g.phase != PHASE_PLAYING
+}
+
+test "hailstorm stacking allows two concurrent storms" {
+    let g = tk_arena(66u64)
+    g.teams[1].powerups.push(POWERUP_HAILSTORM)
+    g.teams[1].powerups.push(POWERUP_HAILSTORM)
+    g.teams[1].charPtr = 5u64
+    g.activeChar = 0u64
+    g.begin_turn(1u64)
+    assert g.storms.len() == 2u64
+}

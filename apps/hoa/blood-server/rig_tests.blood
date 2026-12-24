@@ -1,0 +1,112 @@
+namespace hoa
+
+test "demolition rig cart oscillates between foundation columns at speed 6" {
+    let g = game_new(71u64)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-rig"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    assert g.hasRig && g.rigActive
+    assert g.rigTurns >= 6u64 && g.rigTurns <= 12u64
+    let cart = g.world.get(g.rigBid)
+    assert cart.alive && cart.role == ROLE_CART && cart.kinematic
+    assert (cart.flags & FLAG_CART) != 0u64
+    assert (cart.y - (-41.8 + 8.0)).abs() < 0.01
+    assert cart.x.abs() < 0.01
+    // rail/foundation decor blocks carry flag bit 128
+    let sawRail = false
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.alive && (b.flags & FLAG_RAIL) != 0u64 { sawRail = true }
+    }
+    assert sawRail
+    let minX = cart.x
+    let maxX = cart.x
+    let maxSpeed = 0.0
+    let sawHazard = false
+    for _ in 0..600 {
+        g.tick()
+        let c = g.world.get(g.rigBid)
+        if c.x < minX { minX = c.x }
+        if c.x > maxX { maxX = c.x }
+        let sp = (c.vx * c.vx + c.vy * c.vy).sqrt()
+        if sp > maxSpeed { maxSpeed = sp }
+        if g.snapshot_json().contains("\"hazardTurns\":{\"x\":") { sawHazard = true }
+    }
+    assert minX <= -12.2 && minX >= -12.4
+    assert maxX >= 12.2 && maxX <= 12.4
+    assert maxSpeed > 5.5 && maxSpeed < 6.5
+    assert sawHazard
+}
+
+test "demolition rig countdown decrements each team turn and explodes at zero" {
+    let g = game_new(72u64)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-rig"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let turns0 = g.rigTurns
+    assert turns0 >= 6u64 && turns0 <= 12u64
+    // finish turns until just before zero
+    for k in 0..(turns0 - 1u64) {
+        g.end_turn()
+        assert g.rigActive
+        assert g.rigTurns == turns0 - 1u64 - k
+        // do not let the round end during countdown tests
+        if g.phase != PHASE_PLAYING { break }
+    }
+    assert g.rigActive
+    let fxBefore = 0u64
+    let _ = fxBefore
+    g.fx.clear()
+    g.sounds.clear()
+    g.end_turn()
+    assert !g.rigActive
+    let boomFx = 0u64
+    let boomRadius = 0.0
+    for f in g.fx {
+        if f.kind == 1u64 && f.radius > 20.0 {
+            boomFx += 1u64
+            boomRadius = f.radius
+        }
+    }
+    assert boomFx == 1u64
+    assert boomRadius == 32.0
+    assert tk_has_sound(g, "demolition_boom")
+    assert g.snapshot_json().contains("\"hazardTurns\":null")
+    // cart destroyed
+    assert !g.world.get(g.rigBid).alive
+}
+
+test "demolition rig cart detonates early after cumulative bullet damage over 150" {
+    let g = game_new(73u64)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-rig"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.fx.clear()
+    g.sounds.clear()
+    let cart = g.world.get(g.rigBid)
+    // small explosion on the cart: 200 center damage pushes accumulated cart damage over 150
+    g.explode(cart.x, cart.y, 6.0, 1000.0, 200.0, 0i64, "")
+    assert !g.rigActive
+    let sawDemolition = false
+    let sawBig = false
+    for f in g.fx {
+        if f.kind == 1u64 && f.radius == 32.0 { sawBig = true }
+    }
+    for s in g.sounds { if s.id == "demolition_boom" { sawDemolition = true } }
+    assert sawBig && sawDemolition
+}
