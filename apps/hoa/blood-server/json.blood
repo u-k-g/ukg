@@ -274,6 +274,44 @@ pub fn Game.controller_hud_json(g: Game) -> str {
 // World snapshot JSON (drains pending fx & sounds)
 // ---------------------------------------------------------------------------
 
+/// One open-space ballistics substep matching physics.blood (gravity then drag then position).
+priv fn traj_integrate(vx0: f64, vy0: f64, x0: f64, y0: f64, h: f64, geff: f64, drag: f64) -> (f64, f64, f64, f64) {
+    let vx = vx0
+    let vy = vy0
+    let x = x0
+    let y = y0
+    vy -= geff * h
+    if drag > 0.0 {
+        let f = 1.0 / (1.0 + drag * h)
+        vx *= f
+        vy *= f
+    }
+    x += vx * h
+    y += vy * h
+    (vx, vy, x, y)
+}
+
+/// True when the segment from (x0,y0) to (x1,y1) enters a blocking structure body
+/// that this projectile team cannot pass through (own-team structures are ignored).
+priv fn traj_hits_block(g: Game, team: i64, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = (dx * dx + dy * dy).sqrt()
+    for i in 0..g.world.bodies.len() {
+        let ob = g.world.bodies[i]
+        if !ob.alive || ob.sensor { continue }
+        if !is_structure_body(ob) { continue }
+        if projectile_passes_own_structure(team, ob) { continue }
+        if len > 1e-9 {
+            let t = ray_vs_body(x0, y0, dx / len, dy / len, len, ob)
+            if t >= 0.0 { return true }
+        } else if circle_overlaps_body(x1, y1, 0.01, ob) {
+            return true
+        }
+    }
+    false
+}
+
 pub fn Game.snapshot_json(mut g: Game) -> str {
     let fxRows = std.mem.take(mut g.fx)
     let sndRows = std.mem.take(mut g.sounds)
@@ -380,11 +418,11 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     let camZoom: f64 = 1.0
     let camPip: bool = false
     if playing && g.subphase == SUB_AIM {
-        camMode = "aim"
-        let cb = g.world.get(activeChar.bid)
-        camX = cb.x
-        camY = cb.y
-        camZoom = 1.25
+        // Full-battlefield overview while aiming; PiP still tracks the shooter.
+        camMode = "global"
+        camX = 0.0
+        camY = -14.0
+        camZoom = 1.0
         camPip = true
     } else if g.blastTimer > 0.0 {
         camMode = "blast"
@@ -449,25 +487,58 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
         let angR = deg_to_rad(g.aimAngle)
         let dirx = angR.cos()
         let diry = angR.sin()
-        let px = aimX + dirx * awd.fingerOffset
-        let py = aimY + diry * awd.fingerOffset
+        let team = g.activeTeam.to_i64()
+        let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset, team)
+        let x = lp.0
+        let y = lp.1
         let spd = weapon_speed(awd, g.aimPower)
         let vx = dirx * spd
         let vy = diry * spd
         let geff = 9.81 * abd.gravityScale
+        let drag = abd.linDrag
         let n = awd.dots
         let dtp = awd.predTime / n.to_f64()
-        for k in 1..=n {
-            if k > 1u64 { b.ch(',') }
-            let t = k.to_f64() * dtp
-            let x = px + vx * t
-            let y = py + vy * t - 0.5 * geff * t * t
+        let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
+        let fullSteps = (dtp / hsub).floor().to_u64()
+        let rem = dtp - fullSteps.to_f64() * hsub
+        let firstDot = true
+        let stopped = false
+        for _ in 1..=n {
+            if stopped { break }
+            let prevX = x
+            let prevY = y
+            for _s in 0..fullSteps {
+                let res = traj_integrate(vx, vy, x, y, hsub, geff, drag)
+                vx = res.0
+                vy = res.1
+                x = res.2
+                y = res.3
+            }
+            if rem > 1e-9 {
+                let res2 = traj_integrate(vx, vy, x, y, rem, geff, drag)
+                vx = res2.0
+                vy = res2.1
+                x = res2.2
+                y = res2.3
+            }
+            if y < -42.0 || x.abs() > OUT_OF_BOUNDS_X {
+                stopped = true
+                break
+            }
+            if traj_hits_block(g, team, prevX, prevY, x, y) {
+                stopped = true
+                break
+            }
+            if !firstDot { b.ch(',') }
+            firstDot = false
             b.ch('[')
             b.num(x, 3u64)
             b.ch(',')
             b.num(y, 3u64)
             b.ch(']')
         }
+        let _ = stopped
+        let _ = firstDot
     }
     b.raw("]")
     // ---- bodies ----
@@ -500,6 +571,8 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
         b.num(hpf, 3u64)
         b.ch(',')
         b.uint(bd.flags)
+        b.ch(',')
+        b.sint(bd.team)
         b.ch(']')
     }
     b.raw("]")
@@ -756,11 +829,11 @@ pub fn Game.on_message(mut g: Game, playerId: str, json: str) -> str {
         return ""
     }
     if t == "next_round" {
-        if g.is_master(playerId) { g.next_round() }
+        if g.is_master(playerId) || (g.solo && playerId == g.soloOwner()) { g.next_round() }
         return ""
     }
     if t == "quit_match" {
-        if g.is_master(playerId) { g.quit_match() }
+        if g.is_master(playerId) || (g.solo && playerId == g.soloOwner()) { g.quit_match() }
         return ""
     }
     if t == "ui_page" {

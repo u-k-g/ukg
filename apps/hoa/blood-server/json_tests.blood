@@ -17,6 +17,19 @@ priv fn jrow_lens(c: std.json.Cursor) -> Vec<u64> fails { std.json.Bad } {
     out
 }
 
+priv fn jtraj_points(text: str) -> Vec<(f64, f64)> fails { std.json.Bad } {
+    let out: Vec<(f64, f64)> = []
+    let c = std.json.Cursor.new(text)
+    let tr = c.field("traj")?
+    let it = tr
+    while it.next_elem()? is .Some(el) {
+        let x = el.index(0u64)?.as_f64()?
+        let y = el.index(1u64)?.as_f64()?
+        out.push((x, y))
+    }
+    out
+}
+
 priv fn jcheck_lobby(g: Game) fails { std.json.Bad } {
     let text = g.lobby_json()
     let c = std.json.Cursor.new(text)
@@ -159,7 +172,7 @@ priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
     let trajLens = jrow_lens(traj)?
     for l in trajLens { assert l == 2u64 }
     let bodies = c.field("bodies")?
-    for l in jrow_lens(bodies)? { assert l == 10u64 }
+    for l in jrow_lens(bodies)? { assert l == 11u64 }
     let chars = c.field("chars")?
     for l in jrow_lens(chars)? { assert l == 8u64 }
     let bullets = c.field("bullets")?
@@ -180,6 +193,7 @@ priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
         let _ = row.index(7u64)?
         let _ = row.index(8u64)?
         let _ = row.index(9u64)?
+        let _ = row.index(10u64)?
     }
 }
 
@@ -462,4 +476,207 @@ test "loader parses directory index and layout files" {
         assert crates == 3u64
         assert g.snapshot_json().contains("\"layout\":\"test-tower\"")
     }
+}
+test "snapshot camera is global during aim and follows flight bullets" {
+    let g = tk_arena(111u64)
+    tk_two_chars(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    let s0 = g.snapshot_json()
+    let c0 = std.json.Cursor.new(s0)
+    assert c0.str_or("phase", "")? == "aim"
+    let cam = c0.field("cam")?
+    assert cam.str_or("mode", "")? == "global"
+    assert (cam.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert cam.f64_or("x", 9.0)?.abs() < 0.001
+    assert (cam.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert cam.bool_or("pip", false)? == true
+    // blast override during aim keeps pip true and switches to blast mode
+    g.blastTimer = 0.2
+    g.blastX = 3.0
+    g.blastY = 4.0
+    g.blastZoom = 0.8
+    let cb = std.json.Cursor.new(g.snapshot_json())
+    let camb = cb.field("cam")?
+    assert camb.str_or("mode", "")? == "blast"
+    assert camb.bool_or("pip", false)? == true
+    g.blastTimer = 0.0
+    // flight follows the projectile
+    tk_set_weapon(mut g, 1u64, 0u64)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    assert g.fire_active(60.0, 0.5)
+    g.tick()
+    let s1 = g.snapshot_json()
+    let c1 = std.json.Cursor.new(s1)
+    assert c1.str_or("phase", "")? == "flight"
+    let cam1 = c1.field("cam")?
+    assert cam1.str_or("mode", "")? == "follow"
+}
+
+test "traj preview matches fired projectile with gravity and drag" {
+    let g = tk_arena(112u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g, 5u64, 0u64)
+    g.aimAngle = 55.0
+    g.aimPower = 0.7
+    let pts = jtraj_points(g.snapshot_json())?
+    assert pts.len() == 15u64
+    assert g.fire_active(55.0, 0.7)
+    let k = 0u64
+    while k < 15u64 {
+        for _ in 0..4 { g.tick() }
+        let bid = g.bullets[0].bid
+        let bb = g.world.get(bid)
+        assert bb.alive
+        assert (bb.x - pts[k].0).abs() < 0.02
+        assert (bb.y - pts[k].1).abs() < 0.02
+        k += 1u64
+    }
+}
+
+test "traj preview launch matches muzzle and ignores own house blocks" {
+    let g = tk_arena(113u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut g, 3u64, 0u64)
+    g.aimAngle = 0.0
+    g.aimPower = 0.5
+    // own-team block sits directly on the finger offset muzzle point
+    let own = tk_static_block(-20.25, -36.0, 4.0, 6.0, 3u64)
+    own.team = 0i64
+    let ownId = g.world.spawn(own)
+    let pts = jtraj_points(g.snapshot_json())?
+    assert pts.len() == 20u64
+    // first dot matches full finger offset (~ -20.25 + 74.5*0.065), not pulled back
+    assert pts[0].0 > -15.5 && pts[0].0 < -15.3
+    assert (pts[0].1 - (-36.0)).abs() < 0.05
+    let awd = weapon_def(g.activeWeapon)
+    let lp = g.clear_launch_point(-30.0, -36.0, 1.0, 0.0, awd.fingerOffset, 0i64)
+    assert (lp.0 - (-30.0 + awd.fingerOffset)).abs() < 1e-9
+    assert (lp.1 - (-36.0)).abs() < 1e-9
+    assert g.fire_active(0.0, 0.5)
+    let bb = g.world.get(g.bullets[0].bid)
+    assert (bb.x - lp.0).abs() < 0.0001 && (bb.y - lp.1).abs() < 0.0001
+    let ownHits = 0u64
+    for _ in 0..10 {
+        g.tick()
+        for s in g.sounds { if s.id == "citation_hit" { ownHits += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert ownHits == 0u64
+    assert g.world.get(ownId).alive
+}
+
+test "traj preview passes own blocks and clips at enemy and neutral blocks" {
+    let g = tk_arena(114u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    let own = tk_static_block(-10.0, -36.0, 4.0, 6.0, 3u64)
+    own.team = 0i64
+    let _ = g.world.spawn(own)
+    let enemy = tk_static_block(20.0, -36.0, 4.0, 6.0, 3u64)
+    enemy.team = 1i64
+    let _ = g.world.spawn(enemy)
+    tk_set_weapon(mut g, 3u64, 0u64)
+    g.aimAngle = 0.0
+    g.aimPower = 0.5
+    let pts = jtraj_points(g.snapshot_json())?
+    assert pts.len() > 3u64 && pts.len() < 20u64
+    let lastX = pts[pts.len() - 1u64].0
+    assert lastX > -8.0
+    assert lastX < 18.0
+    // neutral block also clips the preview
+    let g2 = tk_arena(115u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -36.0)
+    let neutral = tk_static_block(20.0, -36.0, 4.0, 6.0, 3u64)
+    let _ = g2.world.spawn(neutral)
+    tk_set_weapon(mut g2, 3u64, 0u64)
+    g2.aimAngle = 0.0
+    g2.aimPower = 0.5
+    let pts2 = jtraj_points(g2.snapshot_json())?
+    assert pts2.len() > 3u64 && pts2.len() < 20u64
+    assert pts2[pts2.len() - 1u64].0 < 18.0
+}
+
+test "structure bodies carry team ownership and snapshot body rows serialize team" {
+    let g = game_new(116u64)
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-yard"
+    g.start_game("p0")
+    let aCount = 0u64
+    let bCount = 0u64
+    let nCount = 0u64
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.alive || !is_structure_body(b) { continue }
+        if b.crate {
+            assert b.team == -1i64
+        } else if b.x < -20.0 {
+            assert b.team == 0i64
+            aCount += 1u64
+        } else if b.x > 20.0 {
+            assert b.team == 1i64
+            bCount += 1u64
+        } else {
+            assert b.team == -1i64
+            nCount += 1u64
+        }
+    }
+    assert aCount > 0u64 && bCount > 0u64 && nCount > 0u64
+    let s = g.snapshot_json()
+    jcheck_snapshot(s)?
+    let c = std.json.Cursor.new(s)
+    let bodiesC = c.field("bodies")?
+    let sawA = false
+    let sawB = false
+    let sawN = false
+    let it = bodiesC
+    while it.next_elem()? is .Some(row) {
+        let tm = row.index(10u64)?.as_i64()?
+        if tm == 0i64 { sawA = true } else if tm == 1i64 { sawB = true } else if tm == -1i64 { sawN = true } else { assert false }
+    }
+    assert sawA && sawB && sawN
+    // power-up structures and rig/neutral bounce bar teams
+    let g2 = tk_arena(117u64)
+    g2.teams[0].powerups.push(POWERUP_FENCE)
+    g2.teams[0].powerups.push(POWERUP_BOUNCECASTLE)
+    g2.activate_queued_powerups(0u64)
+    g2.teams[1].powerups.push(POWERUP_FENCE)
+    g2.activate_queued_powerups(1u64)
+    let sawF0 = false
+    let sawF1 = false
+    let sawB0 = false
+    for b in g2.world.bodies {
+        if !b.alive { continue }
+        if (b.flags & FLAG_FENCE) != 0u64 {
+            if b.team == 0i64 { sawF0 = true } else if b.team == 1i64 { sawF1 = true } else { assert false }
+        }
+        if b.role == ROLE_BOUNCE && (b.flags & FLAG_BOUNCE) != 0u64 {
+            assert b.team == 0i64
+            sawB0 = true
+        }
+    }
+    assert sawF0 && sawF1 && sawB0
+    g2.spawn_neutral_bouncebar((-6.0, 6.0, 6.0, 6.0))
+    let sawNeutralBar = false
+    for b in g2.world.bodies {
+        if b.alive && b.role == ROLE_BOUNCE && b.team == -1i64 { sawNeutralBar = true }
+    }
+    assert sawNeutralBar
+    let g3 = game_new(118u64)
+    g3.add_player("p0", "A")
+    g3.add_player("p1", "B")
+    g3.join_team("p0", 0)
+    g3.join_team("p1", 1)
+    g3.layoutCentral = "test-rig"
+    g3.start_game("p0")
+    assert g3.hasRig
+    assert g3.world.get(g3.rigBid).team == -1i64
 }

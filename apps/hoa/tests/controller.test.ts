@@ -359,8 +359,20 @@ test("ingame fixture snapshot is rich and realistic", () => {
   // Crates of both kinds in neutral structure.
   assert.ok(bodies.some((b) => (Number(b[9]) & 2) !== 0));
   assert.ok(bodies.some((b) => (Number(b[9]) & 4) !== 0));
-  // All body rows are 10 elements.
-  for (const b of bodies) assert.equal(b.length, 10);
+  // All body rows are 11 elements with structure team ownership (0/1/-1).
+  for (const b of bodies) assert.equal(b.length, 11);
+  assert.ok(
+    bodies.some((b) => Number(b[10]) === 0),
+    "team 0 house blocks",
+  );
+  assert.ok(
+    bodies.some((b) => Number(b[10]) === 1),
+    "team 1 house blocks",
+  );
+  assert.ok(
+    bodies.some((b) => Number(b[10]) === -1),
+    "neutral blocks",
+  );
   // HUD badges: 6 per team with dead skull entries.
   assert.equal(s.teams?.length, 2);
   for (const team of s.teams ?? []) {

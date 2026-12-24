@@ -505,9 +505,9 @@ function yourturnHtml(): string {
           <div class="pad-kicker">YOUR TURN · ${esc(state.nickname)} · ${teamName}</div>
           <div class="pad-weapon">${esc(state.weaponName || WEAPONS[state.weaponId]?.name || "Launcher")}</div>
           <div class="pad-desc">${esc(state.weaponDesc || WEAPONS[state.weaponId]?.desc || "")}</div>
-          <div class="pad-hint">Drag to aim, release to launch</div>
+          <div class="pad-hint">Pull back to aim, release to launch</div>
         </div>
-        <div class="pad-footnote">Short drag = soft shot · stay inside the ring to cancel</div>
+        <div class="pad-footnote">Short pull = soft shot · stay inside the ring to cancel</div>
         ${kBtn}
       </div>
     </main>
@@ -1059,17 +1059,13 @@ function setupAimPad(): void {
         : cancelled
           ? "#e2453c"
           : "#ffcc01";
-      // Cancel ring around start.
+      // Cancel threshold ring around the touch origin.
       ctx.beginPath();
       ctx.arc(x0, y0, CANCEL_DISTANCE, 0, Math.PI * 2);
       ctx.strokeStyle = blood ? "rgba(227,225,221,0.32)" : "rgba(35,42,51,0.28)";
       ctx.lineWidth = 3;
       ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x0, y0, 6, 0, Math.PI * 2);
-      ctx.fillStyle = blood ? BLOOD_COLORS.redBright : "#232a33";
-      ctx.fill();
-      // Dotted aim line with casing.
+      // Dashed pull band from anchor knob to finger.
       ctx.save();
       ctx.lineCap = "round";
       ctx.setLineDash([12, 11]);
@@ -1083,37 +1079,58 @@ function setupAimPad(): void {
       ctx.lineWidth = 6;
       ctx.stroke();
       ctx.restore();
-      // Knob.
+      // Anchor knob at the touch origin.
       if (blood) {
         ctx.beginPath();
-        ctx.arc(x1, y1, 20, 0, Math.PI * 2);
+        ctx.arc(x0, y0, 13, 0, Math.PI * 2);
         ctx.fillStyle = "#0a0a0a";
         ctx.fill();
         ctx.strokeStyle = col;
-        ctx.lineWidth = 6;
+        ctx.lineWidth = 5;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(x1, y1, 12, 0, Math.PI * 2);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(x1, y1, 5, 0, Math.PI * 2);
+        ctx.arc(x0, y0, 5, 0, Math.PI * 2);
         ctx.fillStyle = col;
         ctx.fill();
       } else {
         ctx.beginPath();
-        ctx.arc(x1, y1, 20, 0, Math.PI * 2);
+        ctx.arc(x0, y0, 13, 0, Math.PI * 2);
         ctx.fillStyle = "#fffaf0";
         ctx.fill();
         ctx.strokeStyle = "#232a33";
-        ctx.lineWidth = 7;
+        ctx.lineWidth = 6;
         ctx.stroke();
         ctx.strokeStyle = col;
         ctx.lineWidth = 3.5;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(x1, y1, 6, 0, Math.PI * 2);
+        ctx.arc(x0, y0, 5, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+      }
+      // Smaller finger ring at the pull position.
+      if (blood) {
+        ctx.beginPath();
+        ctx.arc(x1, y1, 9, 0, Math.PI * 2);
+        ctx.fillStyle = "#0a0a0a";
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x1, y1, 3, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(x1, y1, 9, 0, Math.PI * 2);
+        ctx.fillStyle = "#fffaf0";
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x1, y1, 3, 0, Math.PI * 2);
         ctx.fillStyle = col;
         ctx.fill();
       }

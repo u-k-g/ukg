@@ -117,7 +117,8 @@ pub fn Game.new_bullet(mut g: Game, kind: u64, bid: u32, team: u64, ownerChar: u
 }
 
 /// Pull the launch point back toward the character if the finger offset lands inside solid structure.
-pub fn Game.clear_launch_point(g: Game, cx: f64, cy: f64, dirx: f64, diry: f64, fingerOffset: f64) -> (f64, f64) {
+/// Own-team structures are ignored so shots launch through the team's own house.
+pub fn Game.clear_launch_point(g: Game, cx: f64, cy: f64, dirx: f64, diry: f64, fingerOffset: f64, projTeam: i64) -> (f64, f64) {
     let off = fingerOffset
     let step: u64 = 0
     while step < 16u64 {
@@ -127,7 +128,8 @@ pub fn Game.clear_launch_point(g: Game, cx: f64, cy: f64, dirx: f64, diry: f64, 
         for i in 0..g.world.bodies.len() {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { continue }
-            if ob.role != ROLE_BLOCK && ob.role != ROLE_FENCE && ob.role != ROLE_BOUNCE && ob.role != ROLE_CART { continue }
+            if !is_structure_body(ob) { continue }
+            if projectile_passes_own_structure(projTeam, ob) { continue }
             if circle_overlaps_body(lx, ly, 0.75, ob) { blocked = true }
         }
         if !blocked { return (lx, ly) }
@@ -152,7 +154,7 @@ pub fn Game.fire_active(mut g: Game, angleDeg: f64, ratio: f64) -> bool {
     let dirx = a.cos()
     let diry = a.sin()
     let cb = g.world.get(ch.bid)
-    let lp = g.clear_launch_point(cb.x, cb.y, dirx, diry, wd.fingerOffset)
+    let lp = g.clear_launch_point(cb.x, cb.y, dirx, diry, wd.fingerOffset, team.to_i64())
     let lx = lp.0
     let ly = lp.1
     let boosted = g.teams[team].boost
@@ -244,7 +246,7 @@ pub fn Game.kamikaze(mut g: Game) -> bool {
     let a = deg_to_rad(ang)
     let dirx = a.cos()
     let diry = a.sin()
-    let lp = g.clear_launch_point(cx, cy, dirx, diry, wd.fingerOffset)
+    let lp = g.clear_launch_point(cx, cy, dirx, diry, wd.fingerOffset, team.to_i64())
     let lx = lp.0
     let ly = lp.1
     let boosted = g.teams[team].boost
@@ -780,6 +782,7 @@ pub fn on_bullet_contact(mut g: Game, bi: u64, otherBid: u32, nx: f64, ny: f64, 
     if !body.alive { return }
     let other = g.world.get(otherBid)
     if otherBid != 0u32 && !other.alive { return }
+    if otherBid != 0u32 && projectile_passes_own_structure(b.team, other) { return }
     if otherBid != 0u32 && (other.flags & FLAG_FENCE) != 0u64 {
         g.fence_absorb(otherBid, px, py, bi)
         return
@@ -921,6 +924,7 @@ pub fn Game.process_boulder_overlaps(mut g: Game) {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR { continue }
+            if projectile_passes_own_structure(b.team, ob) { continue }
             if !circle_overlaps_body(body.x, body.y, body.w, ob) { continue }
             if ob.role == ROLE_BOUNCE {
                 if b.timer <= 0.0 {
@@ -985,6 +989,7 @@ pub fn Game.process_citation_overlaps(mut g: Game) {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { i += 1u64; continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR || ob.role == ROLE_BOUNCE { i += 1u64; continue }
+            if projectile_passes_own_structure(b.team, ob) { i += 1u64; continue }
             let piercedAlready = false
             for pi in 0..12u64 {
                 if b.pierceIds[pi] == ob.id { piercedAlready = true }
@@ -1108,7 +1113,8 @@ pub fn Game.process_bullet_expiry(mut g: Game, dt: f64) {
             for j in 0..g.world.bodies.len() {
                 let ob = g.world.bodies[j]
                 if !ob.alive || ob.sensor { continue }
-                if ob.role != ROLE_BLOCK && ob.role != ROLE_FENCE && ob.role != ROLE_BOUNCE && ob.role != ROLE_CART { continue }
+                if !is_structure_body(ob) { continue }
+                if projectile_passes_own_structure(b.team, ob) { continue }
                 if contact_pair(body, ob).0 { touching = true }
             }
             if touching {
@@ -1362,6 +1368,7 @@ pub fn Game.process_sensor_bullet_overlaps(mut g: Game) {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR || ob.role == ROLE_BOUNCE { continue }
+            if projectile_passes_own_structure(b.team, ob) { continue }
             let (h, _) = contact_pair(body, ob)
             if h { hit = true }
         }

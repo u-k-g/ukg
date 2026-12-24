@@ -1973,6 +1973,42 @@ body.blood-mode .replaced-title {
   }
 }
 
+@media (orientation: portrait) and (max-width: 760px) {
+  body.in-game::after {
+    content: "Rotate phone for a larger arena";
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    z-index: 30;
+    pointer-events: none;
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    font-weight: 700;
+    font-size: 10.5px;
+    letter-spacing: 0.2px;
+    line-height: 1;
+    color: #fff7e8;
+    background: rgba(35, 42, 51, 0.72);
+    border: 1.5px solid rgba(255, 255, 255, 0.32);
+    border-radius: 999px;
+    padding: 7px 12px;
+    white-space: nowrap;
+  }
+
+  body.blood-mode.in-game::after {
+    font-family: "HoaMono", "Courier New", monospace;
+    font-weight: 700;
+    font-size: 9.5px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: #e3e1dd;
+    background: rgba(14, 14, 14, 0.88);
+    border: 1px solid rgba(220, 31, 58, 0.75);
+    border-radius: 4px;
+    padding: 7px 10px;
+  }
+}
+
 @media (max-width: 339px) {
   .teams-row,
   .qr-cards {

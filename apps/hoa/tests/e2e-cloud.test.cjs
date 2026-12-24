@@ -907,6 +907,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     };
 
     const clickSelector = async (sessionId, selector, label) => {
+      // Dispatch a full pointer/mouse sequence on the current element in one
+      // page task. Split CDP press/release can land on a re-rendered node when
+      // the controller replaces its view between mousePressed and mouseReleased.
       const rect = await evalJs(
         sessionId,
         `(() => {
@@ -914,39 +917,32 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           if (!el) return null;
           el.scrollIntoView({ block: "center", inline: "center" });
           const r = el.getBoundingClientRect();
-          return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+          if (!(r.width > 0 && r.height > 0)) return null;
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          const base = {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: window,
+            clientX: x,
+            clientY: y,
+            screenX: x,
+            screenY: y,
+            button: 0,
+            pointerId: 1,
+            pointerType: "mouse",
+            isPrimary: true,
+          };
+          el.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
+          el.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1, clickCount: 1 }));
+          el.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0 }));
+          el.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0, clickCount: 1 }));
+          el.dispatchEvent(new MouseEvent("click", { ...base, buttons: 0, clickCount: 1 }));
+          return { x, y, w: r.width, h: r.height };
         })()`,
       );
       assert.ok(rect && rect.w > 0 && rect.h > 0, `missing clickable ${selector} (${label})`);
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: rect.x, y: rect.y },
-        sessionId,
-      );
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        {
-          type: "mousePressed",
-          x: rect.x,
-          y: rect.y,
-          button: "left",
-          buttons: 1,
-          clickCount: 1,
-        },
-        sessionId,
-      );
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        {
-          type: "mouseReleased",
-          x: rect.x,
-          y: rect.y,
-          button: "left",
-          buttons: 0,
-          clickCount: 1,
-        },
-        sessionId,
-      );
     };
 
     const waitNetworkResponse = async (needle, status, fromIndex, timeoutMs, label) => {
@@ -1394,11 +1390,45 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await screenshot(screenA.sessionId, "live-web-game.png", 15000);
 
     // Wait for aim phase + an active phone with aim pad.
-    await waitEval(
+    const aimInfo = await waitEval(
       screenA.sessionId,
-      `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.phase === "aim" && s.paused === false); })()`,
+      `(() => {
+        const s = window.__hoaHost.snap();
+        if (!s || s.phase !== "aim" || s.paused) return null;
+        const bodies = Array.isArray(s.bodies) ? s.bodies : [];
+        const teams = new Set(bodies.map((b) => (Array.isArray(b) && b.length >= 11 ? Number(b[10]) : NaN)));
+        const own = Number(s.activeTeam);
+        return {
+          phase: s.phase,
+          activeTeam: own,
+          cam: s.cam
+            ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+            : null,
+          hasTeam0: teams.has(0),
+          hasTeam1: teams.has(1),
+          hasNeutral: teams.has(-1),
+          allRowsHaveTeam: bodies.length > 0 && bodies.every((b) => Array.isArray(b) && b.length >= 11 && Number.isFinite(Number(b[10]))),
+          ownBlocks: bodies.filter((b) => Array.isArray(b) && Number(b[10]) === own).length,
+        };
+      })()`,
       15000,
       "aim phase active",
+    );
+    assert.equal(aimInfo.cam.mode, "global", "aim camera mode is global");
+    assert.equal(aimInfo.cam.zoom, 1, "aim camera zoom is 1");
+    assert.equal(aimInfo.cam.x, 0, "aim camera x centered");
+    assert.equal(aimInfo.cam.y, -14, "aim camera y overview");
+    assert.equal(aimInfo.cam.pip, true, "aim camera still renders PiP");
+    assert.equal(aimInfo.allRowsHaveTeam, true, "every body row carries team field at [10]");
+    assert.equal(aimInfo.hasTeam0, true, "snapshot has team 0 blocks");
+    assert.equal(aimInfo.hasTeam1, true, "snapshot has team 1 blocks");
+    assert.equal(aimInfo.hasNeutral, true, "snapshot has neutral blocks");
+    assert.ok(aimInfo.ownBlocks > 20, `active team blocks ${aimInfo.ownBlocks}`);
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.bridge().canLocalControl() === false`,
+      5000,
+      "local screen input gated off during phone turn",
     );
     const findActivePhone = async () => {
       for (const [page, label] of [
@@ -1447,10 +1477,11 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.ok(padRect && padRect.w > 50 && padRect.h > 50, "aim pad has size");
     const startX = padRect.left + padRect.w * 0.42;
     const startY = padRect.top + padRect.h * 0.62;
+    // Pull back down-left so the slingshot fires up-right (~35 deg).
     const angleRad = (35 * Math.PI) / 180;
     const dist = 150;
-    const endX = startX + Math.cos(angleRad) * dist;
-    const endY = startY - Math.sin(angleRad) * dist;
+    const endX = startX - Math.cos(angleRad) * dist;
+    const endY = startY + Math.sin(angleRad) * dist;
     await cdp.send(
       "Input.dispatchMouseEvent",
       { type: "mouseMoved", x: startX, y: startY, button: "none", buttons: 0 },
@@ -1498,6 +1529,10 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       "big screen snapshot shows aim while phone drags",
     );
     console.log("e2e-cloud: activeAim during drag", JSON.stringify(aimAfterDrag));
+    assert.ok(
+      aimAfterDrag.angle > 25 && aimAfterDrag.angle < 50,
+      `pull-back down-left should fire up-right (~35deg), got ${aimAfterDrag.angle}`,
+    );
     const sentDuring = await evalJs(
       active.page.sessionId,
       "window.__hoaController.peerLink().getSentCounts()",
@@ -1514,6 +1549,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       "p2p",
     );
     await screenshot(screenA.sessionId, "live-web-aim.png", 15000);
+    await screenshot(active.page.sessionId, "live-web-aim-phone-pull.png", 8000);
 
     // Release to fire the shot (touch:false) over the P2P aim channel.
     const aimReceivedBeforeRelease = hostStatsDuring.p2pAimReceived;
@@ -1527,8 +1563,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
-        if (s.phase === "flight" || (Array.isArray(s.bullets) && s.bullets.length > 0)) {
-          return { phase: s.phase, bullets: (s.bullets || []).length, fx: (s.fx || []).length, sounds: (s.sounds || []).length };
+        const rows = Array.isArray(s.bullets) ? s.bullets : [];
+        if (s.phase === "flight" || rows.length > 0) {
+          const b0 = rows[0];
+          return {
+            phase: s.phase,
+            bullets: rows.length,
+            fx: (s.fx || []).length,
+            sounds: (s.sounds || []).length,
+            bx: b0 ? Number(b0[1]) : null,
+            by: b0 ? Number(b0[2]) : null,
+            bang: b0 ? Number(b0[3]) : null,
+          };
         }
         return null;
       })()`,
@@ -1537,6 +1583,30 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     console.log("e2e-cloud: flight after P2P release", JSON.stringify(flightSnap));
     assert.ok(flightSnap.bullets > 0 || flightSnap.phase === "flight", "shot did not fire");
+    if (Number.isFinite(flightSnap.bang)) {
+      const n = ((flightSnap.bang % 360) + 360) % 360;
+      assert.ok(
+        n > 5 && n < 85,
+        `pulled-back phone shot should head up-right, bullet angle ${flightSnap.bang}`,
+      );
+    }
+    await sleep(110);
+    const flightNext = await evalJs(
+      screenA.sessionId,
+      `(() => {
+        const s = window.__hoaHost.snap();
+        if (!s) return null;
+        const rows = Array.isArray(s.bullets) ? s.bullets : [];
+        const b0 = rows[0];
+        return { phase: s.phase, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null, bang: b0 ? Number(b0[3]) : null };
+      })()`,
+    );
+    if (flightNext && Number.isFinite(flightNext.bx) && Number.isFinite(flightSnap.bx)) {
+      assert.ok(
+        flightNext.bx > flightSnap.bx + 0.3,
+        `bullet did not travel right/up after release: ${JSON.stringify({ flightSnap, flightNext })}`,
+      );
+    }
     await waitEval(
       screenA.sessionId,
       `window.__hoaHost.linkStats().p2pAimReceived > ${aimReceivedBeforeRelease}`,
@@ -1969,8 +2039,28 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       15000,
       "local solo aim phase with local-screen yourturn",
     );
-    const localDragStart = { x: 860, y: 620 };
-    const localDragEnd = { x: 1120, y: 430 };
+    assert.equal(
+      await evalJs(screenLocal.sessionId, "window.__hoaHost.bridge().canLocalControl()"),
+      true,
+      "local screen input allowed on its own solo turn",
+    );
+    const localOwnBefore = await evalJs(
+      screenLocal.sessionId,
+      `(() => {
+        const s = window.__hoaHost.snap();
+        const team = Number(s.activeTeam);
+        const rows = (s.bodies || []).filter((b) => Array.isArray(b) && Number(b[10]) === team);
+        return {
+          team,
+          ids: rows.map((b) => Number(b[0])),
+          hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])),
+        };
+      })()`,
+    );
+    assert.ok(localOwnBefore.ids.length > 20, `own team blocks ${localOwnBefore.ids.length}`);
+    // Pull back down-left from the anchor so the shot launches up-right (~36 deg).
+    const localDragStart = { x: 1120, y: 430 };
+    const localDragEnd = { x: 860, y: 620 };
     await cdp.send(
       "Input.dispatchMouseEvent",
       { type: "mouseMoved", x: localDragStart.x, y: localDragStart.y, button: "none", buttons: 0 },
@@ -2017,6 +2107,10 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       "big screen snapshot shows aim during local TV drag",
     );
     assert.ok(localAim.power > 0.02 || localAim.traj > 0, "local TV drag moved the aim");
+    assert.ok(
+      localAim.angle > 25 && localAim.angle < 50,
+      `pull-back down-left local TV drag should fire up-right (~36deg), got ${localAim.angle}`,
+    );
     await screenshot(screenLocal.sessionId, "live-web-local-solo-aim.png", 12000);
     await cdp.send(
       "Input.dispatchMouseEvent",
@@ -2035,8 +2129,16 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
-        if (s.phase === "flight" || (Array.isArray(s.bullets) && s.bullets.length > 0)) {
-          return { phase: s.phase, bullets: Array.isArray(s.bullets) ? s.bullets.length : 0 };
+        const rows = Array.isArray(s.bullets) ? s.bullets : [];
+        if (s.phase === "flight" || rows.length > 0) {
+          const b0 = rows[0];
+          return {
+            phase: s.phase,
+            bullets: rows.length,
+            bx: b0 ? Number(b0[1]) : null,
+            by: b0 ? Number(b0[2]) : null,
+            bang: b0 ? Number(b0[3]) : null,
+          };
         }
         return null;
       })()`,
@@ -2047,8 +2149,50 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       localFlight.bullets > 0 || localFlight.phase === "flight",
       "TV local release launched a projectile",
     );
+    if (Number.isFinite(localFlight.bang)) {
+      const n = ((localFlight.bang % 360) + 360) % 360;
+      assert.ok(
+        n > 5 && n < 85,
+        `local pulled-back shot should head up-right, bullet angle ${localFlight.bang}`,
+      );
+    }
     await sleep(120);
-    await screenshot(screenLocal.sessionId, "review-local-solo.png", 15000);
+    const localFlightNext = await evalJs(
+      screenLocal.sessionId,
+      `(() => {
+        const s = window.__hoaHost.snap();
+        if (!s) return null;
+        const rows = Array.isArray(s.bullets) ? s.bullets : [];
+        const b0 = rows[0];
+        return { phase: s.phase, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null };
+      })()`,
+    );
+    if (localFlightNext && Number.isFinite(localFlightNext.bx) && Number.isFinite(localFlight.bx)) {
+      assert.ok(
+        localFlightNext.bx > localFlight.bx + 0.3,
+        `local bullet did not travel up-right: ${JSON.stringify({ localFlight, localFlightNext })}`,
+      );
+    }
+    const localOwnAfter = await evalJs(
+      screenLocal.sessionId,
+      `(() => {
+        const s = window.__hoaHost.snap();
+        const rows = (s.bodies || []).filter((b) => Array.isArray(b));
+        return {
+          hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])),
+          activeTeam: Number(s.activeTeam),
+        };
+      })()`,
+    );
+    const missingOwn = localOwnBefore.ids.filter((id) => !(String(id) in localOwnAfter.hp));
+    assert.deepEqual(missingOwn, [], "pull-back shot destroyed own-team blocks");
+    for (const id of localOwnBefore.ids) {
+      assert.ok(
+        localOwnAfter.hp[String(id)] >= localOwnBefore.hp[String(id)] - 0.002,
+        `own-team block ${id} took damage: ${localOwnBefore.hp[String(id)]} -> ${localOwnAfter.hp[String(id)]}`,
+      );
+    }
+    await screenshot(screenLocal.sessionId, "live-web-local-solo-flight.png", 15000);
     console.log("e2e-cloud: local solo ok", JSON.stringify(localFlight));
     await closePage(phoneLocal);
     await closePage(screenLocal);
@@ -2147,6 +2291,15 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     await sleep(250);
     await screenshot(fixtureScreen.sessionId, "fixture-lobby.png", 15000);
+    await navigate(fixtureScreen.sessionId, `${base}/?fixture=ingame&room=FIX1`);
+    await waitEval(
+      fixtureScreen.sessionId,
+      `!document.body.classList.contains("blood-mode") && document.body.classList.contains("in-game")`,
+      15000,
+      "fixture ingame normal skin",
+    );
+    await sleep(450);
+    await screenshot(fixtureScreen.sessionId, "fixture-aim.png", 15000);
     await navigate(fixtureScreen.sessionId, `${base}/?fixture=ingame&blood=1&room=FIX1`);
     await waitEval(
       fixtureScreen.sessionId,
@@ -2166,6 +2319,21 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       })()`,
     );
     assert.ok(fixtureCanvas > 200, `fixture ingame canvas blank (${fixtureCanvas})`);
+    const fixtureBloodWarm = await evalJs(
+      fixtureScreen.sessionId,
+      `(() => {
+        const c = document.getElementById("stage");
+        const ctx = c.getContext("2d");
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        let warm = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          if (r > 190 && g > 150 && b < 110) warm++;
+        }
+        return warm;
+      })()`,
+    );
+    assert.equal(fixtureBloodWarm, 0, "fixture blood aim frame has warm yellow/amber pixels");
     await sleep(200);
     await screenshot(fixtureScreen.sessionId, "fixture-blood.png", 15000);
     await waitNetworkResponse(
@@ -2521,6 +2689,11 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
 
     const mobileLobbyLayout = await evalJs(mobileScreen.sessionId, mobileLayoutExpr);
     assertMobileLobbyLayout(mobileLobbyLayout, "mobile portrait lobby", 390);
+    assert.equal(
+      await evalJs(mobileScreen.sessionId, `document.body.classList.contains("in-game")`),
+      false,
+      "portrait rotate hint class stays off in lobby",
+    );
     await screenshot(mobileScreen.sessionId, "live-mobile-screen-lobby.png");
     console.log("e2e-cloud: mobile portrait lobby", JSON.stringify(mobileLobbyLayout));
 
@@ -2646,6 +2819,12 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           chars: Array.isArray(s.chars) ? s.chars.length : 0,
           teams: Array.isArray(s.teams) ? s.teams.length : 0,
           room: s.room,
+          cam: s.cam
+            ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+            : null,
+          bodyTeams: Array.from(
+            new Set((s.bodies || []).map((b) => (Array.isArray(b) && b.length >= 11 ? Number(b[10]) : NaN))),
+          ),
         };
       })()`,
       20000,
@@ -2660,6 +2839,32 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.equal(mobileAimSnap.room, mobileRoom);
     assert.ok(mobileAimSnap.bodies > 100, `mobile solo bodies ${mobileAimSnap.bodies}`);
     assert.equal(mobileAimSnap.teams, 2);
+    assert.equal(mobileAimSnap.cam.mode, "global", "mobile aim camera global");
+    assert.equal(mobileAimSnap.cam.zoom, 1, "mobile aim camera zoom 1");
+    assert.equal(mobileAimSnap.cam.x, 0, "mobile aim camera x 0");
+    assert.equal(mobileAimSnap.cam.y, -14, "mobile aim camera y -14");
+    assert.ok(
+      mobileAimSnap.bodyTeams.includes(0) &&
+        mobileAimSnap.bodyTeams.includes(1) &&
+        mobileAimSnap.bodyTeams.includes(-1),
+    );
+    const mobileHint = await evalJs(
+      mobileScreen.sessionId,
+      `(() => {
+        const after = getComputedStyle(document.body, "::after");
+        return {
+          inGame: document.body.classList.contains("in-game"),
+          content: after.content,
+          position: after.position,
+          pointerEvents: after.pointerEvents,
+          bottom: after.bottom,
+        };
+      })()`,
+    );
+    assert.equal(mobileHint.inGame, true, "portrait gameplay sets body.in-game");
+    assert.match(String(mobileHint.content), /Rotate phone for a larger arena/);
+    assert.equal(mobileHint.position, "fixed");
+    assert.equal(mobileHint.pointerEvents, "none");
     const mobileCanvasA = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
     await sleep(450);
     const mobileCanvasB = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
@@ -2694,10 +2899,11 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       mobileScreen.sessionId,
       `({ w: window.innerWidth, h: window.innerHeight })`,
     );
-    const touchStartX = mobileVp.w * 0.32;
-    const touchStartY = mobileVp.h * 0.6;
-    const touchEndX = mobileVp.w * 0.68;
-    const touchEndY = mobileVp.h * 0.46;
+    // Pull back down-left to launch up-right (~40 deg).
+    const touchStartX = mobileVp.w * 0.68;
+    const touchStartY = mobileVp.h * 0.46;
+    const touchEndX = mobileVp.w * 0.32;
+    const touchEndY = mobileVp.h * 0.6;
     await cdp.send(
       "Input.dispatchTouchEvent",
       {
@@ -2746,6 +2952,11 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       15000,
       "mobile touch drag moves aim",
     );
+    assert.ok(
+      mobileAimAfter.angle > 30 && mobileAimAfter.angle < 50,
+      `pull-back down-left mobile drag should fire up-right (~40deg), got ${mobileAimAfter.angle}`,
+    );
+    await screenshot(mobileScreen.sessionId, "live-mobile-screen-aim-pull.png");
     await cdp.send(
       "Input.dispatchTouchEvent",
       { type: "touchEnd", touchPoints: [] },
@@ -2756,11 +2967,13 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       `(() => {
         const s = window.__hoaHost.snap();
         if (!s) return null;
-        const bullets = Array.isArray(s.bullets) ? s.bullets.length : 0;
+        const rows = Array.isArray(s.bullets) ? s.bullets : [];
+        const bullets = rows.length;
         const fx = Array.isArray(s.fx) ? s.fx.length : 0;
         const sounds = Array.isArray(s.sounds) ? s.sounds.length : 0;
         if (s.phase === "flight" || bullets > 0 || fx > 0) {
-          return { phase: s.phase, bullets, fx, sounds };
+          const b0 = rows[0];
+          return { phase: s.phase, bullets, fx, sounds, bang: b0 ? Number(b0[3]) : null };
         }
         return null;
       })()`,
@@ -2771,6 +2984,14 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       mobileFlight.phase === "flight" || mobileFlight.bullets > 0 || mobileFlight.fx > 0,
       `mobile touch release did not fire: ${JSON.stringify(mobileFlight)}`,
     );
+    if (Number.isFinite(mobileFlight.bang)) {
+      const n = ((mobileFlight.bang % 360) + 360) % 360;
+      assert.ok(
+        n > 5 && n < 85,
+        `mobile pulled-back shot should head up-right, bullet angle ${mobileFlight.bang}`,
+      );
+    }
+    await screenshot(mobileScreen.sessionId, "live-mobile-screen-flight.png");
     console.log(
       "e2e-cloud: mobile touch play",
       JSON.stringify({

@@ -285,7 +285,7 @@ function since(name) {
       }
       assert.ok(snap.bodies.length > 0, "snapshot bodies empty");
       for (const row of snap.bodies) {
-        assert.equal(row.length, 10);
+        assert.equal(row.length, 11);
       }
 
       const viewStr = viewJson(h, "p1");

@@ -53,6 +53,18 @@ pub struct Body {
     pub team: i64 = -1
 }
 
+/// True for solid structure bodies (blocks, fences, bounce bars, rig carts).
+pub fn is_structure_body(b: Body) -> bool {
+    b.role == ROLE_BLOCK || b.role == ROLE_FENCE || b.role == ROLE_BOUNCE || b.role == ROLE_CART
+}
+
+/// True when a projectile on projTeam passes through b (own-team structure).
+pub fn projectile_passes_own_structure(projTeam: i64, b: Body) -> bool {
+    if projTeam < 0i64 { return false }
+    if b.team != projTeam { return false }
+    is_structure_body(b)
+}
+
 @derive(Copy, Eq, Show)
 pub struct Joint {
     pub a: u64 = 0
@@ -596,9 +608,11 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
     if a.kinematic && b.kinematic { return false }
     if a.sensor || b.sensor { return false }
     if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE {
+        let proj = if a.role == ROLE_PROJECTILE { a } else { b }
         let other = if a.role == ROLE_PROJECTILE { b } else { a }
         if other.role == ROLE_PROJECTILE { return false }
         if other.role == ROLE_CHAR { return false }
+        if projectile_passes_own_structure(proj.team, other) { return false }
         return true
     }
     true

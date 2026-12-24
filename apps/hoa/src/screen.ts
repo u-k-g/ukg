@@ -26,7 +26,13 @@ import {
   rgba,
   type ViewTransform,
 } from "./render/common";
-import { drawScenery, drawGround, drawBodies, type BloodRipple } from "./render/world";
+import {
+  activeGhostTeam,
+  drawScenery,
+  drawGround,
+  drawBodies,
+  type BloodRipple,
+} from "./render/world";
 import { drawCharacter, drawLauncher } from "./render/characters";
 import {
   drawBullet,
@@ -500,6 +506,10 @@ function deriveWinner(kind: "roundEnd" | "matchEnd", scoreA: number, scoreB: num
 }
 
 function updateOverlays(): void {
+  const inGame = lobby
+    ? lobby.phase !== "lobby" && lobby.phase !== "matchEnd"
+    : Boolean(snap && snap.phase !== "roundEnd" && snap.phase !== "matchEnd");
+  document.body.classList.toggle("in-game", inGame);
   let mode: "none" | "lobby" | "end" = "none";
   let endKind: "roundEnd" | "matchEnd" = "roundEnd";
   if (lobby) {
@@ -638,7 +648,7 @@ function renderLobbyOverlay(l: LobbyMsg): void {
           </div>
           <div class="play-here-hint">
             <span class="play-here-tag">PLAY HERE</span>
-            Drag on the big screen to aim and release to launch · SPACE taps special shots · K fires your Lawn Chair · M mutes
+            Pull back on the big screen to aim and release to launch · SPACE taps special shots · K fires your Lawn Chair · M mutes
           </div>
         </div>
         <div class="qr-panel">
@@ -879,7 +889,11 @@ function canvasPoint(ev: PointerEvent): { x: number; y: number } {
 
 function canLocalAim(): boolean {
   return Boolean(
-    snap && snap.phase === "aim" && !snap.paused && !(lobby && lobby.phase === "lobby"),
+    snap &&
+    snap.phase === "aim" &&
+    !snap.paused &&
+    !(lobby && lobby.phase === "lobby") &&
+    (hostSession ? hostSession.canLocalAim() : true),
   );
 }
 
@@ -1374,10 +1388,10 @@ function renderFrame(nowMs: number, dt: number): void {
     }
     drawPreviewBanner(ctx, cssW, cssH, pv, blood);
   } else if (snap) {
-    drawBodies(ctx, snap.bodies ?? [], t, cssW, cssH, time, blood);
+    drawBodies(ctx, snap.bodies ?? [], t, cssW, cssH, time, blood, activeGhostTeam(snap));
     drawSceneCharacters(ctx, t, snap, time);
     drawSceneLaunchers(ctx, t, snap, time);
-    drawAimAndTraj(ctx, t, snap, time, localDrag, blood);
+    drawAimAndTraj(ctx, t, snap, time, localDrag, blood, cssW);
     drawSceneBullets(ctx, t, nowMs, time);
     fx.draw(ctx, t);
     drawWorldPrompts(ctx, t, snap, time, blood);

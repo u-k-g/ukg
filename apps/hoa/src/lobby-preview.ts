@@ -225,6 +225,7 @@ export function layoutToBodyRows(
       mat,
       1,
       b.fixedToGround ? 1 : 0,
+      -1,
     ]);
   }
   return rows;

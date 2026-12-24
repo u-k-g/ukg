@@ -100,6 +100,7 @@ test "fence panels spawn at mirrored anchors, absorb one projectile, expire afte
             assert (b.flags & FLAG_FENCE) != 0u64
             assert (b.w - 9.48).abs() < 0.001 && (b.h - 1.46).abs() < 0.001
             assert b.invulnerable
+            assert b.team == 0i64
         }
     }
     assert panels.len() == 3u64
@@ -110,14 +111,13 @@ test "fence panels spawn at mirrored anchors, absorb one projectile, expire afte
     assert (p3.y - (-41.8 + 4.0)).abs() < 0.01
     g.fx.clear()
     g.sounds.clear()
-    // fire leafblower into panel 3
-    tk_set_weapon(mut g, 1u64, 0u64)
-    tk_move_char(mut g, 0u64, 0u64, -52.0, -39.5)
-    assert g.fire_active(10.0, 0.35)
+    // enemy projectile into panel 3 is absorbed
+    let eb = spawn_projectile_body(mut g, BK_LEAFBLOWER, -45.0, -35.5, 40.0, 0.0, 1i64, 0.0)
+    let _ = g.new_bullet(BK_LEAFBLOWER, eb, 1u64, 0u64, 1u64, false, false, -1.0)
     let fenceBreaks = 0u64
     let leafBooms = 0u64
     let i = 0u64
-    while i < 60u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+    while i < 60u64 && g.bullets.len() > 0u64 && g.phase == PHASE_PLAYING {
         g.tick()
         i += 1u64
         for s in g.sounds {
@@ -156,6 +156,7 @@ test "bouncecastle bar ping-pongs and reflects projectiles with boing" {
             assert b.role == ROLE_BOUNCE && b.kinematic
             assert b.restitution == 1.0 && b.friction == 0.0
             assert (b.w - 9.98).abs() < 0.001 && (b.h - 0.82).abs() < 0.001
+            assert b.team == 0i64
         }
     }
     assert barBid != 0u32
@@ -177,10 +178,10 @@ test "bouncecastle bar ping-pongs and reflects projectiles with boing" {
     }
     assert minX <= -57.0 && maxX >= -40.0
     assert maxSpeed > 15.0 && maxSpeed < 25.0
-    // drop a projectile on the bar -> reflected, boing + fx kind 7
+    // drop an enemy projectile on the bar -> reflected, boing + fx kind 7
     let bb = g.world.get(barBid)
-    let bid = spawn_projectile_body(mut g, BK_FLAMINGO, bb.x, bb.y + 2.0, 0.0, -8.0, 0i64, 0.0)
-    let _ = g.new_bullet(BK_FLAMINGO, bid, 0u64, 0u64, 0u64, false, false, 1.0)
+    let bid = spawn_projectile_body(mut g, BK_FLAMINGO, bb.x, bb.y + 2.0, 0.0, -8.0, 1i64, 0.0)
+    let _ = g.new_bullet(BK_FLAMINGO, bid, 1u64, 0u64, 0u64, false, false, -1.0)
     let boings = 0u64
     let fx7 = false
     for _ in 0..40 {

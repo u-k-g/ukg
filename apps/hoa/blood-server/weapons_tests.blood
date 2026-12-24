@@ -466,3 +466,78 @@ test "boost variants: flamingo mini blasts, drone eight drops, boosted boulder s
     let gb = g3.world.get(gid)
     assert gb.hp == 5000000.0 - 700.0
 }
+
+test "own-team projectile passes through own block fence bounce and cart to hit enemy block" {
+    let g = tk_arena(29u64)
+    tk_only_shooter(mut g)
+    let ownBlock = tk_static_block(-34.0, -36.0, 4.0, 6.0, 3u64)
+    ownBlock.team = 0i64
+    let ownBlockId = g.world.spawn(ownBlock)
+    let fenceBody = Body { x: -28.0, y: -36.0, w: 4.0, h: 6.0, shape: SHAPE_BOX, mass: 5.0, gravityScale: 0.0, friction: 0.6, restitution: 0.0, role: ROLE_FENCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_FENCE, kinematic: true, rayBlock: true, team: 0i64 }
+    let fenceId = g.world.spawn(fenceBody)
+    let barBody = Body { x: -22.0, y: -36.0, w: 4.0, h: 6.0, shape: SHAPE_BOX, mass: 10.0, gravityScale: 0.0, friction: 0.0, restitution: 1.0, role: ROLE_BOUNCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_BOUNCE, kinematic: true, rayBlock: false, team: 0i64 }
+    let barId = g.world.spawn(barBody)
+    let cartBody = Body { x: -16.0, y: -36.0, w: 4.0, h: 6.0, shape: SHAPE_BOX, mass: 20.0, gravityScale: 0.0, friction: 0.4, restitution: 0.2, role: ROLE_CART, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_CART, kinematic: true, rayBlock: true, team: 0i64 }
+    let cartId = g.world.spawn(cartBody)
+    let enemyBody = tk_static_block(0.0, -36.0, 4.0, 6.0, 3u64)
+    enemyBody.team = 1i64
+    let enemyId = g.world.spawn(enemyBody)
+    let bid = spawn_projectile_body(mut g, BK_LEAFBLOWER, -42.0, -36.0, 40.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_LEAFBLOWER, bid, 0u64, 0u64, 1u64, false, false, 1.0)
+    let pidx = g.world.find(bid).to_u64()
+    let nb = g.world.bodies[pidx]
+    nb.gravityScale = 0.0
+    nb.linDrag = 0.0
+    g.world.bodies[pidx] = nb
+    let booms = 0u64
+    let fenceBreaks = 0u64
+    let boings = 0u64
+    let i = 0u64
+    while i < 120u64 && g.world.find(bid) >= 0 && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for s in g.sounds {
+            if s.id == "leafblower_boom" { booms += 1u64 }
+            if s.id == "fence_break" { fenceBreaks += 1u64 }
+            if s.id == "boing" { boings += 1u64 }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert booms == 1u64
+    assert fenceBreaks == 0u64
+    assert boings == 0u64
+    assert g.world.get(ownBlockId).alive
+    assert g.world.get(fenceId).alive
+    assert g.world.get(barId).alive
+    assert g.world.get(cartId).alive
+    let eb = g.world.get(enemyId)
+    assert !eb.alive || eb.hp < 80.0
+}
+
+test "own-team blocks ignored by boulder and citation overlap loops" {
+    let g = tk_arena(30u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -38.0)
+    let own = tk_static_block(-30.0, -38.0, 4.0, 6.0, 3u64)
+    own.team = 0i64
+    let ownId = g.world.spawn(own)
+    tk_set_weapon(mut g, 2u64, 0u64)
+    assert g.fire_active(0.0, 0.75)
+    for _ in 0..15 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    let ob = g.world.get(ownId)
+    assert ob.alive && ob.hp == 80.0
+    let g2 = tk_arena(31u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -40.0, -38.0)
+    let own2 = tk_static_block(-30.0, -38.0, 4.0, 6.0, 3u64)
+    own2.team = 0i64
+    let own2Id = g2.world.spawn(own2)
+    tk_set_weapon(mut g2, 3u64, 0u64)
+    g2.aimAngle = 0.0
+    g2.aimPower = 1.0
+    assert g2.fire_active(0.0, 1.0)
+    for _ in 0..30 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
+    let ob2 = g2.world.get(own2Id)
+    assert ob2.alive && ob2.hp == 80.0
+}

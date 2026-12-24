@@ -127,7 +127,7 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
 The big-screen host page at `/` is responsive on phones: the lobby/end/Blood
 Mode overlays reflow into a scrollable single-column layout in portrait and
 landscape, and both HUD skins switch to a two-row compact layout with touch
-local play (drag on the canvas to aim and release to launch).
+local play (pull back on the canvas to aim and release to launch).
 
 ```nu
 pnpm test:hoa:e2e                                            # from repo root
@@ -179,7 +179,7 @@ No separate host program or tunnel is used.
 - Big-screen local play works even when phones are connected: **Solo vs AI**
   always adds `local-screen` (This Screen) on Green as the solo owner, **Start
   Match** auto-joins This Screen to the side with fewer humans, and **Play here
-  (join Green)** joins explicitly. The TV can drag to aim, release to launch,
+  (join Green)** joins explicitly. The TV can pull back to aim, release to launch,
   Space trigger, K Lawn Chair, M mute; the bridge checks the core's
   authoritative view for `local-screen` before forwarding TV input so it never
   hijacks an active phone's turn.
@@ -187,7 +187,7 @@ No separate host program or tunnel is used.
   renderer still draws on rAF, so hiding or occluding the TV tab does not freeze
   the match or lose the tick loop.
 - The big screen can also play locally (`Solo vs AI`, `This Screen` local player,
-  drag on canvas to aim/release to launch, Space trigger, K Lawn Chair, M mute).
+  pull back on canvas to aim/release to launch, Space trigger, K Lawn Chair, M mute).
 - Layout preview: `preview_layout` cycles a slot and sets `previewSlot`; the big
   screen fetches `/layouts/<id>.json`, hides the lobby panel, and draws the
   structure with spawn markers until Back or match start.

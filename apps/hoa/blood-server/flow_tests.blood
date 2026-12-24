@@ -400,3 +400,24 @@ test "previewSlot clears on leaving structures and when a match starts" {
     g.start_solo("p0")
     assert g.previewSlot == ""
 }
+
+test "solo owner can next_round and quit_match even when phone is master" {
+    let g = game_new(94u64)
+    g.add_player("phone", "Phone")
+    g.add_player("tv", "This Screen")
+    assert g.masterId == "phone"
+    g.start_solo("tv")
+    assert g.masterId == "phone"
+    assert g.solo
+    assert g.soloOwner() == "tv"
+    g.phase = PHASE_ROUND_END
+    g.on_message("tv", "{\"t\":\"next_round\"}")
+    assert g.phase == PHASE_PLAYING
+    g.phase = PHASE_MATCH_END
+    g.scoreA = 2u64
+    g.on_message("tv", "{\"t\":\"next_round\"}")
+    assert g.phase == PHASE_PLAYING && g.scoreA == 0u64
+    g.on_message("tv", "{\"t\":\"quit_match\"}")
+    assert g.phase == PHASE_LOBBY
+    assert !g.solo
+}

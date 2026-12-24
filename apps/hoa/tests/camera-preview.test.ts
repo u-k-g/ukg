@@ -29,7 +29,7 @@ function bodyRow(
   flags = 0,
   angle = 0,
 ): number[] {
-  return [id, x, y, angle, w, h, 0, 3, 1, flags];
+  return [id, x, y, angle, w, h, 0, 3, 1, flags, -1];
 }
 
 function lobbyWithPreview(

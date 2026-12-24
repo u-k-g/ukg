@@ -26,6 +26,7 @@ import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./char
 import { drawStar } from "./common";
 import { drawBloodAimAndTraj, drawBloodHud, drawBloodWorldPrompts } from "./blood-hud";
 import { compactHudLayout, isCompactHudWidth } from "./hud-layout";
+import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -363,7 +364,7 @@ export function drawHud(
     ctx.fillText(text, cx, by + bh / 2 + 1 * k);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
+    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
     ctx.font = `700 ${Math.round(13 * k)}px ${SANS}`;
     const tw = ctx.measureText(text).width;
     ctx.fillStyle = "rgba(35,42,51,0.52)";
@@ -726,9 +727,10 @@ export function drawAimAndTraj(
   time: number,
   localDrag?: LocalDrag | null,
   blood = false,
+  cssW = 1920,
 ): void {
   if (blood) {
-    drawBloodAimAndTraj(ctx, t, snap, time, localDrag);
+    drawBloodAimAndTraj(ctx, t, snap, time, localDrag, cssW);
     return;
   }
   const team = Number(snap.activeTeam ?? 0) === 1 ? 1 : 0;
@@ -736,20 +738,23 @@ export function drawAimAndTraj(
   const aim = snap.activeAim;
   const traj = snap.traj ?? [];
   if (aim && aim.visible) {
-    // Trajectory dotted hollow circles.
-    if (traj.length > 0) {
-      for (let i = 0; i < traj.length; i++) {
-        const p = traj[i]!;
-        if (!Array.isArray(p) || p.length < 2) continue;
-        const u = i / Math.max(1, traj.length - 1);
-        const rad = clamp(7.5 - u * 3.6, 2.8, 8) * Math.max(0.8, t.scale / 14);
-        const pulse = 1 + Math.sin(time * 5 - i * 0.5) * 0.08;
+    // Trajectory: solid team-colored dots with thin white outline, resampled
+    // in screen space so dots never overlap on narrow viewports.
+    const dotR = trajectoryDotRadius(cssW);
+    const dots = layoutTrajectory(traj, t, dotR);
+    if (dots.length > 0) {
+      const outline = trajectoryDotOutline(dotR);
+      ctx.save();
+      for (const dot of dots) {
         ctx.beginPath();
-        ctx.arc(t.sx(Number(p[0])), t.sy(Number(p[1])), rad * pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = rgba(color, 0.9 - u * 0.35);
-        ctx.lineWidth = Math.max(1.8, 2.4 * (t.scale / 14));
+        ctx.arc(dot.x, dot.y, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.92)";
+        ctx.lineWidth = outline;
         ctx.stroke();
       }
+      ctx.restore();
     }
     // Team-colored aim line + circle knob from activeAim.
     const rad = (Number(aim.angle) * Math.PI) / 180;
@@ -792,58 +797,70 @@ export function drawAimAndTraj(
     fillCircle(ctx, x1, y1, knobR * 0.42, color);
   }
   if (localDrag) {
-    const dx = localDrag.x1 - localDrag.x0;
-    const dy = localDrag.y1 - localDrag.y0;
-    const dist = Math.hypot(dx, dy);
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
     const col = localDrag.cancelled ? "#e2453c" : "#ffcc01";
-    // Cancel threshold ring.
+    const { x0, y0, x1, y1 } = localDrag;
+    // Cancel threshold ring around touch origin.
     ctx.beginPath();
-    ctx.arc(localDrag.x0, localDrag.y0, 20, 0, Math.PI * 2);
+    ctx.arc(x0, y0, 20, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(255,255,255,0.85)";
     ctx.lineWidth = 4 * scaleK;
     ctx.stroke();
     ctx.strokeStyle = rgba(col, 0.9);
     ctx.lineWidth = 2.5 * scaleK;
     ctx.stroke();
+    // Dashed pull band from anchor to finger.
     ctx.save();
     ctx.setLineDash([9 * scaleK, 8 * scaleK]);
     ctx.lineCap = "round";
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 5 * scaleK;
     ctx.beginPath();
-    ctx.moveTo(localDrag.x0, localDrag.y0);
-    ctx.lineTo(localDrag.x1, localDrag.y1);
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 7 * scaleK;
+    ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3.6 * scaleK;
     ctx.stroke();
     ctx.restore();
-    fillCircle(ctx, localDrag.x1, localDrag.y1, 13 * scaleK, "#ffffff");
+    // Anchor knob at the touch origin.
+    fillCircle(ctx, x0, y0, 11 * scaleK, "#ffffff");
     ctx.beginPath();
-    ctx.arc(localDrag.x1, localDrag.y1, 13 * scaleK, 0, Math.PI * 2);
+    ctx.arc(x0, y0, 11 * scaleK, 0, Math.PI * 2);
     ctx.strokeStyle = col;
     ctx.lineWidth = 4 * scaleK;
     ctx.stroke();
+    fillCircle(ctx, x0, y0, 4.5 * scaleK, col);
+    // Smaller finger ring at the pull position.
+    fillCircle(ctx, x1, y1, 8 * scaleK, "rgba(255,255,255,0.92)");
+    ctx.beginPath();
+    ctx.arc(x1, y1, 8 * scaleK, 0, Math.PI * 2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3.2 * scaleK;
+    ctx.stroke();
+    fillCircle(ctx, x1, y1, 2.6 * scaleK, col);
     if (localDrag.cancelled) {
       strokeLine(
         ctx,
-        localDrag.x1 - 7,
-        localDrag.y1 - 7,
-        localDrag.x1 + 7,
-        localDrag.y1 + 7,
+        x1 - 6 * scaleK,
+        y1 - 6 * scaleK,
+        x1 + 6 * scaleK,
+        y1 + 6 * scaleK,
         "#e2453c",
-        3.5,
+        3.2 * scaleK,
       );
       strokeLine(
         ctx,
-        localDrag.x1 + 7,
-        localDrag.y1 - 7,
-        localDrag.x1 - 7,
-        localDrag.y1 + 7,
+        x1 + 6 * scaleK,
+        y1 - 6 * scaleK,
+        x1 - 6 * scaleK,
+        y1 + 6 * scaleK,
         "#e2453c",
-        3.5,
+        3.2 * scaleK,
       );
     }
-    void dist;
   }
+  void time;
 }
 
 export function drawWorldPrompts(
@@ -1222,7 +1239,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     ctx.fillText(text, cx, by + bh / 2 + 1);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH";
+    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH";
     ctx.font = `700 10.5px ${SANS}`;
     const tw = ctx.measureText(text).width;
     const bw = tw + 24;

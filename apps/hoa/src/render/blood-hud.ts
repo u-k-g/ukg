@@ -26,6 +26,7 @@ import { drawGlow, drawHalftoneOrb, drawRoughEdge, drawStamp, getGlowSprite } fr
 import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
 import type { LocalDrag } from "./hud";
 import { compactHudLayout, isCompactHudWidth } from "./hud-layout";
+import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -451,7 +452,7 @@ export function drawBloodHud(
     ctx.fillText(text, cx, by + bh / 2 + 1 * k);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
+    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH  ·  SPACE TAP";
     ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
     const tw = ctx.measureText(text).width;
     fillRoundRect(ctx, cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
@@ -1152,7 +1153,7 @@ function drawCompactBloodHud(
     ctx.fillText(text, cx, by + bh / 2 + 1);
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
-    const text = "DRAG TO AIM  ·  RELEASE TO LAUNCH";
+    const text = "PULL BACK TO AIM  ·  RELEASE TO LAUNCH";
     ctx.font = `700 10px ${BLOOD_FONTS.mono}`;
     const tw = ctx.measureText(text).width;
     const bw = tw + 22;
@@ -1200,24 +1201,29 @@ export function drawBloodAimAndTraj(
   snap: SnapshotMsg,
   time: number,
   localDrag?: LocalDrag | null,
+  cssW = 1920,
 ): void {
   const aim = snap.activeAim;
   const traj = snap.traj ?? [];
   const red = BLOOD_COLORS.redBright;
   if (aim && aim.visible) {
-    if (traj.length > 0) {
-      for (let i = 0; i < traj.length; i++) {
-        const p = traj[i]!;
-        if (!Array.isArray(p) || p.length < 2) continue;
-        const u = i / Math.max(1, traj.length - 1);
-        const rad = clamp(7.5 - u * 3.6, 2.8, 8) * Math.max(0.8, t.scale / 14);
-        const pulse = 1 + Math.sin(time * 5 - i * 0.5) * 0.08;
+    // Trajectory: solid crimson dots with thin offwhite outline, resampled in
+    // screen space so dots never overlap on narrow viewports.
+    const dotR = trajectoryDotRadius(cssW);
+    const dots = layoutTrajectory(traj, t, dotR);
+    if (dots.length > 0) {
+      const outline = trajectoryDotOutline(dotR);
+      ctx.save();
+      for (const dot of dots) {
         ctx.beginPath();
-        ctx.arc(t.sx(Number(p[0])), t.sy(Number(p[1])), rad * pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = rgba(red, 0.95 - u * 0.35);
-        ctx.lineWidth = Math.max(1.8, 2.6 * (t.scale / 14));
+        ctx.arc(dot.x, dot.y, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = BLOOD_COLORS.red;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(227,225,221,0.92)";
+        ctx.lineWidth = outline;
         ctx.stroke();
       }
+      ctx.restore();
     }
     const rad = (Number(aim.angle) * Math.PI) / 180;
     const originX = Number(aim.x);
@@ -1265,59 +1271,68 @@ export function drawBloodAimAndTraj(
   if (localDrag) {
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
     const col = localDrag.cancelled ? BLOOD_COLORS.offwhite : red;
-    // Cancel threshold ring.
+    const { x0, y0, x1, y1 } = localDrag;
+    // Cancel threshold ring around touch origin.
     ctx.beginPath();
-    ctx.arc(localDrag.x0, localDrag.y0, 20, 0, Math.PI * 2);
+    ctx.arc(x0, y0, 20, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(227,225,221,0.75)";
     ctx.lineWidth = 3.4 * scaleK;
     ctx.stroke();
     ctx.strokeStyle = rgba(col, 0.95);
     ctx.lineWidth = 2.2 * scaleK;
     ctx.stroke();
+    // Dashed pull band with dark ink casing.
     ctx.save();
     ctx.setLineDash([9 * scaleK, 8 * scaleK]);
     ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
     ctx.strokeStyle = "#160709";
     ctx.lineWidth = 8 * scaleK;
-    ctx.beginPath();
-    ctx.moveTo(localDrag.x0, localDrag.y0);
-    ctx.lineTo(localDrag.x1, localDrag.y1);
     ctx.stroke();
     ctx.strokeStyle = col;
     ctx.lineWidth = 4.4 * scaleK;
-    ctx.beginPath();
-    ctx.moveTo(localDrag.x0, localDrag.y0);
-    ctx.lineTo(localDrag.x1, localDrag.y1);
     ctx.stroke();
     ctx.restore();
-    fillCircle(ctx, localDrag.x1, localDrag.y1, 13 * scaleK, "#0a0a0a");
+    // Anchor knob at the touch origin.
+    fillCircle(ctx, x0, y0, 11 * scaleK, "#0a0a0a");
     ctx.beginPath();
-    ctx.arc(localDrag.x1, localDrag.y1, 13 * scaleK, 0, Math.PI * 2);
+    ctx.arc(x0, y0, 11 * scaleK, 0, Math.PI * 2);
     ctx.strokeStyle = col;
-    ctx.lineWidth = 3.6 * scaleK;
+    ctx.lineWidth = 3.8 * scaleK;
     ctx.stroke();
-    fillCircle(ctx, localDrag.x1, localDrag.y1, 4.5 * scaleK, col);
+    fillCircle(ctx, x0, y0, 4.5 * scaleK, col);
+    // Smaller finger ring at the pull position.
+    fillCircle(ctx, x1, y1, 8 * scaleK, "#0a0a0a");
+    ctx.beginPath();
+    ctx.arc(x1, y1, 8 * scaleK, 0, Math.PI * 2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3 * scaleK;
+    ctx.stroke();
+    fillCircle(ctx, x1, y1, 2.6 * scaleK, col);
     if (localDrag.cancelled) {
       strokeLine(
         ctx,
-        localDrag.x1 - 7,
-        localDrag.y1 - 7,
-        localDrag.x1 + 7,
-        localDrag.y1 + 7,
+        x1 - 6 * scaleK,
+        y1 - 6 * scaleK,
+        x1 + 6 * scaleK,
+        y1 + 6 * scaleK,
         BLOOD_COLORS.offwhite,
-        3.2,
+        3.2 * scaleK,
       );
       strokeLine(
         ctx,
-        localDrag.x1 + 7,
-        localDrag.y1 - 7,
-        localDrag.x1 - 7,
-        localDrag.y1 + 7,
+        x1 + 6 * scaleK,
+        y1 - 6 * scaleK,
+        x1 - 6 * scaleK,
+        y1 + 6 * scaleK,
         BLOOD_COLORS.offwhite,
-        3.2,
+        3.2 * scaleK,
       );
     }
   }
+  void time;
 }
 
 export function drawBloodWorldPrompts(

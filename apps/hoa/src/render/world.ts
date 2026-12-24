@@ -1441,6 +1441,17 @@ function drawRailBlood(ctx: Ctx, w: number, h: number, id: number): void {
   }
 }
 
+export const GHOST_ALPHA = 0.38;
+
+/// Active team whose own structure is ghosted during aim, or null otherwise.
+export function activeGhostTeam(
+  snap: { phase?: unknown; activeTeam?: unknown } | null | undefined,
+): number | null {
+  if (!snap || String(snap.phase ?? "") !== "aim") return null;
+  const team = Number(snap.activeTeam);
+  return team === 0 || team === 1 ? team : null;
+}
+
 export function drawBodies(
   ctx: Ctx,
   bodies: ReadonlyArray<readonly unknown[]>,
@@ -1449,6 +1460,7 @@ export function drawBodies(
   cssH: number,
   time: number,
   blood = false,
+  ghostTeam: number | null = null,
 ): void {
   for (const b of bodies) {
     if (!Array.isArray(b) || b.length < 10) continue;
@@ -1462,6 +1474,8 @@ export function drawBodies(
     const mat = clamp(Math.round(Number(b[7])), 0, 8);
     const hpFrac = clamp(Number(b[8]), 0, 1);
     const flags = Math.round(Number(b[9]));
+    const team = b.length >= 11 ? Number(b[10]) : -1;
+    const ghost = (ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam;
     const sx = t.sx(wx);
     const sy = t.sy(wy);
     const margin = Math.max(w, h) * t.scale + 30;
@@ -1474,6 +1488,7 @@ export function drawBodies(
     const hpx = h * t.scale;
     if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
     ctx.save();
+    if (ghost) ctx.globalAlpha *= GHOST_ALPHA;
     ctx.translate(sx, sy);
     ctx.rotate((-angle * Math.PI) / 180);
     if (flags & 128 && !(flags & 64)) {

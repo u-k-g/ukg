@@ -426,6 +426,11 @@ export class RoomBridge {
     else this.flushLobbyIfDirty();
   }
 
+  /** Public gate used by the big-screen input overlay during aim. */
+  canLocalControl(): boolean {
+    return this.screenMayControl();
+  }
+
   private screenMayControl(): boolean {
     if (this.localPlayerAdded) {
       // Revalidate against the core's authoritative view for the local player

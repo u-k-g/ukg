@@ -38,9 +38,10 @@ export function computeAim(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const distance = round2(Math.hypot(dx, dy));
+  // Pull-back slingshot: the shot launches opposite the drag vector.
   return {
     distance,
-    degree: aimDegree(dx, dy),
+    degree: aimDegree(-dx, -dy),
     cancelled: distance < CANCEL_DISTANCE,
     touch,
   };

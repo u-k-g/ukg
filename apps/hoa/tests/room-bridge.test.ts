@@ -941,6 +941,42 @@ test("local screen admin routes to master while controller owns the active turn"
   assert.equal("seq" in h.core.onMessageCalls[0]!.msg, false);
 });
 
+test("canLocalControl returns true on local screen turn and false during a phone turn", () => {
+  const h = makeHarness();
+  joinAndHello(h, "c1", "Alice");
+  h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
+  h.bridge.handleLocalScreenMessage({ t: "local_join", team: 0 });
+  h.bridge.handleLocalScreenMessage({ t: "start_solo" });
+  assert.equal(h.core.players.find((p) => p.id === "local-screen")!.team, 0);
+  assert.equal(h.core.activePlayerId, "local-screen");
+  assert.equal(h.bridge.canLocalControl(), true, "yourturn allows local aim");
+
+  // trigger view also allows local control (e.g. bouncing special shot).
+  const origViewJson = h.core.viewJson.bind(h.core);
+  h.core.viewJson = (id: string) =>
+    id === "local-screen" ? JSON.stringify({ t: "view", view: "trigger" }) : origViewJson(id);
+  assert.equal(h.bridge.canLocalControl(), true, "trigger view allows local aim");
+  h.core.viewJson = origViewJson;
+
+  // Phone on the same team has the active turn: local screen must not hijack.
+  h.core.players.find((p) => p.id === "c1")!.team = 0;
+  h.core.activeTeam = 0;
+  h.core.activePlayerId = "c1";
+  assert.equal(h.bridge.canLocalControl(), false, "phone turn blocks local aim");
+
+  // No local player: reject when a phone currently has a yourturn/trigger view.
+  const h2 = makeHarness();
+  joinAndHello(h2, "c1", "Alice");
+  h2.core.phase = "playing";
+  h2.core.activeTeam = 0;
+  h2.core.activePlayerId = "c1";
+  h2.bridge.tickFrame(0.016);
+  assert.equal(h2.bridge.canLocalControl(), false, "phone yourturn blocks local aim");
+  h2.core.activePlayerId = "";
+  h2.bridge.tickFrame(0.016);
+  assert.equal(h2.bridge.canLocalControl(), true, "no active phone turn allows local aim");
+});
+
 test("local screen aim with no players promotes local-screen as admin", () => {
   const h = makeHarness();
   h.bridge.handleLocalScreenMessage({

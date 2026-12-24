@@ -22,11 +22,13 @@ class StructureBuilder {
   private originX: number;
   private originY: number;
   private mirror: number;
+  private team: number;
 
-  constructor(originX: number, originY: number, mirror: boolean) {
+  constructor(originX: number, originY: number, mirror: boolean, team = -1) {
     this.originX = originX;
     this.originY = originY;
     this.mirror = mirror ? -1 : 1;
+    this.team = team;
   }
 
   add(
@@ -54,6 +56,7 @@ class StructureBuilder {
       mat,
       opts.hpFrac ?? 1,
       opts.flags ?? 0,
+      this.team,
     ]);
   }
 
@@ -318,11 +321,11 @@ function buildNeutral(sb: StructureBuilder): void {
 }
 
 function buildBodies(): Row[] {
-  const a = new StructureBuilder(TEAM_A_X, ORIGIN_Y, false);
+  const a = new StructureBuilder(TEAM_A_X, ORIGIN_Y, false, 0);
   buildCraftsman(a);
-  const b = new StructureBuilder(TEAM_B_X, ORIGIN_Y, true);
+  const b = new StructureBuilder(TEAM_B_X, ORIGIN_Y, true, 1);
   buildTower(b);
-  const n = new StructureBuilder(0, ORIGIN_Y, false);
+  const n = new StructureBuilder(0, ORIGIN_Y, false, -1);
   buildNeutral(n);
   return [...a.blocks, ...b.blocks, ...n.blocks];
 }

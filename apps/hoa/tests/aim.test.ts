@@ -31,14 +31,30 @@ test("distance, rounding, cancel threshold and touch defaults", () => {
   assert.equal(edge.cancelled, true);
   const ok = computeAim(0, 0, 20, 0, true);
   assert.equal(ok.cancelled, false);
-  assert.equal(ok.degree, 0);
+  assert.equal(ok.degree, 180);
   const release = computeAim(0, 0, 0, -40, false);
-  assert.equal(release.degree, 90);
+  assert.equal(release.degree, 270);
   assert.equal(release.distance, 40);
   assert.equal(release.cancelled, false);
   assert.equal(release.touch, false);
   const diag = computeAim(1.234, 2.345, 4.567, 8.901, true);
   assert.equal(diag.distance, Math.round(Math.hypot(3.333, 6.556) * 100) / 100);
+});
+
+test("pull-back slingshot launches opposite the drag vector", () => {
+  // Drag down-left -> fire up-right (45).
+  assert.equal(computeAim(0, 0, -10, 10, true).degree, 45);
+  // Drag up-right -> fire down-left (225).
+  assert.equal(computeAim(0, 0, 10, -10, true).degree, 225);
+  // Drag right -> fire left (180).
+  assert.equal(computeAim(0, 0, 10, 0, true).degree, 180);
+  // Drag up -> fire down (270).
+  assert.equal(computeAim(0, 0, 0, -10, true).degree, 270);
+  // Drag down -> fire up (90).
+  assert.equal(computeAim(0, 0, 0, 10, true).degree, 90);
+  // Cancel threshold unchanged (strictly under 20px cancels).
+  assert.equal(computeAim(0, 0, 0, 19.99, true).cancelled, true);
+  assert.equal(computeAim(0, 0, 0, 20, true).cancelled, false);
 });
 
 test("angle wraparound delta: 359.5 vs 0.1 is 0.6, not 359.4", () => {
@@ -103,7 +119,7 @@ test("rate limiter: immediate leading send, trailing flush, <=10 per second", ()
   h.throttle.pointerMove(130, 300, true);
   assert.equal(h.sent.length, 1);
   assert.equal(h.sent[0]!.u.distance, 30);
-  assert.equal(h.sent[0]!.u.degree, 0);
+  assert.equal(h.sent[0]!.u.degree, 180);
   assert.equal(h.sent[0]!.u.cancelled, false);
   assert.equal(h.sent[0]!.u.touch, true);
 
@@ -185,16 +201,16 @@ test("rate limiter: small angle changes below 0.2deg and dist below 2px are skip
 test("rate limiter: wraparound angle change triggers flush and pointerCancel never fires", () => {
   const h = harness();
   h.throttle.pointerDown(0, 0, true);
-  // Drag nearly left and slightly up -> ~359.5 deg.
+  // Pull opposite a 359.5 deg shot (drag nearly left and slightly up).
   const r = 100;
   const a1 = (359.5 * Math.PI) / 180;
-  h.throttle.pointerMove(Math.cos(a1) * r, -Math.sin(a1) * r, true);
+  h.throttle.pointerMove(-Math.cos(a1) * r, Math.sin(a1) * r, true);
   assert.equal(h.sent.length, 1);
   assert.ok(Math.abs(h.sent[0]!.u.degree - 359.5) < 0.05);
   h.tick(10);
   // Move to 0.1 deg -> crossing 0 must count as 0.6deg change.
   const a2 = (0.1 * Math.PI) / 180;
-  h.throttle.pointerMove(Math.cos(a2) * r, -Math.sin(a2) * r, true);
+  h.throttle.pointerMove(-Math.cos(a2) * r, Math.sin(a2) * r, true);
   assert.equal(h.throttle.pendingCount, 1);
   h.tick(90);
   assert.equal(h.sent.length, 2);
@@ -208,12 +224,12 @@ test("rate limiter: wraparound angle change triggers flush and pointerCancel nev
   assert.equal(h.throttle.isDragging, false);
 });
 
-test("rate limiter: vertical drag maps to 90 degrees", () => {
+test("rate limiter: vertical pull-back drag maps to 270 degrees", () => {
   const h = harness();
   h.throttle.pointerDown(200, 400, true);
   h.throttle.pointerMove(200, 300, true);
   assert.equal(h.sent.length, 1);
-  assert.equal(h.sent[0]!.u.degree, 90);
+  assert.equal(h.sent[0]!.u.degree, 270);
   assert.equal(h.sent[0]!.u.distance, 100);
   assert.equal(h.sent[0]!.u.cancelled, false);
 });

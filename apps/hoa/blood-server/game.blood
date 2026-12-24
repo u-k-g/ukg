@@ -581,7 +581,7 @@ pub fn Game.resolve_layout(mut g: Game, requested: str, kind: u64) -> Layout {
     parse_layout_json(builtin_neutral_json()) ?? Layout {}
 }
 
-pub fn make_layout_block_body(lb: LayoutBlock, worldX: f64, worldY: f64, angleDeg: f64, extraFlags: u64, role: u64) -> Body {
+pub fn make_layout_block_body(lb: LayoutBlock, worldX: f64, worldY: f64, angleDeg: f64, extraFlags: u64, role: u64, team: i64) -> Body {
     let m = material_def(lb.mat)
     let fixed = (lb.fixed || m.invulnerable)
     Body {
@@ -605,15 +605,16 @@ pub fn make_layout_block_body(lb: LayoutBlock, worldX: f64, worldY: f64, angleDe
         flags: (if fixed { FLAG_STATIC } else { 0u64 }) | extraFlags,
         kinematic: fixed,
         rayBlock: true,
+        team,
     }
 }
 
 /// Spawn layout blocks into the world with mirrored local coordinates, return their body indices in order.
-pub fn spawn_layout_blocks(mut w: World, l: Layout, rootX: f64, rootY: f64, mirrorX: f64, extraFlags: u64) -> Vec<u64> {
+pub fn spawn_layout_blocks(mut w: World, l: Layout, rootX: f64, rootY: f64, mirrorX: f64, extraFlags: u64, team: i64) -> Vec<u64> {
     let idxs: Vec<u64> = []
     for i in 0..l.blocks.len() {
         let lb = l.blocks[i]
-        let b = make_layout_block_body(lb, rootX + lb.x * mirrorX, rootY + lb.y, lb.angle * mirrorX, extraFlags, ROLE_BLOCK)
+        let b = make_layout_block_body(lb, rootX + lb.x * mirrorX, rootY + lb.y, lb.angle * mirrorX, extraFlags, ROLE_BLOCK, team)
         let _bid = w.spawn(b)
         idxs.push(w.bodies.len() - 1u64)
     }
@@ -952,12 +953,12 @@ pub fn Game.start_round(mut g: Game) {
     if maxB > capB { shift_layout_x(mut lB, -(maxB - capB)) }
     g.teamLayouts = [lA.id.clone(), lB.id.clone()]
     // team A at root (-48.5, -41.8), team B mirrored at (+48.5, -41.8)
-    let idsA = spawn_layout_blocks(mut g.world, lA, ROOT_AX, ROOT_Y, 1.0, 0u64)
+    let idsA = spawn_layout_blocks(mut g.world, lA, ROOT_AX, ROOT_Y, 1.0, 0u64, 0i64)
     connect_layout_blocks(mut g.world, idsA)
-    let idsB = spawn_layout_blocks(mut g.world, lB, ROOT_BX, ROOT_Y, -1.0, 0u64)
+    let idsB = spawn_layout_blocks(mut g.world, lB, ROOT_BX, ROOT_Y, -1.0, 0u64, 1i64)
     connect_layout_blocks(mut g.world, idsB)
     // central layout at (0, -41.8)
-    let idsC = spawn_layout_blocks(mut g.world, lC, 0.0, ROOT_Y, 1.0, if lC.hasRig { FLAG_RAIL } else { 0u64 })
+    let idsC = spawn_layout_blocks(mut g.world, lC, 0.0, ROOT_Y, 1.0, if lC.hasRig { FLAG_RAIL } else { 0u64 }, -1i64)
     connect_layout_blocks(mut g.world, idsC)
     // crates from central layout
     for i in 0..lC.crateSpawns.len() {
@@ -986,6 +987,7 @@ pub fn Game.start_round(mut g: Game) {
             lootMask,
             crateDangerous: dangerous,
             rayBlock: true,
+            team: -1i64,
         }
         let _ = g.world.spawn(body)
     }
@@ -1017,6 +1019,7 @@ pub fn Game.start_round(mut g: Game) {
             flags: FLAG_STATIC | FLAG_CART,
             kinematic: true,
             rayBlock: true,
+            team: -1i64,
         }
         g.rigBid = g.world.spawn(body)
         g.rigMinX = lC.rigMinX
@@ -1294,6 +1297,7 @@ pub fn Game.spawn_fence(mut g: Game, team: u64) {
             flags: FLAG_STATIC | FLAG_FENCE,
             kinematic: true,
             rayBlock: true,
+            team: team.to_i64(),
         }
         bids[i] = g.world.spawn(body)
     }
@@ -1333,6 +1337,7 @@ pub fn Game.spawn_neutral_bouncebar(mut g: Game, path: (f64, f64, f64, f64)) {
         flags: FLAG_STATIC | FLAG_BOUNCE,
         kinematic: true,
         rayBlock: false,
+        team: -1i64,
     }
     let bid = g.world.spawn(body)
     g.effects.push(Effect {
@@ -1392,6 +1397,7 @@ fn Game.spawn_bouncecastle(mut g: Game, team: u64) {
         flags: FLAG_STATIC | FLAG_BOUNCE,
         kinematic: true,
         rayBlock: false,
+        team: team.to_i64(),
     }
     let bid = g.world.spawn(body)
     g.effects.push(Effect {
