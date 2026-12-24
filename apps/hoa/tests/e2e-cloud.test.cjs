@@ -455,6 +455,7 @@ async function main() {
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   const rtDir = makeTempDir("workerd-");
   let profile = null;
+  let fontconfigDir = null;
   fs.mkdirSync(path.join(rtDir, "workerd"), { recursive: true });
   const workerdDir = path.join(rtDir, "workerd");
 
@@ -606,6 +607,31 @@ const config :Workerd.Config = (
     const chromeEnv = { ...process.env };
     delete chromeEnv.DBUS_SESSION_BUS_ADDRESS;
     chromeEnv.TMPDIR = os.tmpdir();
+    // Force grayscale text AA for the browser only: given subpixel RGBA
+    // fontconfig (common on CI) HUD text gets warm RGB fringe pixels that
+    // look like Blood Mode yellow pixels. Override any inherited FONTCONFIG_FILE.
+    fontconfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "hoa-fontconfig-"));
+    const fontconfigFile = path.join(fontconfigDir, "fonts.conf");
+    const fallbackFontDirs = [
+      "/usr/share/fonts",
+      "/usr/local/share/fonts",
+      "/usr/share/fonts/truetype",
+    ];
+    fs.writeFileSync(
+      fontconfigFile,
+      `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+  </match>
+</fontconfig>
+`,
+    );
+    chromeEnv.FONTCONFIG_FILE = fontconfigFile;
     const launchErrors = [];
     const maxCandidates = Math.min(chromiumCandidates.length, 4);
     let cdpVersion = null;
@@ -2388,6 +2414,7 @@ const config :Workerd.Config = (
       assert.equal(stillListening, false, "workerd port should be closed");
     }
     if (profile) fs.rmSync(profile, { recursive: true, force: true });
+    if (fontconfigDir) fs.rmSync(fontconfigDir, { recursive: true, force: true });
     fs.rmSync(rtDir, { recursive: true, force: true });
   }
 }
