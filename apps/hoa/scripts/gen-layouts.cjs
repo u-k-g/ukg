@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * THE HOA layout generator (pure Node, zero npm dependencies, fixed seed).
- * Writes layouts/<id>.json for the 15 canonical layouts plus layouts/index.json.
+ * Writes layouts/<id>.json for the 14 canonical layouts plus layouts/index.json.
  * All coordinates are original to THE HOA. No external data is read.
  */
 "use strict";
@@ -1544,100 +1544,9 @@ function rampSeg(p, mat, x0, y0, x1, y1, t, extend = 0.12) {
   p.b(mat, cx, cy, L + 2 * extend, t, ang);
 }
 
-function handrail(p, mat, x0, y0, x1, y1, surfT, railH, posts) {
-  const dx = x1 - x0,
-    dy = y1 - y0,
-    L = Math.hypot(dx, dy);
-  const ux = dx / L,
-    uy = dy / L;
-  let nx = -uy,
-    ny = ux;
-  if (ny < 0) {
-    nx = -nx;
-    ny = -ny;
-  }
-  for (const f of posts) {
-    const px = x0 + dx * f + nx * surfT;
-    const by = y0 + dy * f + ny * (surfT + railH) + railH * ((nx * nx) / ny) + 0.12;
-    const py = y0 + dy * f + ny * surfT - 0.17;
-    p.box(mat, px - 0.16, py, px + 0.16, by);
-  }
-  const O = surfT + railH + 0.14;
-  const cx = (x0 + x1) / 2 + nx * O;
-  const cy = (y0 + y1) / 2 + ny * O;
-  p.b(mat, cx, cy, L * 0.97, 0.28, (Math.atan2(dy, dx) * 180) / Math.PI);
-}
-
 // ---------------------------------------------------------------------------
 // Neutral layouts
 // ---------------------------------------------------------------------------
-
-// Driveway Ramp: three concrete landings, two angled ramps, brick piers, handrails and 9 crates
-function buildDrivewayRamp() {
-  const p = new Plan("driveway-ramp", "Driveway Ramp", "neutral");
-  // foundation anchors (8)
-  p.segs("foundation", -18, 18, 0, 1.0, 8, true);
-  // landings: T0 top 1.6, T1 top 4.0, T2 top 6.4
-  p.segs("concrete", -18, -8, 1.0, 1.6, 3);
-  p.segs("concrete", -3, 7, 3.4, 4.0, 3);
-  p.box("concrete", 11.5, 5.8, 18.6, 6.4);
-  // brick piers supporting the upper landings (3 each, 3 courses)
-  for (const [x0, x1, top] of [
-    [-2.4, -0.7, 3.4],
-    [1.6, 3.3, 3.4],
-    [5.2, 6.8, 3.4],
-    [11.9, 13.3, 5.8],
-    [14.1, 15.5, 5.8],
-    [16.4, 17.8, 5.8],
-  ]) {
-    p.courses("brick", x0, x1, 1.0, top, 3);
-  }
-  // two angled concrete ramp slabs
-  rampSeg(p, "concrete", -8, 1.6, -3, 4.0, 0.6, 0.14);
-  rampSeg(p, "concrete", 7, 4.0, 11.5, 6.4, 0.6, 0.14);
-  // handrails along both ramps
-  handrail(p, "lumber", -6.5, 2.32, -3.75, 3.64, 0.6, 1.2, [0.2, 0.5, 0.8]);
-  handrail(p, "lumber", 8.35, 4.72, 10.24, 5.728, 0.6, 1.2, [0.2, 0.5, 0.8]);
-  // bollards on the lowest landing edges
-  p.box("concrete", -17.95, 1.6, -17.35, 3.0);
-  p.box("concrete", -11.6, 1.6, -11.0, 3.0);
-  // drain grates along the base edge
-  p.box("lumber", -6.6, 0.95, -4.6, 1.04);
-  p.box("lumber", 8.0, 0.95, 10.0, 1.04);
-  // shrubs / mailboxes at the outer edges
-  p.box("shrub", -19.5, 0, -18.0, 1.3);
-  p.box("shrub", 18.0, 0, 19.4, 1.3);
-  p.box("furniture", -20.4, 0, -19.5, 1.0);
-  p.box("lumber", -20.2, 1.0, -19.7, 2.3);
-  p.box("furniture", 19.4, 0, 20.3, 1.0);
-  p.box("lumber", 19.7, 1.0, 20.2, 2.3);
-  // planters between crates and small bollards on the middle landing
-  p.box("furniture", -14.9, 1.6, -14.2, 2.3);
-  p.box("shrub", -14.8, 2.3, -14.3, 2.85);
-  p.box("shrub", -15.15, 1.6, -14.9, 2.1);
-  p.box("shrub", -14.2, 1.6, -13.85, 2.05);
-  p.box("concrete", 0.1, 4.0, 0.6, 5.1);
-  p.box("concrete", 3.5, 4.0, 4.0, 5.1);
-  p.box("concrete", 3.0, 4.0, 3.45, 4.9);
-  p.box("concrete", 15.98, 6.4, 16.32, 7.2);
-  p.box("furniture", -20.25, 2.3, -19.65, 2.7);
-  p.box("furniture", 19.65, 2.3, 20.25, 2.7);
-  // 9 crates: 6 normal, 3 hazard; resting on landing tops
-  const crates = [
-    [-16.2, 1.6, false],
-    [-12.8, 1.6, true],
-    [-9.6, 1.6, false],
-    [-1.6, 4.0, false],
-    [1.9, 4.0, true],
-    [5.4, 4.0, false],
-    [12.8, 6.4, false],
-    [14.9, 6.4, true],
-    [17.4, 6.4, false],
-  ];
-  for (const [x, top, hz] of crates) crate(p, x, top, hz);
-  p.trampolinePath = { ax: -8, ay: 10.5, bx: 8, by: 10.5 };
-  return p;
-}
 
 // Garden Maze: foundation pad, hedge rows, topiary, trellis arches and 5 crates
 function buildGardenMaze() {
@@ -1937,7 +1846,6 @@ const TEAM_SPEC = {
   "garden-court": 1,
 };
 const NEUTRAL_SPEC = {
-  "driveway-ramp": 1,
   "garden-maze": 1,
   "trampoline-park": 1,
   "pump-well": 1,
@@ -1953,7 +1861,6 @@ const BUILDERS = {
   "prepper-bunker": buildPrepperBunker,
   "floating-lots": buildFloatingLots,
   "condo-tower": buildCondoTower,
-  "driveway-ramp": buildDrivewayRamp,
   "garden-maze": buildGardenMaze,
   "trampoline-park": buildTrampolinePark,
   "pump-well": buildPumpWell,

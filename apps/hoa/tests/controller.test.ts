@@ -238,8 +238,10 @@ test("layout cycling wraps within slot kinds", () => {
   assert.equal(cycleLayoutId("teamA", "mansion", "up"), "split-level");
   assert.equal(cycleLayoutId("teamA", "random", "right"), "split-level");
   assert.equal(cycleLayoutId("teamA", "random", "left"), "garden-court");
-  assert.equal(cycleLayoutId("central", "demolition-rig", "right"), "driveway-ramp");
-  assert.equal(cycleLayoutId("central", "driveway-ramp", "left"), "demolition-rig");
+  assert.equal(cycleLayoutId("central", "demolition-rig", "right"), "garden-maze");
+  assert.equal(cycleLayoutId("central", "garden-maze", "left"), "demolition-rig");
+  assert.equal(cycleLayoutId("central", "random", "right"), "garden-maze");
+  assert.equal(cycleLayoutId("central", "random", "left"), "demolition-rig");
   assert.equal(cycleLayoutId("teamB", "garden-court", "right"), "split-level");
   assert.equal(previewDirMsg("teamB", "left").t, "preview_layout");
 });

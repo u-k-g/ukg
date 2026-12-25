@@ -497,7 +497,6 @@ pub fn layout_meta_list() -> Vec<LayoutMeta> {
     v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0, approxBlocks: 135 })
     v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0, approxBlocks: 185 })
     v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0, approxBlocks: 150 })
-    v.push(LayoutMeta { id: "driveway-ramp", name: "Driveway Ramp", kind: 1, approxBlocks: 65 })
     v.push(LayoutMeta { id: "garden-maze", name: "Garden Maze", kind: 1, approxBlocks: 35 })
     v.push(LayoutMeta { id: "trampoline-park", name: "Bounce Yard", kind: 1, approxBlocks: 30 })
     v.push(LayoutMeta { id: "pump-well", name: "Pump House Well", kind: 1, approxBlocks: 70 })

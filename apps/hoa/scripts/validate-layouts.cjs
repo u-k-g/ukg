@@ -79,7 +79,6 @@ const TEAM_SPEC = {
   },
 };
 const NEUTRAL_SPEC = {
-  "driveway-ramp": { name: "Driveway Ramp", blocks: [45, 85], crates: [8, 10], target: 65 },
   "garden-maze": { name: "Garden Maze", blocks: [25, 50], crates: [5, 5], target: 35 },
   "trampoline-park": { name: "Bounce Yard", blocks: [25, 45], crates: [11, 13], target: 30 },
   "pump-well": { name: "Pump House Well", blocks: [55, 85], crates: [10, 10], target: 70 },
@@ -111,14 +110,7 @@ const TEAM_ORDER = [
   "prepper-bunker",
   "garden-court",
 ];
-const NEUTRAL_ORDER = [
-  "driveway-ramp",
-  "garden-maze",
-  "trampoline-park",
-  "pump-well",
-  "sky-rocks",
-  "teeter-pile",
-];
+const NEUTRAL_ORDER = ["garden-maze", "trampoline-park", "pump-well", "sky-rocks", "teeter-pile"];
 const SPECIAL_ORDER = ["demolition-rig"];
 
 const RAD = Math.PI / 180;

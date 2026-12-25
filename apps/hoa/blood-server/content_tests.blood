@@ -21,10 +21,11 @@ test "content metadata tables expose ui copy, approx blocks, teams, and game sfx
     assert upg.desc == "Supercharges your launcher for your next shot."
 
     let metas = layout_meta_list()
-    assert metas.len() == 15u64
+    assert metas.len() == 14u64
     assert metas[0].id == "split-level" && metas[0].approxBlocks == 150u64
     assert metas[2].id == "condo-tower" && metas[2].approxBlocks == 210u64
-    assert metas[8].id == "driveway-ramp" && metas[8].approxBlocks == 65u64
+    assert metas[8].id == "garden-maze" && metas[8].approxBlocks == 35u64
+    assert !layout_known("driveway-ramp")
     let rig = layout_meta("demolition-rig")
     assert rig.kind == 2u64 && rig.approxBlocks == 12u64
     assert layout_meta("missing").approxBlocks == 0u64

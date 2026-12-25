@@ -110,7 +110,7 @@ fn get_or_create_room(mut st: ServerState, code0: str) -> u64 needs { std.sys.Fs
     let loaded: Option<Vec<hoa.Layout>> = try { Option.Some(hoa.load_layouts_dir(st.layout_dir)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Option.None }
     if loaded is .Some(ls) {
         g.layouts = ls
-        g.set_layouts_selection("split-level", "mansion", "driveway-ramp")
+        g.set_layouts_selection("random", "random", "random")
     }
     st.rooms.push(Room { code: code, game: g })
     st.rooms.len() - 1u64

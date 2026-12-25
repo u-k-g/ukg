@@ -8,8 +8,9 @@
 //   CameraBoundary size (200, 110) offset (0, 10).
 //
 // THE HOA keeps the original fixed landscape framing (16:9 width 165.798 world
-// units). Narrower/portrait viewports fit that full global width so both houses
-// stay on screen, with the ground line near the bottom of the frame.
+// units). Every viewport fits that full global width so both houses stay on
+// screen and wide landscape phones do not zoom out; portrait viewports stay
+// width-fit too, with the ground line near the bottom of the frame.
 
 import { clamp, type ViewTransform } from "./render/common";
 import { hudTopInset, previewBannerBottom } from "./render/hud-layout";
@@ -80,15 +81,14 @@ export function clampCameraZoom(zoom: number): number {
   return clamp(Number.isFinite(zoom) ? zoom : 1, 0.35, 12);
 }
 
-/// Original landscape framing: fit height for aspect >= 16:9, otherwise fit
-/// the full 16:9 global width. Global camera target is (0, 0) clamped by the
-/// camera boundary; if the viewport is too tall for the boundary (portrait,
-/// 4:3), fall back to putting the ground line at 94% of the screen height.
+/// Fixed 16:9-width framing on every viewport: wide landscape screens crop the
+/// sky instead of zooming out, and portrait screens keep both houses in view.
+/// The ground line stays near the bottom of the frame, clamped by the original
+/// camera boundary when the visible height fits inside it.
 export function computeGlobalFit(cssW: number, cssH: number): GlobalFit {
   const w = Math.max(1, cssW);
   const h = Math.max(1, cssH);
-  const aspect = w / h;
-  const scale = aspect >= 16 / 9 ? h / GLOBAL_VISIBLE_HEIGHT : w / GLOBAL_VISIBLE_WIDTH;
+  const scale = w / GLOBAL_VISIBLE_WIDTH;
   const visibleW = w / scale;
   const visibleH = h / scale;
   const halfW = visibleW / 2;
@@ -98,15 +98,17 @@ export function computeGlobalFit(cssW: number, cssH: number): GlobalFit {
   const yLo = CAMERA_BOUNDARY_CENTER_Y - CAMERA_BOUNDARY_HALF_H + halfH;
   const yHi = CAMERA_BOUNDARY_CENTER_Y + CAMERA_BOUNDARY_HALF_H - halfH;
   const globalCamX = xLo <= xHi ? clamp(0, xLo, xHi) : 0;
+  const groundFrac = h > w ? PORTRAIT_GROUND_FRACTION : GLOBAL_FALLBACK_GROUND_FRACTION;
+  const targetGroundY = h * groundFrac;
+  const targetCamY = GROUND_Y + (targetGroundY - h / 2) / scale;
   let globalCamY: number;
   let groundScreenY: number;
   if (yLo <= yHi) {
-    globalCamY = clamp(0, yLo, yHi);
+    globalCamY = clamp(targetCamY, yLo, yHi);
     groundScreenY = h / 2 + (globalCamY - GROUND_Y) * scale;
   } else {
-    const fallbackFrac = h > w ? PORTRAIT_GROUND_FRACTION : GLOBAL_FALLBACK_GROUND_FRACTION;
-    groundScreenY = h * fallbackFrac;
-    globalCamY = GROUND_Y + (groundScreenY - h / 2) / scale;
+    groundScreenY = targetGroundY;
+    globalCamY = targetCamY;
   }
   return {
     scale,

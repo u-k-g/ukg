@@ -180,12 +180,22 @@ test("flight follow keeps ground readable on landscape and centers subject on po
   assert.ok(c.zoom > 2.8, `target zoom converged smoothly: ${c.zoom}`);
 });
 
-test("ultra-wide short viewports keep fixed height framing with ground near the bottom", () => {
-  const fit = computeGlobalFit(844, 390);
-  assert.ok(Math.abs(fit.scale - 390 / GLOBAL_VISIBLE_HEIGHT) < 1e-9);
-  assert.ok(fit.groundScreenY > 390 * 0.95 && fit.groundScreenY < 390);
-  const t = makeSceneTransform(844, 390, { x: 0, y: fit.globalCamY, zoom: 1, mode: "global" });
-  assert.ok(t.sx(-80) >= 0 && t.sx(80) <= 844);
+test("wide landscape viewports keep 16:9 width framing instead of zooming out", () => {
+  for (const [w, h] of [
+    [844, 390],
+    [1710, 676],
+  ] as const) {
+    const fit = computeGlobalFit(w, h);
+    assert.ok(
+      Math.abs(fit.scale - w / GLOBAL_VISIBLE_WIDTH) < 1e-9,
+      `${w}x${h} width-fit scale ${fit.scale}`,
+    );
+    assert.ok(fit.scale > h / GLOBAL_VISIBLE_HEIGHT, `${w}x${h} should be closer than height-fit`);
+    assert.ok(fit.groundScreenY > h * 0.94 && fit.groundScreenY <= h);
+    const t = makeSceneTransform(w, h, { x: 0, y: fit.globalCamY, zoom: 1, mode: "global" });
+    assert.ok(t.sx(-80) >= 0 && t.sx(80) <= w);
+    assert.ok(Math.abs(t.sx(80) - t.sx(-80) - 160 * fit.scale) < 1e-6);
+  }
 });
 
 test("target follow and blast zoom about the camera center and move the ground with cam.y", () => {
@@ -279,10 +289,10 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   assert.equal(
     pickRandomPreviewId("central", {
       team: ["mansion"],
-      neutral: ["driveway-ramp", "pump-well"],
+      neutral: ["garden-maze", "pump-well"],
       special: ["demolition-rig"],
     }),
-    "driveway-ramp",
+    "garden-maze",
   );
   assert.equal(
     pickRandomPreviewId("central", { neutral: [], special: ["demolition-rig"] }),
@@ -294,7 +304,7 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   const docs: Record<string, unknown> = {
     "/layouts/index.json": {
       team: ["split-level", "mansion"],
-      neutral: ["driveway-ramp"],
+      neutral: ["garden-maze"],
       special: ["demolition-rig"],
     },
     "/layouts/mansion.json": {
@@ -310,9 +320,9 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
       kind: "team",
       blocks: [{ mat: "concrete", x: 0, y: 1, w: 3, h: 1, angle: 0, fixedToGround: true }],
     },
-    "/layouts/driveway-ramp.json": {
-      id: "driveway-ramp",
-      name: "Driveway Ramp",
+    "/layouts/garden-maze.json": {
+      id: "garden-maze",
+      name: "Garden Maze",
       kind: "neutral",
       blocks: [{ mat: "foundation", x: 0, y: 0.5, w: 8, h: 1, angle: 0, fixedToGround: true }],
     },
@@ -337,20 +347,20 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   assert.deepEqual(calls, ["/layouts/mansion.json"]);
 
   const random = await loader.resolve(layouts, "central");
-  assert.equal(random.id, "driveway-ramp");
+  assert.equal(random.id, "garden-maze");
   assert.equal(random.random, true);
-  assert.equal(random.layout.id, "driveway-ramp");
+  assert.equal(random.layout.id, "garden-maze");
   assert.deepEqual(calls, [
     "/layouts/mansion.json",
     "/layouts/index.json",
-    "/layouts/driveway-ramp.json",
+    "/layouts/garden-maze.json",
   ]);
 
   await loader.resolve({ teamA: "split-level", teamB: "split-level", central: "random" }, "teamA");
   await loader.resolve(layouts, "central");
   // index is cached too; only split-level was newly fetched.
   assert.equal(calls.filter((u) => u === "/layouts/index.json").length, 1);
-  assert.equal(calls.filter((u) => u === "/layouts/driveway-ramp.json").length, 1);
+  assert.equal(calls.filter((u) => u === "/layouts/garden-maze.json").length, 1);
   assert.equal(calls.filter((u) => u === "/layouts/split-level.json").length, 1);
 
   const bad = new PreviewLoader(async () => new Response("missing", { status: 404 }));
@@ -360,7 +370,7 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
 });
 
 test("preview active only in lobby phase and layout rows map blocks", () => {
-  const layouts = { teamA: "mansion", teamB: "condo-tower", central: "driveway-ramp" };
+  const layouts = { teamA: "mansion", teamB: "condo-tower", central: "garden-maze" };
   assert.equal(activePreviewSlot(lobbyWithPreview("teamA", layouts)), "teamA");
   assert.equal(activePreviewSlot(lobbyWithPreview(null, layouts)), null);
   assert.equal(activePreviewSlot(lobbyWithPreview("teamA", layouts, "playing")), null);

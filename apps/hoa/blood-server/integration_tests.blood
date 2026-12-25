@@ -44,11 +44,11 @@ fn check_team_layout(move layouts: Vec<Layout>, id: str, seed: u64) {
     }
 }
 
-test "real layouts: all 15 load from dist/layouts with canonical ids and kinds" {
+test "real layouts: all 14 load from dist/layouts with canonical ids and kinds" {
     provide { std.sys.Host } {
         let dir = layouts_dir()
         let layouts = load_layouts_dir(dir)?
-        assert layouts.len() == 15u64
+        assert layouts.len() == 14u64
         let teams: u64 = 0u64
         let neutrals: u64 = 0u64
         let specials: u64 = 0u64
@@ -59,7 +59,7 @@ test "real layouts: all 15 load from dist/layouts with canonical ids and kinds" 
             assert l.blocks.len() > 0u64
         }
         assert teams == 8u64
-        assert neutrals == 6u64
+        assert neutrals == 5u64
         assert specials == 1u64
         assert find_layout(layouts, "split-level") >= 0i64
         assert find_layout(layouts, "mansion") >= 0i64
@@ -69,13 +69,38 @@ test "real layouts: all 15 load from dist/layouts with canonical ids and kinds" 
         assert find_layout(layouts, "club-gazebo") >= 0i64
         assert find_layout(layouts, "prepper-bunker") >= 0i64
         assert find_layout(layouts, "garden-court") >= 0i64
-        assert find_layout(layouts, "driveway-ramp") >= 0i64
         assert find_layout(layouts, "garden-maze") >= 0i64
         assert find_layout(layouts, "trampoline-park") >= 0i64
         assert find_layout(layouts, "pump-well") >= 0i64
         assert find_layout(layouts, "sky-rocks") >= 0i64
         assert find_layout(layouts, "teeter-pile") >= 0i64
         assert find_layout(layouts, "demolition-rig") >= 0i64
+    }
+}
+
+test "random defaults resolve new team and central layouts across rounds" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        let g = new_two_player_game(move layouts, "random", "random", "random", 321u64)
+        assert g.layoutTeamA == "random" && g.layoutTeamB == "random" && g.layoutCentral == "random"
+        let seenTeams: Vec<str> = []
+        for _ in 0..12 {
+            g.start_round()
+            let a = g.teamLayouts[0].clone()
+            let b = g.teamLayouts[1].clone()
+            assert a != "random" && b != "random"
+            assert layout_known(a) && layout_known(b)
+            if !seenTeams.contains(a) { seenTeams.push(a) }
+            if !seenTeams.contains(b) { seenTeams.push(b) }
+        }
+        assert seenTeams.len() > 1u64
+        let seenCentral: Vec<str> = []
+        for _ in 0..40 {
+            let c = g.resolve_layout("random", 1u64)
+            assert c.id != "random" && c.id != "driveway-ramp"
+            if !seenCentral.contains(c.id) { seenCentral.push(c.id) }
+        }
+        assert seenCentral.len() > 1u64
     }
 }
 
@@ -135,10 +160,10 @@ test "layout garden-court: 6 alive per team survive 600 unshot ticks" {
     }
 }
 
-test "neutral layouts: no unshot deaths with driveway-ramp and trampoline-park" {
+test "neutral layouts: no unshot deaths with garden-maze and trampoline-park" {
     provide { std.sys.Host } {
         let layouts = load_layouts_dir(layouts_dir())?
-        for cid in ["driveway-ramp", "trampoline-park"] {
+        for cid in ["garden-maze", "trampoline-park"] {
             let g = new_two_player_game(move layouts.clone(), "split-level", "mansion", cid, 610u64)
             assert g.teamLayouts[0] == "split-level" && g.teamLayouts[1] == "mansion"
             assert g.count_alive(0u64) == 6u64

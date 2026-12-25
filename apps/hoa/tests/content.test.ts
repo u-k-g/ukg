@@ -168,7 +168,6 @@ test("generated content matches canonical Blood tables", () => {
       ["club-gazebo", "Clubhouse Gazebo", "team", 135],
       ["prepper-bunker", "Prepper Bunker", "team", 185],
       ["garden-court", "Garden Court", "team", 150],
-      ["driveway-ramp", "Driveway Ramp", "neutral", 65],
       ["garden-maze", "Garden Maze", "neutral", 35],
       ["trampoline-park", "Bounce Yard", "neutral", 30],
       ["pump-well", "Pump House Well", "neutral", 70],
@@ -247,7 +246,8 @@ test("protocol exports derive from generated content with unchanged values and o
   assert.deepEqual(LAYOUT_TEAM_IDS, expectedTeams);
   assert.equal(LAYOUT_TEAM_IDS.length, 8);
   assert.deepEqual(LAYOUT_NEUTRAL_IDS, expectedNeutral);
-  assert.equal(LAYOUT_NEUTRAL_IDS.length, 6);
+  assert.equal(LAYOUT_NEUTRAL_IDS.length, 5);
+  assert.equal(layoutName("driveway-ramp"), "driveway-ramp");
   assert.deepEqual(LAYOUT_CENTRAL_IDS, [...expectedNeutral, "demolition-rig"]);
 
   assert.equal(weaponName("flamingo"), "Flamingo Fling");

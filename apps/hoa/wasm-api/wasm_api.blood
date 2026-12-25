@@ -244,7 +244,7 @@ pub fn wasm_impl_load_layouts(h: f64, ptr: f64, len: f64) -> f64 needs { WasmSta
                         for l in loaded {
                             g.layouts.push(l.clone())
                         }
-                        g.set_layouts_selection("split-level", "mansion", "driveway-ramp")
+                        g.set_layouts_selection("random", "random", "random")
                         1u64
                     } })
                     match res {

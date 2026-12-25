@@ -1140,9 +1140,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.equal(lobbyInfo.corePhase, "lobby");
     assert.equal(lobbyInfo.joinPath, `/play?room=${lobbyInfo.room}`);
     assert.match(lobbyInfo.publicOrigin, /^http:\/\/127\.0\.0\.1:\d+$/);
-    assert.equal(lobbyInfo.layouts.teamA, "split-level");
-    assert.equal(lobbyInfo.layouts.teamB, "mansion");
-    assert.equal(lobbyInfo.layouts.central, "driveway-ramp");
+    assert.equal(lobbyInfo.layouts.teamA, "random");
+    assert.equal(lobbyInfo.layouts.teamB, "random");
+    assert.equal(lobbyInfo.layouts.central, "random");
     const wasmResp = await waitNetworkResponse(
       "/game-core.wasm",
       200,
@@ -2390,6 +2390,24 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.equal(passLobbyInfo.menuHidden, true, "menu closed initially");
       assert.equal(passLobbyInfo.local, false, "passive TV local control disabled");
       await screenshot(passScreen.sessionId, "pass-play-lobby-menu.png", 15000);
+      // Pin PASS1 to the old team houses so spawn RNG and White's squirrel stay deterministic.
+      await evalJs(
+        passScreen.sessionId,
+        `(() => {
+          const core = window.__hoaHost.core();
+          core.addPlayer("cfg-pass1", "Cfg");
+          core.onMessage(
+            "cfg-pass1",
+            JSON.stringify({
+              t: "set_layouts",
+              teamA: "split-level",
+              teamB: "mansion",
+              central: "garden-maze",
+            }),
+          );
+          core.removePlayer("cfg-pass1");
+        })()`,
+      );
 
       await clickSelector(passScreen.sessionId, "#lobby-menu-btn", "TV MENU");
       const openMenuInfo = await waitEval(
@@ -3060,7 +3078,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               t: "set_layouts",
               teamA: "condo-tower",
               teamB: "condo-tower",
-              central: "driveway-ramp",
+              central: "garden-maze",
             }),
           );
           core.onMessage("cfg-blood", JSON.stringify({ t: "set_weapons", ids: ["flamingo"] }));
@@ -3872,6 +3890,24 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       assert.ok(passMobileLobby.docW <= 391, "mobile pass lobby no horizontal overflow");
       await screenshot(passMobile.sessionId, "pass-play-mobile-lobby.png", 12000);
+      // Pin PASS2 to the old team houses so spawn RNG and White's triples stay deterministic.
+      await evalJs(
+        passMobile.sessionId,
+        `(() => {
+          const core = window.__hoaHost.core();
+          core.addPlayer("cfg-pass2", "Cfg");
+          core.onMessage(
+            "cfg-pass2",
+            JSON.stringify({
+              t: "set_layouts",
+              teamA: "split-level",
+              teamB: "mansion",
+              central: "garden-maze",
+            }),
+          );
+          core.removePlayer("cfg-pass2");
+        })()`,
+      );
 
       await touchTap(passMobile.sessionId, passMobileLobby.menu.x, passMobileLobby.menu.y);
       const passMobileMenu = await waitEval(
@@ -4382,7 +4418,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         `(() => {
           const core = window.__hoaHost.core();
           core.addPlayer("cfg-sky", "Cfg");
-          core.onMessage("cfg-sky", JSON.stringify({ t: "set_layouts", teamA: "floating-lots", teamB: "floating-lots", central: "driveway-ramp" }));
+          core.onMessage("cfg-sky", JSON.stringify({ t: "set_layouts", teamA: "floating-lots", teamB: "floating-lots", central: "teeter-pile" }));
           core.onMessage("cfg-sky", JSON.stringify({ t: "set_weapons", ids: ["skyrocket"] }));
           core.removePlayer("cfg-sky");
           window.__hoaHost.send({ t: "start_pass" });

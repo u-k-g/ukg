@@ -211,8 +211,8 @@ function loadLayoutBundle() {
   }
   assert.equal(
     Object.keys(bundle).length,
-    15,
-    `expected 15 layout JSON files in ${OPTS.layoutsDir}`,
+    14,
+    `expected 14 layout JSON files in ${OPTS.layoutsDir}`,
   );
   return bundle;
 }
@@ -223,7 +223,7 @@ function setupMatch(seed, room = "TEST") {
   const h = createGame(seed);
   configureGame(h, { room, publicOrigin: "https://hoa.ukg.one", lanOrigin: "https://hoa.ukg.one" });
   const loaded = loadLayouts(h, layoutBundle);
-  assert.equal(loaded, 15, `hoa_load_layouts returned ${loaded}`);
+  assert.equal(loaded, 14, `hoa_load_layouts returned ${loaded}`);
   addPlayer(h, "p1", "P1");
   addPlayer(h, "p2", "P2");
   assert.equal(onMessage(h, "p1", { t: "join_team", team: 0 }), "");
@@ -272,9 +272,9 @@ function since(name) {
       assert.equal(lobby.masterId, "p1");
       assert.equal(lobby.players.find((p) => p.id === "p1")?.team, 0);
       assert.equal(lobby.players.find((p) => p.id === "p2")?.team, 1);
-      assert.equal(lobby.layouts.teamA, "split-level");
-      assert.equal(lobby.layouts.teamB, "mansion");
-      assert.equal(lobby.layouts.central, "driveway-ramp");
+      assert.equal(lobby.layouts.teamA, "random");
+      assert.equal(lobby.layouts.teamB, "random");
+      assert.equal(lobby.layouts.central, "random");
 
       const snap = JSON.parse(snapshotJson(h));
       assert.equal(snap.t, "snapshot");

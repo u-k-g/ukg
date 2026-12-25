@@ -703,7 +703,7 @@ export function fixtureLobby(): LobbyMsg {
       { id: "p4", name: "Jordan", team: 1, color: "#31b8c4", ai: false },
     ],
     weapons: ["flamingo", "leafblower", "boulder", "citation", "triples", "granola"],
-    layouts: { teamA: "split-level", teamB: "condo-tower", central: "driveway-ramp" },
+    layouts: { teamA: "random", teamB: "random", central: "random" },
     previewSlot: null,
     canStart: true,
     scoreA: 0,

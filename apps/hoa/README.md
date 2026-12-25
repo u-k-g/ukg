@@ -57,7 +57,7 @@ Original code, layouts, synthesized SFX, and OFL fonts only.
 | `scripts/`                        | Blood toolchain installer/bump/gate, WASM core builder, content/layout/audio generators + validators, build, test runner.                                                                          |
 | `tests/`                          | TS unit tests, Worker + HoaRoom tests (including real `workerd`), Node WASM ABI tests, real workerd + Chromium cloud E2E.                                                                          |
 | `scripts/blood-version.json`      | Single source of truth for the pinned Blood compiler version (**0.0.21**).                                                                                                                         |
-| `build.cjs`                       | Production build: content JSON, Vite client, 61 SFX WAVs, 15 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                    |
+| `build.cjs`                       | Production build: content JSON, Vite client, 61 SFX WAVs, 14 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                    |
 
 Canonical game content tables (characters, weapons, materials, bullet kinds,
 power-ups, layout metadata, character states, game SFX ids, modes, team names,
@@ -179,9 +179,10 @@ No separate host program or tunnel is used.
 
 ## Game rules and behavior notes
 
-- The WASM core uses one `Game` per room, seeded per room code, with all 15
+- The WASM core uses one `Game` per room, seeded per room code, with all 14
   real layouts loaded from `/layouts-bundle.json` and defaults
-  `split-level / mansion / driveway-ramp`.
+  `random / random / random` for White house, Red house, and the middle
+  structure, re-rolled from the loaded pool every round.
 - Phone controllers send a stable per-tab `clientKey` in `hello`; the host
   keeps a `clientKey -> core player id` mapping (`welcome.id` matches
   `lobby.players[].id`), replies `welcome`, and sends current `lobby` / `view`.
@@ -215,7 +216,7 @@ No separate host program or tunnel is used.
 - Audio: `generate-audio.cjs` synthesizes the 61 SFX WAVs into `dist/audio`;
   `verify-audio.cjs` checks the exact ID set, mono 16-bit 24 kHz PCM format,
   non-silence, peak limit, and absence of music/ambience files.
-- Layouts: `gen-layouts.cjs` writes the 15 canonical layouts and `index.json`;
+- Layouts: `gen-layouts.cjs` writes the 14 canonical layouts and `index.json`;
   `validate-layouts.cjs` validates schema, materials, block overlaps,
   connectivity/anchors, spawn clearance, shields, trampoline paths, crates, and
   the demolition rig.

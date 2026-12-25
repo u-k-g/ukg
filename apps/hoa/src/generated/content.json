@@ -273,12 +273,6 @@
       "approxBlocks": 150
     },
     {
-      "id": "driveway-ramp",
-      "name": "Driveway Ramp",
-      "kind": "neutral",
-      "approxBlocks": 65
-    },
-    {
       "id": "garden-maze",
       "name": "Garden Maze",
       "kind": "neutral",
