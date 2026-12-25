@@ -14,13 +14,11 @@
  *    9.48x1.46 panel OBBs do not overlap blocks; horizontal trampolinePath
  *    length >= 8 clear of blocks; 4-10 ground anchors; no fixedToGround above
  *    ground; crateSpawns == []
- *  - neutral layouts: empty spawn/shield lists, rig null, crateSpawns in the
- *    spec range, each crate 2x2 rests cleanly on a horizontal platform block
- *    without overlapping blocks or other crates, loot arrays canonical and
- *    hazard share roughly 30%; block count 25-75; fully connected
- *  - demolition-rig: rig == {minX:-12.27,maxX:12.27,railY:8.0}, 2 foundation
- *    columns at x = -26 / +26 reaching the rail, anchored foundation rail
- *    blocks at railY, empty spawn/crate lists, connected from anchors
+ *  - neutral layout (neighborhood): empty spawn/shield/rig lists, 8 crates,
+ *    each crate 2x2 rests cleanly on a horizontal platform block or another
+ *    crate without overlapping unrelated blocks or crates, loot arrays
+ *    canonical and hazard share roughly 30%; block count 25-75; fully
+ *    connected; blocks sharing a nonzero collideGroup may overlap each other
  */
 "use strict";
 const fs = require("fs");
@@ -79,27 +77,9 @@ const TEAM_SPEC = {
   },
 };
 const NEUTRAL_SPEC = {
-  "garden-maze": { name: "Garden Maze", blocks: [25, 50], crates: [5, 5], target: 35 },
-  "trampoline-park": { name: "Bounce Yard", blocks: [25, 45], crates: [11, 13], target: 30 },
-  "pump-well": { name: "Pump House Well", blocks: [55, 85], crates: [10, 10], target: 70 },
-  "sky-rocks": {
-    name: "Sky Rocks",
-    blocks: [25, 45],
-    crates: [3, 4],
-    target: 30,
-    needMat: "pumice",
-  },
-  "teeter-pile": {
-    name: "Junk Pile",
-    blocks: [25, 48],
-    crates: [7, 8],
-    target: 35,
-    needMat: "pumice",
-  },
+  neighborhood: { name: "The Neighborhood", blocks: [25, 75], crates: [8, 8], target: 65 },
 };
-const SPECIAL_SPEC = {
-  "demolition-rig": { name: "Demolition Rig", blocks: [8, 24] },
-};
+const SPECIAL_SPEC = {};
 const TEAM_ORDER = [
   "split-level",
   "mansion",
@@ -110,8 +90,8 @@ const TEAM_ORDER = [
   "prepper-bunker",
   "garden-court",
 ];
-const NEUTRAL_ORDER = ["garden-maze", "trampoline-park", "pump-well", "sky-rocks", "teeter-pile"];
-const SPECIAL_ORDER = ["demolition-rig"];
+const NEUTRAL_ORDER = ["neighborhood"];
+const SPECIAL_ORDER = [];
 
 const RAD = Math.PI / 180;
 
@@ -283,7 +263,13 @@ function validateLayout(id, kind, L, errors, report) {
       continue;
     }
     const bk = Object.keys(b).sort().join(",");
-    if (bk !== "angle,fixedToGround,h,mat,w,x,y") err(`block ${i} keys ${bk}`);
+    if (
+      bk !== "angle,fixedToGround,h,mat,w,x,y" &&
+      bk !== "angle,collideGroup,fixedToGround,h,mat,w,x,y"
+    )
+      err(`block ${i} keys ${bk}`);
+    if ("collideGroup" in b && (!Number.isInteger(b.collideGroup) || b.collideGroup < 1))
+      err(`block ${i} bad collideGroup`);
     if (!MATERIALS.includes(b.mat)) err(`block ${i} bad mat ${b.mat}`);
     for (const k of ["x", "y", "w", "h", "angle"]) if (!isNum(b[k])) err(`block ${i} bad ${k}`);
     if (!(b.w > 0) || !(b.h > 0)) err(`block ${i} nonpositive size`);
@@ -305,9 +291,10 @@ function validateLayout(id, kind, L, errors, report) {
         geoms[j].aabb.maxY < geoms[i].aabb.minY - 0.01
       )
         continue;
+      const sameGroup = blocks[i].collideGroup && blocks[i].collideGroup === blocks[j].collideGroup;
       const pen = satPen(geoms[i], geoms[j]);
-      if (pen > maxPen) maxPen = pen;
-      if (pen > 0.25 + 1e-6)
+      if (!sameGroup && pen > maxPen) maxPen = pen;
+      if (!sameGroup && pen > 0.25 + 1e-6)
         err(
           `deep overlap ${pen.toFixed(3)} between blocks ${i} (${blocks[i].mat}) and ${j} (${blocks[j].mat})`,
         );
@@ -374,7 +361,9 @@ function validateLayout(id, kind, L, errors, report) {
 
   // --- trampolinePath schema ---
   const tp = L.trampolinePath;
-  if (!tp || typeof tp !== "object") err("trampolinePath missing");
+  if (tp === null) {
+    if (kind !== "neutral") err("trampolinePath missing");
+  } else if (!tp || typeof tp !== "object") err("trampolinePath missing");
   else
     for (const k of ["ax", "ay", "bx", "by"])
       if (!isNum(tp[k])) err(`trampolinePath.${k} not number`);
@@ -614,6 +603,21 @@ function validateLayout(id, kind, L, errors, report) {
         if (cov >= 1.9 - 1e-6) {
           ok = true;
           break;
+        }
+      }
+      // stacked crates may also rest on another crate's top
+      if (!ok) {
+        for (let j = 0; j < cs.length; j++) {
+          if (j === ci) continue;
+          const oc = cs[j];
+          if (!oc || !isNum(oc.x) || !isNum(oc.y)) continue;
+          const gap = bottom - (oc.y + 1);
+          if (gap < -0.03 - 1e-6 || gap > 0.6 + 1e-6) continue;
+          const cov = Math.min(oc.x + 1, c.x + 1) - Math.max(oc.x - 1, c.x - 1);
+          if (cov >= 1.9 - 1e-6) {
+            ok = true;
+            break;
+          }
         }
       }
       if (!ok) err(`crate ${ci} at (${c.x},${c.y}) not resting on a horizontal platform block`);

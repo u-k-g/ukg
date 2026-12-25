@@ -29,7 +29,7 @@ class MockGameCore implements GameCoreEngine {
   mirror = false;
   tutorial = false;
   weapons: string[] = ["flamingo", "leafblower"];
-  layoutsSel = { teamA: "split-level", teamB: "mansion", central: "garden-maze" };
+  layoutsSel = { teamA: "split-level", teamB: "mansion", central: "neighborhood" };
   previewSlot: string | null = null;
   uiPages = new Map<string, string>();
   activePlayerId = "";

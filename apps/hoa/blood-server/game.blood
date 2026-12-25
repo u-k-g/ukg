@@ -601,6 +601,7 @@ pub fn make_layout_block_body(lb: LayoutBlock, worldX: f64, worldY: f64, angleDe
         kinematic: fixed,
         rayBlock: true,
         team,
+        collideGroup: lb.collideGroup,
     }
 }
 
@@ -614,38 +615,6 @@ pub fn spawn_layout_blocks(mut w: World, l: Layout, rootX: f64, rootY: f64, mirr
         idxs.push(w.bodies.len() - 1u64)
     }
     idxs
-}
-
-pub fn mirror_ok(a: Body, b: Body) -> bool {
-    if a.kinematic && b.kinematic { return false }
-    let (ax0, ay0, ax1, ay1) = body_aabb(a)
-    let (bx0, by0, bx1, by1) = body_aabb(b)
-    if ax1 + 0.3 < bx0 || bx1 + 0.3 < ax0 { return false }
-    if ay1 + 0.3 < by0 || by1 + 0.3 < ay0 { return false }
-    true
-}
-
-/// Joint every near-touching pair among the given body indices (break threshold = min of material jointBreak).
-pub fn connect_layout_blocks(mut w: World, idxs: Vec<u64>) {
-    for i in 0..idxs.len() {
-        let ia = idxs[i]
-        let a = w.bodies[ia]
-        for j in (i + 1u64)..idxs.len() {
-            let ib = idxs[j]
-            let b = w.bodies[ib]
-            if !mirror_ok(a, b) { continue }
-            let ma = material_def(a.matIndex)
-            let mb = material_def(b.matIndex)
-            let baseThresh = if ma.jointBreak < mb.jointBreak { ma.jointBreak } else { mb.jointBreak }
-            // Layout lattices are over-constrained; solver residual stress under
-            // gravity scales with structure size, so layout joints get a safety
-            // margin while explosions still snap them.
-            let thresh = baseThresh * 8.0
-            let wx = 0.5 * (a.x + b.x)
-            let wy = 0.5 * (a.y + b.y)
-            let _ = w.add_joint(ia, ib, wx, wy, thresh)
-        }
-    }
 }
 
 pub fn weapon_for_char(charIdx: u64, pool: Vec<u64>) -> u64 {
@@ -1012,13 +981,10 @@ pub fn Game.start_round(mut g: Game) {
     if maxB > capB { shift_layout_x(mut lB, -(maxB - capB)) }
     g.teamLayouts = [lA.id.clone(), lB.id.clone()]
     // team A at root (-48.5, -41.8), team B mirrored at (+48.5, -41.8)
-    let idsA = spawn_layout_blocks(mut g.world, lA, ROOT_AX, ROOT_Y, 1.0, 0u64, 0i64)
-    connect_layout_blocks(mut g.world, idsA)
-    let idsB = spawn_layout_blocks(mut g.world, lB, ROOT_BX, ROOT_Y, -1.0, 0u64, 1i64)
-    connect_layout_blocks(mut g.world, idsB)
+    let _idsA = spawn_layout_blocks(mut g.world, lA, ROOT_AX, ROOT_Y, 1.0, 0u64, 0i64)
+    let _idsB = spawn_layout_blocks(mut g.world, lB, ROOT_BX, ROOT_Y, -1.0, 0u64, 1i64)
     // central layout at (0, -41.8)
-    let idsC = spawn_layout_blocks(mut g.world, lC, 0.0, ROOT_Y, 1.0, if lC.hasRig { FLAG_RAIL } else { 0u64 }, -1i64)
-    connect_layout_blocks(mut g.world, idsC)
+    let _idsC = spawn_layout_blocks(mut g.world, lC, 0.0, ROOT_Y, 1.0, if lC.hasRig { FLAG_RAIL } else { 0u64 }, -1i64)
     // crates from central layout
     for i in 0..lC.crateSpawns.len() {
         let cs = lC.crateSpawns[i]
@@ -1050,7 +1016,7 @@ pub fn Game.start_round(mut g: Game) {
         }
         let _ = g.world.spawn(body)
     }
-    // neutral structures with a trampolinePath (e.g. trampoline-park) get a permanent bounce bar
+    // neutral structures with a trampolinePath get a permanent bounce bar
     if lC.kind == "neutral" && lC.trampolineValid() {
         g.spawn_neutral_bouncebar(lC.trampoline_path_tuple())
     }

@@ -1019,21 +1019,32 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               return { done: true, phase: s.phase };
             }
             if (s.phase === "aim") {
-              host.send({ t: "aim", distance: 160, degree: 30, cancelled: false, touch: true });
+              core.onMessage(
+                "__screen__",
+                JSON.stringify({ t: "aim", distance: 160, degree: 30, cancelled: false, touch: true }),
+              );
               core.tick(1);
               b.tickFrame(0.02);
-              host.send({ t: "kamikaze" });
+              core.onMessage("__screen__", JSON.stringify({ t: "kamikaze" }));
               core.tick(1);
               b.tickFrame(0.02);
+              b.flushSnapshot();
               s = host.snap();
             }
             let ticks = 0;
             for (let i = 0; i < 10; i++) {
               s = host.snap();
-              if (s && (s.phase === "aim" || s.phase === "roundEnd" || s.phase === "matchEnd")) break;
+              if (
+                s &&
+                ((s.phase === "aim" && s.canKamikaze) ||
+                  s.phase === "roundEnd" ||
+                  s.phase === "matchEnd")
+              )
+                break;
               core.tick(50);
               ticks += 50;
               b.tickFrame(0.02);
+              b.flushSnapshot();
             }
             s = host.snap();
             return {
@@ -2345,7 +2356,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // ================================================================
     {
       step = "pass and play desktop";
-      const passRoom = "PASS1";
+      const passRoom = "AAAAL";
       const passScreen = await openPage("passScreen", 1920, 1080, false);
       await navigate(passScreen.sessionId, `${base}/?room=${passRoom}`);
       await cdp.send("Page.bringToFront", {}, passScreen.sessionId);
@@ -2390,7 +2401,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.equal(passLobbyInfo.menuHidden, true, "menu closed initially");
       assert.equal(passLobbyInfo.local, false, "passive TV local control disabled");
       await screenshot(passScreen.sessionId, "pass-play-lobby-menu.png", 15000);
-      // Pin PASS1 to the old team houses so spawn RNG and White's squirrel stay deterministic.
+      // Pin PASS1 to split-level/mansion/neighborhood; room AAAAL seeds White's first character as Gus (squirrel).
       await evalJs(
         passScreen.sessionId,
         `(() => {
@@ -2402,7 +2413,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               t: "set_layouts",
               teamA: "split-level",
               teamB: "mansion",
-              central: "garden-maze",
+              central: "neighborhood",
             }),
           );
           core.removePlayer("cfg-pass1");
@@ -3078,7 +3089,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               t: "set_layouts",
               teamA: "condo-tower",
               teamB: "condo-tower",
-              central: "garden-maze",
+              central: "neighborhood",
             }),
           );
           core.onMessage("cfg-blood", JSON.stringify({ t: "set_weapons", ids: ["flamingo"] }));
@@ -3848,7 +3859,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // ================================================================
     {
       step = "pass and play mobile";
-      const passMobileRoom = "PASS2";
+      const passMobileRoom = "AAAAH";
       const passMobile = await openPage("passMobile", 390, 844, true);
       await cdp.send(
         "Emulation.setTouchEmulationEnabled",
@@ -3890,7 +3901,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       assert.ok(passMobileLobby.docW <= 391, "mobile pass lobby no horizontal overflow");
       await screenshot(passMobile.sessionId, "pass-play-mobile-lobby.png", 12000);
-      // Pin PASS2 to the old team houses so spawn RNG and White's triples stay deterministic.
+      // Pin PASS2 to split-level/mansion/neighborhood; room AAAAH seeds White's first character as Mort (triples).
       await evalJs(
         passMobile.sessionId,
         `(() => {
@@ -3902,7 +3913,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               t: "set_layouts",
               teamA: "split-level",
               teamB: "mansion",
-              central: "garden-maze",
+              central: "neighborhood",
             }),
           );
           core.removePlayer("cfg-pass2");
@@ -4418,7 +4429,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         `(() => {
           const core = window.__hoaHost.core();
           core.addPlayer("cfg-sky", "Cfg");
-          core.onMessage("cfg-sky", JSON.stringify({ t: "set_layouts", teamA: "floating-lots", teamB: "floating-lots", central: "teeter-pile" }));
+          core.onMessage("cfg-sky", JSON.stringify({ t: "set_layouts", teamA: "floating-lots", teamB: "floating-lots", central: "neighborhood" }));
           core.onMessage("cfg-sky", JSON.stringify({ t: "set_weapons", ids: ["skyrocket"] }));
           core.removePlayer("cfg-sky");
           window.__hoaHost.send({ t: "start_pass" });

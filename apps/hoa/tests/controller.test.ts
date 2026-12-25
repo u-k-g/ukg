@@ -65,7 +65,7 @@ test("reducer handles welcome, master, lobby, hud, pong and unknown snapshot", (
       { id: "p9", name: "Pat", team: 1, color: "#f67c2b", ai: false },
       { id: "p1", name: "Alex", team: 0, color: "#e5b800", ai: false },
     ],
-    layouts: { teamA: "mansion", teamB: "townhomes", central: "pump-well" },
+    layouts: { teamA: "mansion", teamB: "townhomes", central: "neighborhood" },
   });
   s = applyServerMessage(s, lobby);
   assert.equal(s.lobby?.mode, "bo3");
@@ -73,7 +73,7 @@ test("reducer handles welcome, master, lobby, hud, pong and unknown snapshot", (
   assert.equal(s.nickname, "Pat");
   assert.equal(s.scoreA, 2);
   assert.equal(s.scoreB, 1);
-  assert.equal(s.lobby?.layouts.central, "pump-well");
+  assert.equal(s.lobby?.layouts.central, "neighborhood");
 
   s = applyServerMessage(s, { t: "hud", timer: 12.4 });
   assert.equal(s.timer, 12.4);
@@ -238,10 +238,10 @@ test("layout cycling wraps within slot kinds", () => {
   assert.equal(cycleLayoutId("teamA", "mansion", "up"), "split-level");
   assert.equal(cycleLayoutId("teamA", "random", "right"), "split-level");
   assert.equal(cycleLayoutId("teamA", "random", "left"), "garden-court");
-  assert.equal(cycleLayoutId("central", "demolition-rig", "right"), "garden-maze");
-  assert.equal(cycleLayoutId("central", "garden-maze", "left"), "demolition-rig");
-  assert.equal(cycleLayoutId("central", "random", "right"), "garden-maze");
-  assert.equal(cycleLayoutId("central", "random", "left"), "demolition-rig");
+  assert.equal(cycleLayoutId("central", "neighborhood", "right"), "neighborhood");
+  assert.equal(cycleLayoutId("central", "neighborhood", "left"), "neighborhood");
+  assert.equal(cycleLayoutId("central", "random", "right"), "neighborhood");
+  assert.equal(cycleLayoutId("central", "random", "left"), "neighborhood");
   assert.equal(cycleLayoutId("teamB", "garden-court", "right"), "split-level");
   assert.equal(previewDirMsg("teamB", "left").t, "preview_layout");
 });

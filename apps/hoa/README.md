@@ -57,7 +57,7 @@ Original code, layouts, synthesized SFX, and OFL fonts only.
 | `scripts/`                        | Blood toolchain installer/bump/gate, WASM core builder, content/layout/audio generators + validators, build, test runner.                                                                          |
 | `tests/`                          | TS unit tests, Worker + HoaRoom tests (including real `workerd`), Node WASM ABI tests, real workerd + Chromium cloud E2E.                                                                          |
 | `scripts/blood-version.json`      | Single source of truth for the pinned Blood compiler version (**0.0.21**).                                                                                                                         |
-| `build.cjs`                       | Production build: content JSON, Vite client, 61 SFX WAVs, 14 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                    |
+| `build.cjs`                       | Production build: content JSON, Vite client, 61 SFX WAVs, 9 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                     |
 
 Canonical game content tables (characters, weapons, materials, bullet kinds,
 power-ups, layout metadata, character states, game SFX ids, modes, team names,
@@ -84,7 +84,7 @@ pnpm build:hoa
 
 - `index.html` and `play.html` plus hashed assets under `assets/`
 - 61 SFX WAVs in `audio/` (verified: no music/ambience)
-- 15 deterministic layouts in `layouts/` (`<id>.json` + `index.json`) and
+- 9 deterministic layouts in `layouts/` (`<id>.json` + `index.json`) and
   `layouts-bundle.json` mapping layout id to raw layout JSON for the WASM core
 - `game-core.wasm` (~607 KB, zero WASM imports), built with
   `blood build hoa.wasm_api --cdylib --target wasm32-unknown-unknown --symbols`
@@ -179,10 +179,11 @@ No separate host program or tunnel is used.
 
 ## Game rules and behavior notes
 
-- The WASM core uses one `Game` per room, seeded per room code, with all 14
-  real layouts loaded from `/layouts-bundle.json` and defaults
-  `random / random / random` for White house, Red house, and the middle
-  structure, re-rolled from the loaded pool every round.
+- The WASM core uses one `Game` per room, seeded per room code, with all 9
+  real layouts (8 team houses plus the neutral `neighborhood` middle structure)
+  loaded from `/layouts-bundle.json` and defaults `random / random / random`
+  for White house, Red house, and the middle structure, re-rolled from the
+  loaded pool every round.
 - Phone controllers send a stable per-tab `clientKey` in `hello`; the host
   keeps a `clientKey -> core player id` mapping (`welcome.id` matches
   `lobby.players[].id`), replies `welcome`, and sends current `lobby` / `view`.
@@ -206,7 +207,12 @@ No separate host program or tunnel is used.
   match returns to the lobby.
 - Teams are White (team 0) and Red (team 1) in both the normal and Blood Mode
   skins; Blood Mode uses a dark black/white/red palette and is purely visual.
-  The TV has an in-game Pause button and Escape toggle with Resume/Quit overlay.
+  The TV has an in-game Pause button and Escape toggle with Resume/Quit overlay,
+  and a fullscreen toggle button in the top-left corner on lobby, gameplay, and
+  Blood Mode screens.
+- Structures are loose stacked blocks and crates with no welded joints. Tall
+  layouts use substepped contact solving with position-level friction so they
+  settle and sleep before any shot is fired.
 - Simulation ticks run on a 16 ms timer (not `requestAnimationFrame`) while the
   renderer still draws on rAF, so hiding or occluding the TV tab does not freeze
   the match or lose the tick loop.
@@ -216,10 +222,10 @@ No separate host program or tunnel is used.
 - Audio: `generate-audio.cjs` synthesizes the 61 SFX WAVs into `dist/audio`;
   `verify-audio.cjs` checks the exact ID set, mono 16-bit 24 kHz PCM format,
   non-silence, peak limit, and absence of music/ambience files.
-- Layouts: `gen-layouts.cjs` writes the 14 canonical layouts and `index.json`;
-  `validate-layouts.cjs` validates schema, materials, block overlaps,
-  connectivity/anchors, spawn clearance, shields, trampoline paths, crates, and
-  the demolition rig.
+- Layouts: `gen-layouts.cjs` writes the 8 team layouts plus the neutral
+  `neighborhood` layout and `index.json`; `validate-layouts.cjs` validates
+  schema, materials, block overlaps, connectivity/anchors, spawn clearance,
+  shields, trampoline paths, and crates.
 
 ## Known limitations
 

@@ -89,7 +89,7 @@
     "flamingo": {
       "id": "flamingo",
       "name": "Flamingo Fling",
-      "desc": "Bounces, pops on 4th hit"
+      "desc": "Explodes every bounce; big boom on 4th"
     },
     "leafblower": {
       "id": "leafblower",
@@ -228,85 +228,55 @@
       "id": "split-level",
       "name": "Split-Level",
       "kind": "team",
-      "approxBlocks": 150
+      "approxBlocks": 139
     },
     {
       "id": "mansion",
       "name": "The McMansion",
       "kind": "team",
-      "approxBlocks": 160
+      "approxBlocks": 136
     },
     {
       "id": "condo-tower",
       "name": "Condo Tower",
       "kind": "team",
-      "approxBlocks": 210
+      "approxBlocks": 195
     },
     {
       "id": "townhomes",
       "name": "Townhomes Row",
       "kind": "team",
-      "approxBlocks": 155
+      "approxBlocks": 154
     },
     {
       "id": "floating-lots",
       "name": "Floating Lots",
       "kind": "team",
-      "approxBlocks": 160
+      "approxBlocks": 174
     },
     {
       "id": "club-gazebo",
       "name": "Clubhouse Gazebo",
       "kind": "team",
-      "approxBlocks": 135
+      "approxBlocks": 128
     },
     {
       "id": "prepper-bunker",
       "name": "Prepper Bunker",
       "kind": "team",
-      "approxBlocks": 185
+      "approxBlocks": 181
     },
     {
       "id": "garden-court",
       "name": "Garden Court",
       "kind": "team",
-      "approxBlocks": 150
+      "approxBlocks": 154
     },
     {
-      "id": "garden-maze",
-      "name": "Garden Maze",
+      "id": "neighborhood",
+      "name": "The Neighborhood",
       "kind": "neutral",
-      "approxBlocks": 35
-    },
-    {
-      "id": "trampoline-park",
-      "name": "Bounce Yard",
-      "kind": "neutral",
-      "approxBlocks": 30
-    },
-    {
-      "id": "pump-well",
-      "name": "Pump House Well",
-      "kind": "neutral",
-      "approxBlocks": 70
-    },
-    {
-      "id": "sky-rocks",
-      "name": "Sky Rocks",
-      "kind": "neutral",
-      "approxBlocks": 30
-    },
-    {
-      "id": "teeter-pile",
-      "name": "Junk Pile",
-      "kind": "neutral",
-      "approxBlocks": 35
-    },
-    {
-      "id": "demolition-rig",
-      "name": "Demolition Rig",
-      "kind": "special",
-      "approxBlocks": 12
+      "approxBlocks": 73
     }
   ],
   "charStates": [

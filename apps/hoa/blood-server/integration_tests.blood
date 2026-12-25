@@ -21,7 +21,7 @@ fn new_two_player_game(move layouts: Vec<Layout>, teamA: str, teamB: str, centra
 }
 
 fn check_team_layout(move layouts: Vec<Layout>, id: str, seed: u64) {
-    let g = new_two_player_game(move layouts, id, id, "trampoline-park", seed)
+    let g = new_two_player_game(move layouts, id, id, "neighborhood", seed)
     assert g.phase == PHASE_PLAYING
     assert g.teamLayouts[0] == id && g.teamLayouts[1] == id
     assert g.count_alive(0u64) == 6u64
@@ -44,11 +44,11 @@ fn check_team_layout(move layouts: Vec<Layout>, id: str, seed: u64) {
     }
 }
 
-test "real layouts: all 14 load from dist/layouts with canonical ids and kinds" {
+test "real layouts: all 9 load from dist/layouts with canonical ids and kinds" {
     provide { std.sys.Host } {
         let dir = layouts_dir()
         let layouts = load_layouts_dir(dir)?
-        assert layouts.len() == 14u64
+        assert layouts.len() == 9u64
         let teams: u64 = 0u64
         let neutrals: u64 = 0u64
         let specials: u64 = 0u64
@@ -59,8 +59,8 @@ test "real layouts: all 14 load from dist/layouts with canonical ids and kinds" 
             assert l.blocks.len() > 0u64
         }
         assert teams == 8u64
-        assert neutrals == 5u64
-        assert specials == 1u64
+        assert neutrals == 1u64
+        assert specials == 0u64
         assert find_layout(layouts, "split-level") >= 0i64
         assert find_layout(layouts, "mansion") >= 0i64
         assert find_layout(layouts, "condo-tower") >= 0i64
@@ -69,12 +69,9 @@ test "real layouts: all 14 load from dist/layouts with canonical ids and kinds" 
         assert find_layout(layouts, "club-gazebo") >= 0i64
         assert find_layout(layouts, "prepper-bunker") >= 0i64
         assert find_layout(layouts, "garden-court") >= 0i64
-        assert find_layout(layouts, "garden-maze") >= 0i64
-        assert find_layout(layouts, "trampoline-park") >= 0i64
-        assert find_layout(layouts, "pump-well") >= 0i64
-        assert find_layout(layouts, "sky-rocks") >= 0i64
-        assert find_layout(layouts, "teeter-pile") >= 0i64
-        assert find_layout(layouts, "demolition-rig") >= 0i64
+        assert find_layout(layouts, "neighborhood") >= 0i64
+        assert find_layout(layouts, "garden-maze") < 0i64
+        assert find_layout(layouts, "demolition-rig") < 0i64
     }
 }
 
@@ -97,10 +94,10 @@ test "random defaults resolve new team and central layouts across rounds" {
         let seenCentral: Vec<str> = []
         for _ in 0..40 {
             let c = g.resolve_layout("random", 1u64)
-            assert c.id != "random" && c.id != "driveway-ramp"
+            assert c.id == "neighborhood"
             if !seenCentral.contains(c.id) { seenCentral.push(c.id) }
         }
-        assert seenCentral.len() > 1u64
+        assert seenCentral.len() == 1u64
     }
 }
 
@@ -160,105 +157,18 @@ test "layout garden-court: 6 alive per team survive 600 unshot ticks" {
     }
 }
 
-test "neutral layouts: no unshot deaths with garden-maze and trampoline-park" {
+test "neutral layout: no unshot deaths with neighborhood" {
     provide { std.sys.Host } {
         let layouts = load_layouts_dir(layouts_dir())?
-        for cid in ["garden-maze", "trampoline-park"] {
-            let g = new_two_player_game(move layouts.clone(), "split-level", "mansion", cid, 610u64)
-            assert g.teamLayouts[0] == "split-level" && g.teamLayouts[1] == "mansion"
-            assert g.count_alive(0u64) == 6u64
-            assert g.count_alive(1u64) == 6u64
-            for _ in 0..300 {
-                g.tick()
-            }
-            assert g.count_alive(0u64) == 6u64
-            assert g.count_alive(1u64) == 6u64
-        }
-    }
-}
-
-test "real demolition-rig cart oscillates cleanly, leaves static rail blocks fixed, counts down and explodes" {
-    provide { std.sys.Host } {
-        let layouts = load_layouts_dir(layouts_dir())?
-        let g = new_two_player_game(move layouts.clone(), "split-level", "mansion", "demolition-rig", 777u64)
-        assert g.hasRig && g.rigActive
-        assert g.teamLayouts.len() == 2u64
-        let turns0 = g.rigTurns
-        assert turns0 >= 6u64 && turns0 <= 12u64
-        let cart = g.world.get(g.rigBid)
-        assert cart.alive && cart.role == ROLE_CART && cart.kinematic
-        assert (cart.flags & FLAG_CART) != 0u64
-        assert (cart.y - (ROOT_Y + 8.0)).abs() < 0.01
-        // record the initial transform of every static foundation piece in the central rig area
-        let staticIds: Vec<u32> = []
-        let staticX: Vec<f64> = []
-        let staticY: Vec<f64> = []
-        let staticAngle: Vec<f64> = []
-        for i in 0..g.world.bodies.len() {
-            let b = g.world.bodies[i]
-            if !b.alive { continue }
-            if b.role == ROLE_CART { continue }
-            if (b.flags & FLAG_RAIL) != 0u64 || (b.matIndex == 8u64 && b.x.abs() < 31.0 && b.y < ROOT_Y + 9.0) {
-                staticIds.push(b.id)
-                staticX.push(b.x)
-                staticY.push(b.y)
-                staticAngle.push(b.angle)
-            }
-        }
-        assert staticIds.len() >= 3u64
-        let minX = cart.x
-        let maxX = cart.x
-        let maxSpeed = 0.0
-        for _ in 0..600 {
+        let g = new_two_player_game(move layouts, "split-level", "mansion", "neighborhood", 610u64)
+        assert g.teamLayouts[0] == "split-level" && g.teamLayouts[1] == "mansion"
+        assert g.count_alive(0u64) == 6u64
+        assert g.count_alive(1u64) == 6u64
+        for _ in 0..300 {
             g.tick()
-            let c = g.world.get(g.rigBid)
-            assert c.alive
-            if c.x < minX { minX = c.x }
-            if c.x > maxX { maxX = c.x }
-            let sp = (c.vx * c.vx + c.vy * c.vy).sqrt()
-            if sp > maxSpeed { maxSpeed = sp }
         }
-        let sawHazard = g.snapshot_json().contains("\"hazardTurns\":{\"x\":")
-        assert minX <= -12.2 && minX >= -12.4
-        assert maxX >= 12.2 && maxX <= 12.4
-        assert maxSpeed > 5.5 && maxSpeed < 6.5
-        assert sawHazard
-        let cartEnd = g.world.get(g.rigBid)
-        assert (cartEnd.y - (ROOT_Y + 8.0)).abs() < 0.01
-        for i in 0..staticIds.len() {
-            let idx = g.world.find(staticIds[i])
-            assert idx >= 0
-            let b = g.world.bodies[idx.to_u64()]
-            assert b.alive
-            assert (b.x - staticX[i]).abs() < 0.0001
-            assert (b.y - staticY[i]).abs() < 0.0001
-            assert (b.angle - staticAngle[i]).abs() < 0.0001
-        }
-        // countdown decrements after each team turn and explodes at zero
-        for k in 0..(turns0 - 1u64) {
-            g.end_turn()
-            assert g.rigActive
-            assert g.rigTurns == turns0 - 1u64 - k
-            if g.phase != PHASE_PLAYING { break }
-        }
-        assert g.rigActive
-        g.fx.clear()
-        g.sounds.clear()
-        g.end_turn()
-        assert !g.rigActive
-        let boomFx = 0u64
-        let boomRadius = 0.0
-        for f in g.fx {
-            if f.kind == 1u64 && f.radius > 20.0 {
-                boomFx += 1u64
-                boomRadius = f.radius
-            }
-        }
-        assert boomFx == 1u64
-        assert boomRadius == 32.0
-        assert tk_has_sound(g, "demolition_boom")
-        assert g.snapshot_json().contains("\"hazardTurns\":null")
-        assert !g.world.get(g.rigBid).alive
+        assert g.count_alive(0u64) == 6u64
+        assert g.count_alive(1u64) == 6u64
     }
 }
 
@@ -326,15 +236,15 @@ test "real layouts settle within 20 ticks after Citation OOB and blocks sleep" {
         let ids: [str; 8] = ["split-level", "mansion", "condo-tower", "townhomes", "floating-lots", "club-gazebo", "prepper-bunker", "garden-court"]
         for id in ids {
             let layouts = load_layouts_dir(dir)?
-            check_settle_after_citation_oob(move layouts, id, "trampoline-park", 610u64)
+            check_settle_after_citation_oob(move layouts, id, "neighborhood", 610u64)
         }
     }
 }
 
-test "trampoline-park neutral layout blocks sleep and settles after Citation OOB" {
+test "neighborhood neutral layout blocks sleep and settles after Citation OOB" {
     provide { std.sys.Host } {
         let layouts = load_layouts_dir(layouts_dir())?
-        check_settle_after_citation_oob(move layouts, "split-level", "trampoline-park", 620u64)
+        check_settle_after_citation_oob(move layouts, "split-level", "neighborhood", 620u64)
     }
 }
 
@@ -383,7 +293,7 @@ test "real houses: shooting from deep inside White or Red at 20, 45, 70 deg and 
         for ai in 0..4u64 {
             // Team 0 (White) deep inside condo-tower shooting Leafblower
             let layoutsW = load_layouts_dir(dir)?
-            let gW = new_two_player_game(move layoutsW, "condo-tower", "split-level", "trampoline-park", 920u64 + ai)
+            let gW = new_two_player_game(move layoutsW, "condo-tower", "split-level", "neighborhood", 920u64 + ai)
             gW.tick_to_ready(200u64)
             assert gW.teams[0].zoneValid && gW.teams[1].zoneValid
             // Pick the lowest/deepest character inside White's house
@@ -419,7 +329,7 @@ test "real houses: shooting from deep inside White or Red at 20, 45, 70 deg and 
 
             // Team 1 (Red) deep inside condo-tower shooting Leafblower
             let layoutsR = load_layouts_dir(dir)?
-            let gR = new_two_player_game(move layoutsR, "split-level", "condo-tower", "trampoline-park", 940u64 + ai)
+            let gR = new_two_player_game(move layoutsR, "split-level", "condo-tower", "neighborhood", 940u64 + ai)
             gR.tick_to_ready(200u64)
             gR.end_turn()
             assert gR.activeTeam == 1u64

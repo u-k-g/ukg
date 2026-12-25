@@ -122,6 +122,7 @@ const menuOverlay = document.getElementById("menu-overlay") as HTMLDivElement | 
 const menuPassPlay = document.getElementById("menu-pass-play") as HTMLButtonElement | null;
 const menuSound = document.getElementById("menu-sound") as HTMLButtonElement | null;
 const menuClose = document.getElementById("menu-close") as HTMLButtonElement | null;
+const fullscreenBtn = document.getElementById("fullscreen-btn") as HTMLButtonElement | null;
 
 const fixtureName = getFixtureParam();
 const forcedBlood = getBloodParam();
@@ -847,6 +848,58 @@ menuClose?.addEventListener("click", (ev) => {
 menuOverlay?.addEventListener("click", (ev) => {
   if (ev.target === menuOverlay) closeMenu();
 });
+
+// ---------- Fullscreen toggle ----------
+
+function syncFullscreenUi(): void {
+  if (!fullscreenBtn) return;
+  const active = Boolean(document.fullscreenElement);
+  const canEnter = typeof document.documentElement.requestFullscreen === "function";
+  const canExit = typeof document.exitFullscreen === "function";
+  fullscreenBtn.textContent = active ? "EXIT FULLSCREEN" : "FULLSCREEN";
+  fullscreenBtn.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+  fullscreenBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  fullscreenBtn.disabled = active ? !canExit : !canEnter;
+}
+
+function runFullscreenAction(action: () => Promise<void> | void): void {
+  try {
+    const result = action();
+    if (result && typeof result.catch === "function") {
+      result.catch(() => {
+        syncFullscreenUi();
+      });
+    }
+  } catch {
+    syncFullscreenUi();
+  }
+}
+
+fullscreenBtn?.addEventListener("pointerdown", (ev) => {
+  ev.stopPropagation();
+});
+
+fullscreenBtn?.addEventListener("click", (ev) => {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (document.fullscreenElement) {
+    const exit = document.exitFullscreen;
+    if (typeof exit !== "function") return;
+    runFullscreenAction(() => exit.call(document));
+  } else {
+    const request = document.documentElement.requestFullscreen;
+    if (typeof request !== "function") return;
+    runFullscreenAction(() => request.call(document.documentElement));
+  }
+});
+
+fullscreenBtn?.addEventListener("keydown", (ev) => {
+  if (ev.code === "Space" || ev.key === " " || ev.key === "Enter") ev.stopPropagation();
+});
+
+syncFullscreenUi();
+document.addEventListener("fullscreenchange", syncFullscreenUi);
+document.addEventListener("fullscreenerror", syncFullscreenUi);
 
 // ---------- Audio UI ----------
 

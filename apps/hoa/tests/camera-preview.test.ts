@@ -289,14 +289,14 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   assert.equal(
     pickRandomPreviewId("central", {
       team: ["mansion"],
-      neutral: ["garden-maze", "pump-well"],
-      special: ["demolition-rig"],
+      neutral: ["neighborhood", "other-neutral"],
+      special: ["special-one"],
     }),
-    "garden-maze",
+    "neighborhood",
   );
   assert.equal(
-    pickRandomPreviewId("central", { neutral: [], special: ["demolition-rig"] }),
-    "demolition-rig",
+    pickRandomPreviewId("central", { neutral: [], special: ["special-one"] }),
+    "special-one",
   );
   assert.equal(pickRandomPreviewId("teamA", {}), null);
 
@@ -304,8 +304,8 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   const docs: Record<string, unknown> = {
     "/layouts/index.json": {
       team: ["split-level", "mansion"],
-      neutral: ["garden-maze"],
-      special: ["demolition-rig"],
+      neutral: ["neighborhood"],
+      special: [],
     },
     "/layouts/mansion.json": {
       id: "mansion",
@@ -320,9 +320,9 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
       kind: "team",
       blocks: [{ mat: "concrete", x: 0, y: 1, w: 3, h: 1, angle: 0, fixedToGround: true }],
     },
-    "/layouts/garden-maze.json": {
-      id: "garden-maze",
-      name: "Garden Maze",
+    "/layouts/neighborhood.json": {
+      id: "neighborhood",
+      name: "The Neighborhood",
       kind: "neutral",
       blocks: [{ mat: "foundation", x: 0, y: 0.5, w: 8, h: 1, angle: 0, fixedToGround: true }],
     },
@@ -347,20 +347,20 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   assert.deepEqual(calls, ["/layouts/mansion.json"]);
 
   const random = await loader.resolve(layouts, "central");
-  assert.equal(random.id, "garden-maze");
+  assert.equal(random.id, "neighborhood");
   assert.equal(random.random, true);
-  assert.equal(random.layout.id, "garden-maze");
+  assert.equal(random.layout.id, "neighborhood");
   assert.deepEqual(calls, [
     "/layouts/mansion.json",
     "/layouts/index.json",
-    "/layouts/garden-maze.json",
+    "/layouts/neighborhood.json",
   ]);
 
   await loader.resolve({ teamA: "split-level", teamB: "split-level", central: "random" }, "teamA");
   await loader.resolve(layouts, "central");
   // index is cached too; only split-level was newly fetched.
   assert.equal(calls.filter((u) => u === "/layouts/index.json").length, 1);
-  assert.equal(calls.filter((u) => u === "/layouts/garden-maze.json").length, 1);
+  assert.equal(calls.filter((u) => u === "/layouts/neighborhood.json").length, 1);
   assert.equal(calls.filter((u) => u === "/layouts/split-level.json").length, 1);
 
   const bad = new PreviewLoader(async () => new Response("missing", { status: 404 }));
@@ -370,7 +370,7 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
 });
 
 test("preview active only in lobby phase and layout rows map blocks", () => {
-  const layouts = { teamA: "mansion", teamB: "condo-tower", central: "garden-maze" };
+  const layouts = { teamA: "mansion", teamB: "condo-tower", central: "neighborhood" };
   assert.equal(activePreviewSlot(lobbyWithPreview("teamA", layouts)), "teamA");
   assert.equal(activePreviewSlot(lobbyWithPreview(null, layouts)), null);
   assert.equal(activePreviewSlot(lobbyWithPreview("teamA", layouts, "playing")), null);

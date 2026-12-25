@@ -2501,6 +2501,51 @@ body:not(.in-game) #sound-badge {
   display: none !important;
 }
 
+/* ---------- Fullscreen toggle ---------- */
+
+#fullscreen-btn {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  left: calc(14px + env(safe-area-inset-left));
+  right: auto;
+  bottom: auto;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  font-size: 14px;
+  padding: 7px 13px;
+  white-space: nowrap;
+}
+
+#fullscreen-btn:focus-visible {
+  outline: 3px solid var(--yellow);
+  outline-offset: 3px;
+}
+
+#fullscreen-btn[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+body:not(.in-game) #fullscreen-btn,
+body.in-game #fullscreen-btn {
+  display: inline-flex !important;
+}
+
+body.blood-mode #fullscreen-btn {
+  border: 1.5px solid #dc1f3a;
+  border-radius: 4px;
+  background: #0e0e0e;
+  color: #e3e1dd;
+  box-shadow: 0 3px 0 #2a0a10;
+}
+
+body.blood-mode #fullscreen-btn:focus-visible {
+  outline-color: #ff4057;
+}
+
 /* ---------- Passive lobby menu + pass & play ---------- */
 
 #lobby-menu-btn {
@@ -2587,6 +2632,14 @@ body.blood-mode .menu-title {
   #lobby-menu-btn {
     top: calc(8px + env(safe-area-inset-top));
     right: calc(8px + env(safe-area-inset-right));
+    font-size: 13px;
+    padding: 6px 10px;
+  }
+
+  #fullscreen-btn {
+    top: calc(8px + env(safe-area-inset-top));
+    left: calc(8px + env(safe-area-inset-left));
+    min-height: 34px;
     font-size: 13px;
     padding: 6px 10px;
   }

@@ -222,12 +222,12 @@ test "lobby json schema and lobby state transitions" {
     if c2b.get_field("previewSlot")? is .Some(ps) {
         assert ps.kind()? is .Null
     }
-    g.set_layouts_selection("mansion", "mansion", "garden-maze")
+    g.set_layouts_selection("mansion", "mansion", "neighborhood")
     let c3 = std.json.Cursor.new(g.lobby_json())
     let lays = c3.field("layouts")?
     assert lays.str_or("teamA", "")? == "mansion"
     assert lays.str_or("teamB", "")? == "mansion"
-    assert lays.str_or("central", "")? == "garden-maze"
+    assert lays.str_or("central", "")? == "neighborhood"
     let c3p = std.json.Cursor.new(g.lobby_json())
     assert c3p.bool_or("passPlay", true)? == false
     g.start_game("p1")

@@ -15,7 +15,7 @@ priv fn live_has_kind(g: Game, kind: u64) -> bool {
     false
 }
 
-test "weapon flamingo unboosted bounces do not explode until fourth contact" {
+test "weapon flamingo explodes every bounce and big boom on fourth contact" {
     let g = tk_arena(11u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
@@ -46,20 +46,24 @@ test "weapon flamingo unboosted bounces do not explode until fourth contact" {
     }
     assert g.subphase != SUB_FLIGHT
     assert bounces == 3u64
-    assert bounceBooms == 0u64
+    assert bounceBooms == 3u64
     assert finalBooms == 1u64
-    assert booms == 1u64
+    assert booms == 4u64
     assert boomRadius == 10.0
+    assert COW_BOUNCE_BLAST_DAMAGE == 70.0
+    assert FLAMINGO_BIG_BOOM_RADIUS == 10.0
+    assert FLAMINGO_BIG_BOOM_FORCE == 8500.0
+    assert FLAMINGO_BIG_BOOM_DAMAGE == 180.0
 }
 
-test "weapon flamingo boosted bounces trigger force 4000 mini explosions" {
+test "weapon flamingo boosted bounce blasts enlarge to radius 7" {
     let g = tk_arena(111u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
     g.teams[0].boost = true
     assert g.fire_active(25.0, 0.25)
     let booms = 0u64
-    let miniBlasts = 0u64
+    let boostedBlasts = 0u64
     let finalBlasts = 0u64
     let i = 0u64
     while i < 900u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
@@ -67,15 +71,78 @@ test "weapon flamingo boosted bounces trigger force 4000 mini explosions" {
         i += 1u64
         for s in g.sounds { if s.id == "flamingo_boom" { booms += 1u64 } }
         for f in g.fx {
-            if f.kind == 1u64 && f.radius == COW_BOUNCE_BLAST_RADIUS { miniBlasts += 1u64 }
-            if f.kind == 1u64 && f.radius > COW_BOUNCE_BLAST_RADIUS { finalBlasts += 1u64 }
+            if f.kind == 1u64 && f.radius == COW_BOUNCE_BOOSTED_BLAST_RADIUS { boostedBlasts += 1u64 }
+            if f.kind == 1u64 && f.radius == FLAMINGO_BIG_BOOM_RADIUS { finalBlasts += 1u64 }
         }
         g.sounds.clear()
         g.fx.clear()
     }
-    assert miniBlasts == 3u64
+    assert boostedBlasts == 3u64
     assert finalBlasts == 1u64
     assert booms == 4u64
+    assert COW_BOUNCE_BOOSTED_BLAST_RADIUS == 7.0
+    assert COW_BOUNCE_BOOSTED_BLAST_FORCE == 5500.0
+    assert COW_BOUNCE_BOOSTED_BLAST_DAMAGE == 110.0
+}
+
+test "weapon flamingo bounce blasts damage nearby blocks each contact and big boom on fourth" {
+    // Unboosted first three contacts blast for 70 damage at center; fourth pops for 180.
+    let g = tk_arena(112u64)
+    tk_only_shooter(mut g)
+    g.bullets = []
+    let block = g.world.spawn(tk_static_block(0.0, -30.0, 4.0, 4.0, 7u64))
+    let bid = spawn_projectile_body(mut g, BK_FLAMINGO, 0.0, -30.0, 0.0, 0.0, 0i64, 0.0)
+    let bi = g.new_bullet(BK_FLAMINGO, bid, 0u64, 0u64, 0u64, false, true, 1.0)
+    g.subphase = SUB_FLIGHT
+    for n in 1..=3u64 {
+        g.bullets[bi].timer = 0.0
+        g.fx.clear()
+        on_bullet_contact(mut g, bi, block, 0.0, 1.0, 0.0, -30.0, 10.0)
+        assert g.bullets[bi].bid != 0u32
+        assert g.bullets[bi].bounces == n
+        let expected = 5000000.0 - 70.0 * n.to_f64()
+        assert (g.world.get(block).hp - expected).abs() < 0.001
+        let blastR = 0.0
+        for f in g.fx { if f.kind == 1u64 { blastR = f.radius } }
+        assert (blastR - COW_BOUNCE_BLAST_RADIUS).abs() < 0.001
+    }
+    g.bullets[bi].timer = 0.0
+    g.fx.clear()
+    on_bullet_contact(mut g, bi, block, 0.0, 1.0, 0.0, -30.0, 10.0)
+    assert g.bullets[bi].bid == 0u32
+    assert (g.world.get(block).hp - (5000000.0 - 70.0 * 3.0 - 180.0)).abs() < 0.001
+    let finalR = 0.0
+    for f in g.fx { if f.kind == 1u64 { finalR = f.radius } }
+    assert (finalR - FLAMINGO_BIG_BOOM_RADIUS).abs() < 0.001
+
+    // Boosted first three contacts blast for 110 damage at center; fourth still pops for 180.
+    let g2 = tk_arena(113u64)
+    tk_only_shooter(mut g2)
+    g2.bullets = []
+    let block2 = g2.world.spawn(tk_static_block(0.0, -30.0, 4.0, 4.0, 7u64))
+    let bid2 = spawn_projectile_body(mut g2, BK_FLAMINGO, 0.0, -30.0, 0.0, 0.0, 0i64, 0.0)
+    let bi2 = g2.new_bullet(BK_FLAMINGO, bid2, 0u64, 0u64, 0u64, true, true, 1.0)
+    g2.subphase = SUB_FLIGHT
+    for n in 1..=3u64 {
+        g2.bullets[bi2].timer = 0.0
+        g2.fx.clear()
+        on_bullet_contact(mut g2, bi2, block2, 0.0, 1.0, 0.0, -30.0, 10.0)
+        assert g2.bullets[bi2].bid != 0u32
+        assert g2.bullets[bi2].bounces == n
+        let expected = 5000000.0 - 110.0 * n.to_f64()
+        assert (g2.world.get(block2).hp - expected).abs() < 0.001
+        let blastR = 0.0
+        for f in g2.fx { if f.kind == 1u64 { blastR = f.radius } }
+        assert (blastR - COW_BOUNCE_BOOSTED_BLAST_RADIUS).abs() < 0.001
+    }
+    g2.bullets[bi2].timer = 0.0
+    g2.fx.clear()
+    on_bullet_contact(mut g2, bi2, block2, 0.0, 1.0, 0.0, -30.0, 10.0)
+    assert g2.bullets[bi2].bid == 0u32
+    assert (g2.world.get(block2).hp - (5000000.0 - 110.0 * 3.0 - 180.0)).abs() < 0.001
+    let finalR2 = 0.0
+    for f in g2.fx { if f.kind == 1u64 { finalR2 = f.radius } }
+    assert (finalR2 - FLAMINGO_BIG_BOOM_RADIUS).abs() < 0.001
 }
 
 test "weapon flamingo resting contact does not chain bounce explosions" {
@@ -1128,15 +1195,20 @@ test "flamingo stall cap detonates cleanly after bouncing if speed stays below 1
     // Give it 1 bounce already and slow rolling speed (< 1.5)
     g.bullets[bi].bounces = 1u64
     let booms = 0u64
+    let bigBooms = 0u64
     let ticks = 0u64
     while ticks < 100u64 && g.bullets.len() > 0u64 {
         g.tick()
         ticks += 1u64
         for s in g.sounds { if s.id == "flamingo_boom" { booms += 1u64 } }
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius == FLAMINGO_BIG_BOOM_RADIUS { bigBooms += 1u64 }
+        }
         g.sounds.clear()
         g.fx.clear()
     }
-    assert booms == 1u64
+    assert booms >= 1u64
+    assert bigBooms == 1u64
     assert g.bullets.len() == 0u64
     // Detonates right around 1.2s (61 ticks), well before 15s TTL
     assert ticks >= 55u64 && ticks <= 75u64
@@ -1167,14 +1239,17 @@ test "flamingo final boom triggers settle promptly" {
     tk_set_weapon(mut g, 0u64, 0u64)
     assert g.fire_active(25.0, 0.25)
     let boomed = false
+    let bigBooms = 0u64
     let afterBoom = 0u64
     let i = 0u64
     while i < 400u64 && g.phase == PHASE_PLAYING && g.subphase == SUB_FLIGHT {
         g.tick()
         i += 1u64
-        if tk_has_sound(g, "flamingo_boom") {
-            assert !boomed
-            boomed = true
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius == FLAMINGO_BIG_BOOM_RADIUS {
+                bigBooms += 1u64
+                boomed = true
+            }
         }
         g.sounds.clear()
         g.fx.clear()
@@ -1182,6 +1257,7 @@ test "flamingo final boom triggers settle promptly" {
         if boomed && g.subphase == SUB_SETTLE { break }
     }
     assert boomed
+    assert bigBooms == 1u64
     assert g.subphase == SUB_SETTLE
     assert afterBoom <= 20u64
     assert g.bullets.len() == 0u64

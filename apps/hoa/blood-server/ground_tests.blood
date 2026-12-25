@@ -151,7 +151,7 @@ test "projectiles bounce and explode on arena ground; preview clips at ground" {
         g2.fx.clear()
     }
     assert bounces >= 3u64
-    assert pops == 1u64
+    assert pops == 4u64
     assert g2.bullets.len() == 0u64
     // pure ballistic preview does not clip at the arena ground; it keeps full dots
     let g3 = gt_base_game(4105u64, [])

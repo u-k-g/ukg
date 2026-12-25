@@ -27,6 +27,13 @@ pub const SKYROCKET_LOOP_SPEED_FACTOR: f64 = 0.5
 pub const SKYROCKET_LOOP_TURN_DEG: f64 = 180.0
 pub const COW_BOUNCE_BLAST_RADIUS: f64 = 5.0
 pub const COW_BOUNCE_BLAST_FORCE: f64 = 4000.0
+pub const COW_BOUNCE_BLAST_DAMAGE: f64 = 70.0
+pub const COW_BOUNCE_BOOSTED_BLAST_RADIUS: f64 = 7.0
+pub const COW_BOUNCE_BOOSTED_BLAST_FORCE: f64 = 5500.0
+pub const COW_BOUNCE_BOOSTED_BLAST_DAMAGE: f64 = 110.0
+pub const FLAMINGO_BIG_BOOM_RADIUS: f64 = 10.0
+pub const FLAMINGO_BIG_BOOM_FORCE: f64 = 8500.0
+pub const FLAMINGO_BIG_BOOM_DAMAGE: f64 = 180.0
 pub const TRIPLE_MINI_FORCE: f64 = 80.0
 pub const TRIPLE_SPREAD_STEP_DEG: f64 = 15.0
 pub const GRANOLA_MINI_FORCE: f64 = 25.0
@@ -35,8 +42,8 @@ pub const DRONE_DISTANCE: f64 = 45.0
 pub const DRONE_PATROL_SPEED: f64 = 22.0
 pub const MAX_CHARS_PER_TEAM: u64 = 6
 pub const PHYSICS_DT: f64 = 0.02
-pub const PHYSICS_SUBSTEPS: u64 = 4
-pub const SOLVER_ITERS: u64 = 6
+pub const PHYSICS_SUBSTEPS: u64 = 8
+pub const SOLVER_ITERS: u64 = 8
 pub const MAX_SETTLE_SECONDS: f64 = 3.0
 pub const EXPLOSION_RAYS: u64 = 72
 pub const CHAR_BLAST_KILL_DAMAGE: f64 = 20.0
@@ -321,7 +328,7 @@ pub const WEAPON_SELFLAUNCH: u64 = 9
 
 pub fn weapon_def(i: u64) -> WeaponDef {
     match i {
-        0u64 => WeaponDef { index: 0, id: "flamingo", name: "Flamingo Fling", desc: "Bounces, pops on 4th hit", bulletKind: 0, family: "flamingo", minPower: 0.0, maxPower: 80.0, torque: 35.0, dots: 20, predTime: 1.0, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
+        0u64 => WeaponDef { index: 0, id: "flamingo", name: "Flamingo Fling", desc: "Explodes every bounce; big boom on 4th", bulletKind: 0, family: "flamingo", minPower: 0.0, maxPower: 80.0, torque: 35.0, dots: 20, predTime: 1.0, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
         1u64 => WeaponDef { index: 1, id: "leafblower", name: "Leaf Blower Blast", desc: "Blast pod explodes on impact", bulletKind: 1, family: "leafblower", minPower: 0.0, maxPower: 80.0, torque: 0.0, dots: 20, predTime: 0.85, fingerOffset: 6.5, needsAction: false, maxTaps: 0 },
         2u64 => WeaponDef { index: 2, id: "boulder", name: "Mulch Boulder", desc: "Heavy boulder, smashes blocks", bulletKind: 2, family: "boulder", minPower: 0.0, maxPower: 100.0, torque: 10.0, dots: 20, predTime: 0.8, fingerOffset: 3.5, needsAction: false, maxTaps: 0 },
         3u64 => WeaponDef { index: 3, id: "citation", name: "Violation Notice", desc: "Pierces walls", bulletKind: 3, family: "citation", minPower: 74.0, maxPower: 75.0, torque: 0.0, dots: 20, predTime: 1.3, fingerOffset: 9.75, needsAction: false, maxTaps: 0 },
@@ -405,7 +412,7 @@ pub struct BulletDef {
 
 pub fn bullet_def(k: u64) -> BulletDef {
     match k {
-        0u64 => BulletDef { kind: 0, id: "flamingo", family: "flamingo", soundBoom: "flamingo_boom", mass: 0.25, gravityScale: 3.0, linDrag: 0.1, angDrag: 0.2, shape: SHAPE_CIRCLE, w: 1.17, h: 1.17, friction: 0.05, restitution: 0.95, radius: 10.0, force: 8500.0, centerDamage: 180.0, hitPoints: 0.0, maxBounces: 3, ttl: 15.0, sensor: false, explodesOnImpact: false },
+        0u64 => BulletDef { kind: 0, id: "flamingo", family: "flamingo", soundBoom: "flamingo_boom", mass: 0.25, gravityScale: 3.0, linDrag: 0.1, angDrag: 0.2, shape: SHAPE_CIRCLE, w: 1.17, h: 1.17, friction: 0.05, restitution: 0.95, radius: FLAMINGO_BIG_BOOM_RADIUS, force: FLAMINGO_BIG_BOOM_FORCE, centerDamage: FLAMINGO_BIG_BOOM_DAMAGE, hitPoints: 0.0, maxBounces: 3, ttl: 15.0, sensor: false, explodesOnImpact: false },
         1u64 => BulletDef { kind: 1, id: "leafblower", family: "leafblower", soundBoom: "leafblower_boom", mass: 6.0, gravityScale: 3.0, linDrag: 0.05, angDrag: 0.05, shape: SHAPE_BOX, w: 4.1, h: 1.24, friction: 1.0, restitution: 0.0, radius: 7.0, force: 7500.0, centerDamage: 160.0, hitPoints: 0.0, maxBounces: 0, ttl: 0.0, sensor: false, explodesOnImpact: true },
         2u64 => BulletDef { kind: 2, id: "boulder", family: "boulder", soundBoom: "boulder_hit", mass: 4.5, gravityScale: 3.3, linDrag: 0.1, angDrag: 5.0, shape: SHAPE_CIRCLE, w: 1.54, h: 1.54, friction: 0.7, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 500.0, maxBounces: -1, ttl: 12.0, sensor: true, explodesOnImpact: false },
         3u64 => BulletDef { kind: 3, id: "citation", family: "citation", soundBoom: "citation_hit", mass: 0.2, gravityScale: 0.05, linDrag: 0.0, angDrag: 0.0, shape: SHAPE_BOX, w: 2.5, h: 0.29, friction: 1.0, restitution: 0.0, radius: 0.0, force: 0.0, centerDamage: 0.0, hitPoints: 100000.0, maxBounces: -1, ttl: 6.4, sensor: true, explodesOnImpact: false },
@@ -489,20 +496,15 @@ pub fn layout_kind_name(k: u64) -> str {
 
 pub fn layout_meta_list() -> Vec<LayoutMeta> {
     let v: Vec<LayoutMeta> = []
-    v.push(LayoutMeta { id: "split-level", name: "Split-Level", kind: 0, approxBlocks: 150 })
-    v.push(LayoutMeta { id: "mansion", name: "The McMansion", kind: 0, approxBlocks: 160 })
-    v.push(LayoutMeta { id: "condo-tower", name: "Condo Tower", kind: 0, approxBlocks: 210 })
-    v.push(LayoutMeta { id: "townhomes", name: "Townhomes Row", kind: 0, approxBlocks: 155 })
-    v.push(LayoutMeta { id: "floating-lots", name: "Floating Lots", kind: 0, approxBlocks: 160 })
-    v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0, approxBlocks: 135 })
-    v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0, approxBlocks: 185 })
-    v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0, approxBlocks: 150 })
-    v.push(LayoutMeta { id: "garden-maze", name: "Garden Maze", kind: 1, approxBlocks: 35 })
-    v.push(LayoutMeta { id: "trampoline-park", name: "Bounce Yard", kind: 1, approxBlocks: 30 })
-    v.push(LayoutMeta { id: "pump-well", name: "Pump House Well", kind: 1, approxBlocks: 70 })
-    v.push(LayoutMeta { id: "sky-rocks", name: "Sky Rocks", kind: 1, approxBlocks: 30 })
-    v.push(LayoutMeta { id: "teeter-pile", name: "Junk Pile", kind: 1, approxBlocks: 35 })
-    v.push(LayoutMeta { id: "demolition-rig", name: "Demolition Rig", kind: 2, approxBlocks: 12 })
+    v.push(LayoutMeta { id: "split-level", name: "Split-Level", kind: 0, approxBlocks: 139 })
+    v.push(LayoutMeta { id: "mansion", name: "The McMansion", kind: 0, approxBlocks: 136 })
+    v.push(LayoutMeta { id: "condo-tower", name: "Condo Tower", kind: 0, approxBlocks: 195 })
+    v.push(LayoutMeta { id: "townhomes", name: "Townhomes Row", kind: 0, approxBlocks: 154 })
+    v.push(LayoutMeta { id: "floating-lots", name: "Floating Lots", kind: 0, approxBlocks: 174 })
+    v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0, approxBlocks: 128 })
+    v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0, approxBlocks: 181 })
+    v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0, approxBlocks: 154 })
+    v.push(LayoutMeta { id: "neighborhood", name: "The Neighborhood", kind: 1, approxBlocks: 73 })
     v
 }
 

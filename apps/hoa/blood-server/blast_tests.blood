@@ -48,83 +48,23 @@ test "character behind wall is shielded from blast; open character dies; rim is 
     assert g.count_alive(1u64) == 0u64
 }
 
-test "explosion snaps joints of a nearby structure and knocks blocks" {
-    let w = world_new()
-    let _floor = w.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
-    let ids: Vec<u32> = []
-    // five joined lumber blocks in a row resting on the floor
-    for i in 0..5u64 {
-        let x = -4.0 + i.to_f64() * 2.0
-        ids.push(w.spawn(Body { x, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true }))
-    }
-    for i in 0..5u64 {
-        let ia = w.find(ids[i]).to_u64()
-        if i > 0u64 {
-            let ib = w.find(ids[i - 1u64]).to_u64()
-            let _ = w.add_joint(ia, ib, -4.0 + i.to_f64() * 2.0 - 1.0, 1.0, 900.0)
-        }
-    }
-    for _ in 0..40 { w.step(0.02) }
-    let before = w.joints.len()
-    let _ = before
-    // blast next to left-most block with huge force
-    let g = game_new(1u64)
-    // emulate explosion on the physics world directly using a game world swap
-    let g2 = tk_arena(53u64)
-    g2.world = world_new()
-    g2.bullets = []
-    let floor = g2.world.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
-    let ids2: Vec<u32> = []
-    for i in 0..5u64 {
-        let x = -4.0 + i.to_f64() * 2.0
-        ids2.push(g2.world.spawn(Body { x, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 800.0, maxHp: 800.0, rayBlock: true }))
-    }
-    for i in 0..5u64 {
-        let ia = g2.world.find(ids2[i]).to_u64()
-        if i > 0u64 {
-            let ib = g2.world.find(ids2[i - 1u64]).to_u64()
-            let _ = g2.world.add_joint(ia, ib, -4.0 + i.to_f64() * 2.0 - 1.0, 1.0, 900.0)
-        }
-    }
-    for _ in 0..50 { g2.world.step(0.02) }
-    assert g2.world.joints.len() == 4u64
-    let x0 = g2.world.get(ids2[0]).x
-    g2.explode(-6.0, 1.0, 10.0, 9500.0, 50.0, 0i64, "skyrocket_boom", false)
-    let _ = floor
-    let broken = false
-    for _ in 0..10 {
-        g2.world.step(0.02)
-        for j in g2.world.joints { if !j.alive { broken = true } }
-    }
-    assert broken
-    let _ = x0
-    let _ = g
-    // blocks are knocked away from the blast
-    let b0 = g2.world.get(ids2[0])
-    assert b0.alive
-    assert b0.vx > 0.5
-}
-
 priv fn pstatic_blast(x: f64, y: f64, w: f64, h: f64) -> Body {
     Body { x, y, w, h, shape: SHAPE_BOX, flags: FLAG_STATIC, kinematic: true, invMass: 0.0, friction: 0.6, role: ROLE_BLOCK, rayBlock: true, invulnerable: true, matIndex: 8, hp: 5000000.0, maxHp: 5000000.0 }
 }
 
-test "removing floor block detaches joints and unsupported blocks fall" {
+test "removing support block lets the loose block above fall" {
     let g = tk_arena(54u64)
     g.world = world_new()
     let floor = g.world.spawn(pstatic_blast(0.0, -1.0, 80.0, 2.0))
     let pillar = g.world.spawn(Body { x: 0.0, y: 1.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true })
     let top = g.world.spawn(Body { x: 0.0, y: 3.0, w: 2.0, h: 2.0, shape: SHAPE_BOX, mass: 3.0, gravityScale: 1.0, linDrag: 0.05, angDrag: 0.07, friction: 0.7, role: ROLE_BLOCK, matIndex: 3, hp: 80.0, maxHp: 80.0, rayBlock: true })
     let pi = g.world.find(pillar).to_u64()
-    let ti = g.world.find(top).to_u64()
-    let _ = g.world.add_joint(pi, ti, 0.0, 2.0, 900.0)
     for _ in 0..100 { g.world.step(0.02) }
     let yTop0 = g.world.get(top).y
     assert (yTop0 - 3.0).abs() < 0.05
-    // destroy the pillar block (non-invulnerable) -> joints attached to it must vanish
+    // destroy the support block -> the loose block above must drop
     let destroyed = g.apply_damage_idx(pi, 500.0, 0i64)
     assert destroyed
-    assert g.world.joints[0].alive == false || g.world.joints.len() == 0u64
     for _ in 0..150 { g.world.step(0.02) }
     g.world.compact()
     let yTop1 = g.world.get(top).y

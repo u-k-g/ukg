@@ -209,11 +209,7 @@ function loadLayoutBundle() {
     const id = name.slice(0, -".json".length);
     bundle[id] = fs.readFileSync(path.join(OPTS.layoutsDir, name), "utf8");
   }
-  assert.equal(
-    Object.keys(bundle).length,
-    14,
-    `expected 14 layout JSON files in ${OPTS.layoutsDir}`,
-  );
+  assert.equal(Object.keys(bundle).length, 9, `expected 9 layout JSON files in ${OPTS.layoutsDir}`);
   return bundle;
 }
 
@@ -223,7 +219,7 @@ function setupMatch(seed, room = "TEST") {
   const h = createGame(seed);
   configureGame(h, { room, publicOrigin: "https://hoa.ukg.one", lanOrigin: "https://hoa.ukg.one" });
   const loaded = loadLayouts(h, layoutBundle);
-  assert.equal(loaded, 14, `hoa_load_layouts returned ${loaded}`);
+  assert.equal(loaded, 9, `hoa_load_layouts returned ${loaded}`);
   addPlayer(h, "p1", "P1");
   addPlayer(h, "p2", "P2");
   assert.equal(onMessage(h, "p1", { t: "join_team", team: 0 }), "");

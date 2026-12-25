@@ -327,8 +327,8 @@ test "protocol message handler: lobby config weapons layouts preview and aim flo
     g.on_message("p0", "{\"t\":\"set_weapons\",\"ids\":[\"skyrocket\",\"flamingo\",\"bogus\"]}")
     assert g.allowedWeapons.len() == 2u64 && g.allowedWeapons[0] == 0u64 && g.allowedWeapons[1] == 4u64
     // layouts
-    g.on_message("p0", "{\"t\":\"set_layouts\",\"teamA\":\"mansion\",\"central\":\"garden-maze\"}")
-    assert g.layoutTeamA == "mansion" && g.layoutCentral == "garden-maze" && g.layoutTeamB == "test-tower"
+    g.on_message("p0", "{\"t\":\"set_layouts\",\"teamA\":\"mansion\",\"central\":\"neighborhood\"}")
+    assert g.layoutTeamA == "mansion" && g.layoutCentral == "neighborhood" && g.layoutTeamB == "test-tower"
     let beforeSlot = g.layoutTeamA.clone()
     g.on_message("p0", "{\"t\":\"preview_layout\",\"slot\":\"teamA\",\"dir\":\"right\"}")
     assert g.previewSlot == "teamA"

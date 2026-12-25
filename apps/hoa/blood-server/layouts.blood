@@ -14,6 +14,7 @@ pub struct LayoutBlock {
     pub h: f64 = 1.0
     pub angle: f64 = 0.0
     pub fixed: bool = false
+    pub collideGroup: u64 = 0
 }
 
 pub struct LayoutSpawn {
@@ -85,6 +86,7 @@ pub fn parse_layout_json(text: str) -> Layout fails { std.json.Bad } {
             h: el.f64_or("h", 1.0)?,
             angle: el.f64_or("angle", 0.0)?,
             fixed: el.bool_or("fixedToGround", false)?,
+            collideGroup: el.u64_or("collideGroup", 0u64)?,
         })
     }
     let spOpt = c.get_field("spawnPoints")?

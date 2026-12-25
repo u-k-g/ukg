@@ -81,7 +81,7 @@ test("generated content matches canonical Blood tables", () => {
   assert.deepEqual(content.weapons.flamingo, {
     id: "flamingo",
     name: "Flamingo Fling",
-    desc: "Bounces, pops on 4th hit",
+    desc: "Explodes every bounce; big boom on 4th",
   });
   assert.deepEqual(content.weapons.selflaunch, {
     id: "selflaunch",
@@ -160,20 +160,15 @@ test("generated content matches canonical Blood tables", () => {
   assert.deepEqual(
     content.layouts.map((l) => [l.id, l.name, l.kind, l.approxBlocks]),
     [
-      ["split-level", "Split-Level", "team", 150],
-      ["mansion", "The McMansion", "team", 160],
-      ["condo-tower", "Condo Tower", "team", 210],
-      ["townhomes", "Townhomes Row", "team", 155],
-      ["floating-lots", "Floating Lots", "team", 160],
-      ["club-gazebo", "Clubhouse Gazebo", "team", 135],
-      ["prepper-bunker", "Prepper Bunker", "team", 185],
-      ["garden-court", "Garden Court", "team", 150],
-      ["garden-maze", "Garden Maze", "neutral", 35],
-      ["trampoline-park", "Bounce Yard", "neutral", 30],
-      ["pump-well", "Pump House Well", "neutral", 70],
-      ["sky-rocks", "Sky Rocks", "neutral", 30],
-      ["teeter-pile", "Junk Pile", "neutral", 35],
-      ["demolition-rig", "Demolition Rig", "special", 12],
+      ["split-level", "Split-Level", "team", 139],
+      ["mansion", "The McMansion", "team", 136],
+      ["condo-tower", "Condo Tower", "team", 195],
+      ["townhomes", "Townhomes Row", "team", 154],
+      ["floating-lots", "Floating Lots", "team", 174],
+      ["club-gazebo", "Clubhouse Gazebo", "team", 128],
+      ["prepper-bunker", "Prepper Bunker", "team", 181],
+      ["garden-court", "Garden Court", "team", 154],
+      ["neighborhood", "The Neighborhood", "neutral", 73],
     ],
   );
 
@@ -246,13 +241,14 @@ test("protocol exports derive from generated content with unchanged values and o
   assert.deepEqual(LAYOUT_TEAM_IDS, expectedTeams);
   assert.equal(LAYOUT_TEAM_IDS.length, 8);
   assert.deepEqual(LAYOUT_NEUTRAL_IDS, expectedNeutral);
-  assert.equal(LAYOUT_NEUTRAL_IDS.length, 5);
+  assert.equal(LAYOUT_NEUTRAL_IDS.length, 1);
+  assert.deepEqual(LAYOUT_NEUTRAL_IDS, ["neighborhood"]);
   assert.equal(layoutName("driveway-ramp"), "driveway-ramp");
-  assert.deepEqual(LAYOUT_CENTRAL_IDS, [...expectedNeutral, "demolition-rig"]);
+  assert.deepEqual(LAYOUT_CENTRAL_IDS, expectedNeutral);
 
   assert.equal(weaponName("flamingo"), "Flamingo Fling");
   assert.equal(weaponName("missing"), "missing");
-  assert.equal(weaponDesc("flamingo"), "Bounces, pops on 4th hit");
+  assert.equal(weaponDesc("flamingo"), "Explodes every bounce; big boom on 4th");
   assert.equal(weaponDesc("missing"), "");
   assert.equal(layoutName("random"), "Random");
   assert.equal(layoutName("mansion"), "The McMansion");

@@ -1,8 +1,8 @@
 namespace hoa
 
 // Steady-state tick allocation budget. Warm the match for 200 ticks first so
-// layout joints, broadphase scratch Vecs and the World.idToIndex Map settle,
-// then require the next tick to reuse buffers and allocate nothing.
+// broadphase scratch Vecs and the World.idToIndex Map settle, then require the
+// next tick to reuse buffers and allocate nothing.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn budget_warmed_tick(mut g: Game) {
     g.tick()
