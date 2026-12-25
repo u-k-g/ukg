@@ -145,7 +145,6 @@ pub struct Game {
     pub activeChar: u64 = 0
     pub activePlayerId: str = ""
     pub activePlayerName: str = ""
-    pub activeIsAI: bool = false
     pub activeWeapon: u64 = 0
     pub countdown: f64 = 0.0
     pub timer: f64 = 0.0
@@ -174,7 +173,7 @@ pub struct Game {
     pub storms: Vec<Storm> = []
     pub fx: Vec<FxRow> = []
     pub sounds: Vec<SoundRow> = []
-    pub solo: bool = false
+    pub passPlay: bool = false
     pub firstTeam: u64 = 0
     pub teamLayouts: Vec<str> = []
     pub hasRig: bool = false
@@ -193,13 +192,6 @@ pub struct Game {
     pub blastY: f64 = 0.0
     pub blastTimer: f64 = 0.0
     pub blastZoom: f64 = 1.0
-    pub aiThink: f64 = 0.0
-    pub aiFireDelay: f64 = 0.0
-    pub aiFirePending: bool = false
-    pub aiTapTimes: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    pub aiTapCount: u64 = 0
-    pub aiTapNext: u64 = 0
-    pub aiRng: Rng
     pub advanceAcc: f64 = 0.0
     pub chargeNoise: u64 = 0
 }
@@ -214,7 +206,6 @@ pub fn team_state_new() -> TeamState {
 pub fn game_new(seed: u64) -> Game {
     let g = Game {
         rng: rng_new(seed),
-        aiRng: rng_new(seed ^ 0x9e3779b97f4a7c15u64),
         world: world_new(),
         players: [],
         teams: [team_state_new(), team_state_new()],
@@ -287,6 +278,14 @@ pub fn Game.humans_for_team(g: Game, team: u64) -> Vec<u64> {
     out
 }
 
+/// Allocation-free check for at least one connected human on a team.
+pub fn Game.team_has_human(g: Game, team: u64) -> bool {
+    for p in g.players {
+        if p.connected && !p.isAI && p.team >= 0 && p.team.to_u64() == team { return true }
+    }
+    false
+}
+
 /// Connected non-AI players who have not picked White or Red yet.
 pub fn Game.unassigned_humans(g: Game) -> u64 {
     let n: u64 = 0
@@ -334,23 +333,16 @@ pub fn Game.add_player(mut g: Game, id: str, name: str) -> str {
 pub fn Game.remove_player(mut g: Game, id: str) {
     let i = g.find_player_any(id)
     if i < 0 { return }
-    let ui = i.to_u64()
-    let wasAI = g.players[ui].isAI
     let wasMaster = g.masterId == id
-    let wasSoloOwner = g.solo && g.players[ui].team == 0i64
     g.players.retain { p => p.id != id }
     if wasMaster || g.find_player(g.masterId) < 0 {
         g.masterId = ""
         for p in g.players {
-            if !p.isAI && p.connected {
+            if p.connected {
                 g.masterId = p.id.clone()
                 break
             }
         }
-    }
-    let _ = wasAI
-    if wasSoloOwner && g.solo && g.phase != PHASE_LOBBY {
-        g.quit_match()
     }
 }
 
@@ -367,30 +359,13 @@ pub fn Game.join_team(mut g: Game, id: str, team: i64) {
     let i = g.find_player(id)
     if i < 0 { return }
     let ui = i.to_u64()
-    if g.solo && g.phase != PHASE_LOBBY && !g.players[ui].isAI {
-        // spectators stay spectators during a solo game
-        if g.players[ui].team >= 0 && g.players[ui].id != g.soloOwner() {
-            g.players[ui].team = -1
-        }
-    }
     if team == 0 || team == 1 {
-        if g.phase == PHASE_PLAYING || g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END {
-            if g.solo { return }
-        }
+        // Phones stay spectators for the duration of a pass-and-play match.
+        if g.passPlay && g.phase != PHASE_LOBBY { return }
         g.players[ui].team = team
     } else {
         g.players[ui].team = -1
     }
-}
-
-pub fn Game.soloOwnerId(g: Game) -> str {
-    let hs = g.humans_for_team(0u64)
-    if hs.len() > 0 { return g.players[hs[0]].id.clone() }
-    ""
-}
-
-pub fn Game.soloOwner(g: Game) -> str {
-    g.soloOwnerId()
 }
 
 pub fn Game.set_ui_page(mut g: Game, playerId: str, page: str) {
@@ -821,43 +796,35 @@ pub fn first_team_for_round(round: u64) -> u64 {
     if round % 2u64 == 1u64 { 0u64 } else { 1u64 }
 }
 
-pub fn Game.sync_ai_players(mut g: Game) {
-    // drop existing AI players
-    g.players.retain { p => !p.isAI }
-    for t in 0..2u64 {
-        if g.humans_for_team(t).len() == 0u64 {
-            let nm = if t == 0u64 { "AI White" } else { "AI Red" }
-            let id = if t == 0u64 { "ai-0" } else { "ai-1" }
-            g.players.push(Player { id: id.clone(), name: nm.clone(), team: t.to_i64(), colorIndex: t + 4u64, color: badge_color(t + 4u64).clone(), isAI: true, connected: true, progression: 0, uiPage: "lobby" })
-        }
+/// Pass-and-play on the host device: two local human players (White/Red),
+/// connected phones become spectators, no phones are required.
+pub fn Game.start_pass(mut g: Game) {
+    g.players.retain { p => p.id != "pass-white" && p.id != "pass-red" }
+    for p in mut g.players {
+        p.team = -1
     }
-}
-
-pub fn Game.start_solo(mut g: Game, playerId: str) {
-    let pi = g.find_player(playerId)
-    if pi < 0 { return }
-    let pui = pi.to_u64()
+    g.add_player("pass-white", "White")
+    g.add_player("pass-red", "Red")
+    let wi = g.find_player("pass-white")
+    if wi >= 0 { g.players[wi.to_u64()].team = 0 }
+    let ri = g.find_player("pass-red")
+    if ri >= 0 { g.players[ri.to_u64()].team = 1 }
+    g.masterId = "pass-white"
     g.previewSlot = ""
-    g.solo = true
-    g.players[pui].team = 0
-    for i in 0..g.players.len() {
-        if i != pui && !g.players[i].isAI {
-            g.players[i].team = -1
-        }
-    }
-    if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = playerId.clone() }
+    g.passPlay = true
     g.begin_match()
 }
 
 pub fn Game.start_game(mut g: Game, playerId: str) {
     let pi = g.find_player(playerId)
     if pi < 0 { return }
+    if g.phase != PHASE_LOBBY { return }
     let humans0 = g.humans_for_team(0u64).len()
     let humans1 = g.humans_for_team(1u64).len()
-    if humans0 + humans1 == 0u64 { return }
+    if humans0 == 0u64 || humans1 == 0u64 { return }
     if g.unassigned_humans() > 0u64 { return }
     g.previewSlot = ""
-    g.solo = false
+    g.passPlay = false
     g.begin_match()
 }
 
@@ -865,7 +832,6 @@ pub fn Game.begin_match(mut g: Game) {
     g.scoreA = 0u64
     g.scoreB = 0u64
     g.round = 0u64
-    g.sync_ai_players()
     g.start_round()
 }
 
@@ -1084,15 +1050,13 @@ pub fn Game.start_round(mut g: Game) {
     g.aimPower = 0.5
     g.activePlayerId = ""
     g.activePlayerName = ""
-    g.activeIsAI = false
     // preview the first team's controller and weapon during the countdown
     let cfirst = g.teams[g.firstTeam].chars[0]
     g.activeWeapon = weapon_for_char(cfirst.charIndex, g.round_pool())
     let hsFirst = g.humans_for_team(g.firstTeam)
     if hsFirst.len() == 0u64 {
-        g.activeIsAI = true
-        g.activePlayerId = if g.firstTeam == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if g.firstTeam == 0u64 { "AI White" } else { "AI Red" }
+        g.activePlayerId = ""
+        g.activePlayerName = ""
     } else {
         let pi = hsFirst[0]
         g.activePlayerId = g.players[pi].id.clone()
@@ -1150,7 +1114,7 @@ pub fn advance_char_ptr(mut g: Game, team: u64) -> u64 {
     idx
 }
 
-/// Start a team's turn: power-ups activate, pointers advance, AI or human becomes active controller.
+/// Start a team's turn: power-ups activate, pointers advance, a human becomes active controller.
 pub fn Game.begin_turn(mut g: Game, team: u64) {
     g.activeTeam = team
     g.subphase = SUB_AIM
@@ -1158,9 +1122,6 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     g.calmTimer = 0.0
     g.forceSettleTimer = 0.0
     g.betweenTimer = 0.0
-    g.aiFirePending = false
-    g.aiTapCount = 0u64
-    g.aiTapNext = 0u64
     let cidx = advance_char_ptr(mut g, team)
     g.activeChar = cidx
     // reset character states: everyone idle, active char aims
@@ -1186,16 +1147,12 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     g.timerTimed = g.turn_is_timed()
     g.timer = if g.timerTimed { MAX_TURN_TIME } else { 0.0 }
     g.lastTickSecond = (g.timer).floor().to_i64()
-    // human or AI controller
+    // human controller (a team without connected humans is auto-skipped)
     let hs = g.humans_for_team(team)
     if hs.len() == 0u64 {
-        g.activeIsAI = true
-        g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if team == 0u64 { "AI White" } else { "AI Red" }
-        g.aiThink = 1.2
-        g.aiFireDelay = 0.0
+        g.activePlayerId = ""
+        g.activePlayerName = ""
     } else {
-        g.activeIsAI = false
         let pp = g.teams[team].playerPtr % hs.len()
         let pi = hs[pp]
         let pid = g.players[pi].id.clone()
@@ -1206,6 +1163,10 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     }
     // stored power-ups auto-activate at the start of the owner's next turn
     g.activate_queued_powerups(team)
+    if g.passPlay {
+        let title = if team == 0u64 { "WHITE'S TURN" } else { "RED'S TURN" }
+        g.set_banner(title, "", "turn", 1.2)
+    }
     // sounds
     g.push_sound("turn_change", 0.6, 1.0)
     let wd = weapon_def(wIdx)
@@ -1214,25 +1175,20 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
 }
 
 pub fn refresh_active_controller(mut g: Game) {
-    if g.activeIsAI { return }
     let pi = g.find_player(g.activePlayerId)
     let team = g.activeTeam
     let valid = pi >= 0 && g.players[pi.to_u64()].team == team.to_i64()
     if valid { return }
     let hs = g.humans_for_team(team)
     if hs.len() == 0u64 {
-        g.activeIsAI = true
-        g.activePlayerId = if team == 0u64 { "ai-0" } else { "ai-1" }
-        g.activePlayerName = if team == 0u64 { "AI White" } else { "AI Red" }
-        g.aiThink = 1.2
-        g.aiFirePending = false
+        g.activePlayerId = ""
+        g.activePlayerName = ""
     } else {
         let pp = g.teams[team].playerPtr % hs.len()
         let idx = hs[pp]
         g.activePlayerId = g.players[idx].id.clone()
         g.activePlayerName = g.players[idx].name.clone()
         g.teams[team].playerPtr = (pp + 1u64) % hs.len()
-        g.aiFirePending = false
     }
 }
 
@@ -1242,7 +1198,6 @@ pub fn Game.miss_turn(mut g: Game) {
     g.aimVisible = false
     g.subphase = SUB_SETTLE
     g.betweenTimer = BETWEEN_TURN_DELAY
-    g.aiFirePending = false
     let c = g.teams[g.activeTeam].chars[g.activeChar]
     let c2 = c
     if c2.state == STATE_AIM { c2.state = STATE_IDLE }
@@ -1568,7 +1523,7 @@ pub fn Game.round_end(mut g: Game) {
     if g.tutorialMode {
         if wasProg3 { g.tutorialComplete = true }
         for i in 0..g.players.len() {
-            if !g.players[i].isAI && g.players[i].connected && g.players[i].progression < 3u64 {
+            if g.players[i].connected && g.players[i].progression < 3u64 {
                 g.players[i].progression += 1u64
             }
         }
@@ -1590,7 +1545,7 @@ pub fn Game.quit_match(mut g: Game) {
     g.phase = PHASE_LOBBY
     g.subphase = SUB_COUNTDOWN
     g.paused = false
-    g.solo = false
+    g.passPlay = false
     g.round = 0u64
     g.scoreA = 0u64
     g.scoreB = 0u64
@@ -1612,7 +1567,18 @@ pub fn Game.quit_match(mut g: Game) {
     g.previewSlot = ""
     g.hasRig = false
     g.rigActive = false
-    g.players.retain { p => !p.isAI }
+    g.activePlayerId = ""
+    g.activePlayerName = ""
+    g.players.retain { p => p.id != "pass-white" && p.id != "pass-red" }
+    if g.masterId == "pass-white" || g.find_player(g.masterId) < 0 {
+        g.masterId = ""
+        for p in g.players {
+            if p.connected {
+                g.masterId = p.id.clone()
+                break
+            }
+        }
+    }
     for p in mut g.players {
         p.uiPage = "lobby"
     }

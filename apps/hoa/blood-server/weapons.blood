@@ -200,7 +200,6 @@ pub fn Game.fire_active(mut g: Game, angleDeg: f64, ratio: f64) -> bool {
     g.flightTimer = 0.0
     g.calmTimer = 0.0
     g.forceSettleTimer = 0.0
-    g.aiFirePending = false
     // active char fires
     let c2 = ch
     c2.state = STATE_FIRE
@@ -258,7 +257,6 @@ pub fn Game.kamikaze(mut g: Game) -> bool {
     g.flightTimer = 0.0
     g.calmTimer = 0.0
     g.forceSettleTimer = 0.0
-    g.aiFirePending = false
     g.push_fx(5u64, lx, ly, 1.8, 0.0, 0.0, 0.0)
     g.push_sound("lawnchair_fire", 0.8, 1.0)
     true
@@ -1602,6 +1600,17 @@ pub fn Game.tick(mut g: Game) {
     }
     if g.subphase == SUB_AIM {
         refresh_active_controller(mut g)
+        if !g.team_has_human(g.activeTeam) {
+            // No human can play this turn: return to lobby if both teams are
+            // empty, otherwise skip the empty team's turn after a short beat.
+            if !g.team_has_human(0u64) && !g.team_has_human(1u64) {
+                g.quit_match()
+                return
+            }
+            g.miss_turn()
+            g.simulate_world(dt)
+            return
+        }
         if g.timerTimed {
             g.timer -= dt
             if g.timer < 0.0 { g.timer = 0.0 }
@@ -1618,15 +1627,9 @@ pub fn Game.tick(mut g: Game) {
                 return
             }
         }
-        if g.activeIsAI {
-            g.ai_aim_step(dt)
-        }
     }
     if g.subphase == SUB_FLIGHT {
         g.flightTimer += dt
-        if g.activeIsAI {
-            g.ai_flight_step(dt)
-        }
     } else if g.subphase == SUB_SETTLE {
         g.betweenTimer -= dt
         if g.betweenTimer <= 0.0 {

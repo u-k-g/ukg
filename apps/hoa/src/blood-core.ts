@@ -2,7 +2,7 @@
 // remapping and protocol/config helpers. No DOM access here so unit tests can
 // import this module directly in Node.
 
-import type { ConfigMsg, ServerMsg } from "./protocol";
+import { TEAM_NAMES, type ConfigMsg, type ServerMsg } from "./protocol";
 
 export const BLOOD_COLORS = {
   bg: "#090909",
@@ -301,7 +301,7 @@ export function bloodToggle(current: boolean | undefined): { next: boolean; msg:
 
 // ---------- Blood Mode team identity: White (team 0) vs Red (team 1) ----------
 
-export const BLOOD_TEAM_NAMES = ["White", "Red"] as const;
+export const BLOOD_TEAM_NAMES = [TEAM_NAMES[0]!, TEAM_NAMES[1]!] as const;
 export const BLOOD_TEAM_COLORS = ["#f4f0ea", "#ff4057"] as const;
 
 export function bloodTeamName(team: number): string {

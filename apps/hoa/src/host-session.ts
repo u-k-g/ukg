@@ -186,8 +186,12 @@ export class HostSession {
   }
 
   /** Whether the big screen can send local aim/action input right now. */
-  canLocalAim(): boolean {
+  canLocalControl(): boolean {
     return this.bridge?.canLocalControl() ?? false;
+  }
+
+  canLocalAim(): boolean {
+    return this.canLocalControl();
   }
 
   getCore(): WasmGameCore | null {

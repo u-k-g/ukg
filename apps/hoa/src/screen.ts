@@ -109,6 +109,10 @@ const muteBtn = document.getElementById("mute-btn") as HTMLButtonElement;
 const soundBadge = document.getElementById("sound-badge") as HTMLButtonElement;
 const pauseBtn = document.getElementById("pause-btn") as HTMLButtonElement | null;
 const pauseOverlay = document.getElementById("pause-overlay") as HTMLDivElement | null;
+const menuOverlay = document.getElementById("menu-overlay") as HTMLDivElement | null;
+const menuPassPlay = document.getElementById("menu-pass-play") as HTMLButtonElement | null;
+const menuSound = document.getElementById("menu-sound") as HTMLButtonElement | null;
+const menuClose = document.getElementById("menu-close") as HTMLButtonElement | null;
 
 const fixtureName = getFixtureParam();
 const forcedBlood = getBloodParam();
@@ -142,6 +146,9 @@ type TapRipple = { x: number; y: number; life: number; maxLife: number };
 let tapRipples: TapRipple[] = [];
 let lobbyOverlayKey = "";
 let endOverlayKey = "";
+let menuOpen = false;
+let debugGroundY = 0;
+let debugHorizonY = 0;
 let bulletRecords: BulletRec[] = [];
 let fixtureTickIndex = 0;
 
@@ -228,6 +235,7 @@ if (hostSession && typeof window !== "undefined") {
     snap: () => snap,
     lobby: () => lobby,
     send: (msg: Record<string, unknown>) => hostSession.sendLocal(msg),
+    screenDebug: () => ({ groundY: debugGroundY, horizonY: debugHorizonY }),
     takeOver: () => hostSession.takeOver(),
     isReplaced: () => hostSession.isReplaced(),
     session: hostSession,
@@ -551,6 +559,7 @@ function updateOverlays(): void {
       endKind = snap.phase === "matchEnd" ? "matchEnd" : "roundEnd";
     }
   }
+  if (menuOpen && mode !== "lobby") closeMenu();
   lobbyOverlay.classList.toggle("hidden", mode !== "lobby");
   endOverlay.classList.toggle("hidden", mode !== "end");
   if (mode === "lobby" && lobby) {
@@ -570,6 +579,7 @@ function updateOverlays(): void {
       lobby.lanOrigin,
       lobby.joinPath,
       lobby.bloodMode,
+      lobby.passPlay,
       screenId,
     ]);
     if (key !== lobbyOverlayKey) {
@@ -621,6 +631,7 @@ function renderLobbyOverlay(l: LobbyMsg): void {
         <div class="qr-single-label">SCAN</div>
       </div>
     </div>
+    <button id="lobby-menu-btn" class="float-pill lobby-menu-btn" type="button" aria-haspopup="dialog">MENU</button>
   `;
   try {
     const qr = document.getElementById("qr-join") as HTMLCanvasElement | null;
@@ -700,12 +711,64 @@ document.getElementById("take-back-btn")?.addEventListener("click", () => {
   hostSession?.takeOver();
 });
 
+// ---------- Lobby menu ----------
+
+function syncMenuUi(): void {
+  if (!menuOverlay) return;
+  menuOverlay.classList.toggle("hidden", !menuOpen);
+  menuOverlay.setAttribute("aria-hidden", menuOpen ? "false" : "true");
+  if (menuSound) menuSound.textContent = audio.isMuted() ? "SOUND OFF" : "SOUND ON";
+}
+
+function openMenu(): void {
+  if (!lobby || lobby.phase !== "lobby" || lobby.previewSlot) return;
+  menuOpen = true;
+  syncMenuUi();
+}
+
+function closeMenu(): void {
+  if (!menuOpen) return;
+  menuOpen = false;
+  syncMenuUi();
+}
+
+lobbyOverlay.addEventListener("click", (ev) => {
+  const target = (ev.target as HTMLElement | null)?.closest("#lobby-menu-btn");
+  if (!target) return;
+  ev.stopPropagation();
+  openMenu();
+});
+
+menuPassPlay?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  closeMenu();
+  void audio.unlock();
+  net.send({ t: "start_pass" });
+});
+
+menuSound?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  void audio.unlock();
+  audio.toggleMuted();
+  syncMenuUi();
+});
+
+menuClose?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  closeMenu();
+});
+
+menuOverlay?.addEventListener("click", (ev) => {
+  if (ev.target === menuOverlay) closeMenu();
+});
+
 // ---------- Audio UI ----------
 
 function updateAudioUi(state: AudioState, muted: boolean): void {
   muteBtn.textContent = muted ? "SOUND OFF (M)" : "SOUND ON (M)";
   const showBadge = state === "locked" || state === "suspended";
   soundBadge.classList.toggle("hidden", !showBadge);
+  if (menuSound) menuSound.textContent = muted ? "SOUND OFF" : "SOUND ON";
 }
 
 updateAudioUi(audio.getState(), audio.isMuted());
@@ -756,7 +819,7 @@ function canLocalControl(): boolean {
     snap &&
     !snap.paused &&
     !(lobby && lobby.phase === "lobby") &&
-    (hostSession ? hostSession.canLocalAim() : true),
+    (hostSession ? hostSession.canLocalAim() : false),
   );
 }
 
@@ -825,6 +888,11 @@ canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
 window.addEventListener("keydown", (ev) => {
   if (ev.repeat) return;
   if (ev.code === "Escape" || ev.key === "Escape") {
+    if (menuOpen) {
+      ev.preventDefault();
+      closeMenu();
+      return;
+    }
     if (!fixtureName && snap && gameInProgress()) {
       ev.preventDefault();
       sendPause(!isPausedNow());
@@ -1249,7 +1317,11 @@ function renderFrame(nowMs: number, dt: number): void {
   );
   t.ox += shakeX;
   t.oy += shakeY;
-  const horizonY = clamp(t.sy(-41.8), cssH * 0.34, cssH * 1.05);
+  // The ground line is anchored to the global fit baseline in every camera
+  // mode; scenery/background follow it directly (never separately clamped).
+  const horizonY = t.sy(GROUND_Y);
+  debugGroundY = horizonY;
+  debugHorizonY = horizonY;
   const flipped = Boolean(snap?.sidesFlipped);
   let ripples: BloodRipple[] | undefined;
   if (blood && bloodRipples.length > 0) {

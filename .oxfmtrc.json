@@ -28,6 +28,7 @@
     "apps/hoa/node_modules/**",
     "apps/hoa/**/.blood/**",
     "apps/hoa/src/vendor/**",
+    "apps/hoa/src/generated/**",
     "apps/hoa/*.wasm"
   ]
 }

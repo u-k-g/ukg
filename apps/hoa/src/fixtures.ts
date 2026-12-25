@@ -683,6 +683,7 @@ export function fixtureLobby(): LobbyMsg {
     lanOrigin: "http://192.168.68.100:8080",
     joinPath: "/play?room=HOME",
     paused: false,
+    passPlay: false,
     bloodMode: false,
   };
 }
@@ -758,8 +759,6 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
       return [...base, view({ view: "mateturn", timer: 14, scoreA: 1, scoreB: 0 })];
     case "enemyturn":
       return [...base, view({ view: "enemyturn", team: 1, timer: 12, scoreA: 0, scoreB: 1 })];
-    case "solowaiting":
-      return [...base, view({ view: "solowaiting" })];
     case "roundEnd":
     case "roundended":
       return [

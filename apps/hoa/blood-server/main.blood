@@ -222,26 +222,11 @@ fn screen_admin_pid(st: ServerState, ri: u64, ci: u64) -> str {
 }
 
 fn screen_may_control(st: ServerState, ri: u64, ci: u64) -> bool {
-    if st.rooms[ri].game.activeIsAI { return false }
+    let _ = ci
+    if !st.rooms[ri].game.passPlay { return false }
     if st.rooms[ri].game.phase != hoa.PHASE_PLAYING { return false }
     let apid = st.rooms[ri].game.activePlayerId.clone()
     if apid == "" { return false }
-    let bound = st.conns[ci].playerId.clone()
-    if bound != "" && bound == apid { return true }
-    let code = st.rooms[ri].code.clone()
-    for i in 0..st.conns.len() {
-        if !st.conns[i].sentWelcome || st.conns[i].room != code { continue }
-        if st.conns[i].role != ROLE_CONTROLLER { continue }
-        if st.conns[i].playerId == apid { return false }
-    }
-    if bound != "" {
-        let bi = st.rooms[ri].game.find_player(bound)
-        if bi >= 0 {
-            if st.rooms[ri].game.players[bi.to_u64()].team == st.rooms[ri].game.activeTeam.to_i64() {
-                return true
-            }
-        }
-    }
     true
 }
 
@@ -379,7 +364,11 @@ fn handle_message(mut st: ServerState, mut server: net.host.HostServer, ci: u64,
     }
     // pass-through to core
     let pid = if role == ROLE_SCREEN {
-        if t == "pause" { "__screen__" } else { screen_admin_pid(st, ri, ci) }
+        if t == "pause" || t == "start_pass" || t == "next_round" || t == "quit_match" {
+            "__screen__"
+        } else {
+            screen_admin_pid(st, ri, ci)
+        }
     } else {
         st.conns[ci].playerId.clone()
     }

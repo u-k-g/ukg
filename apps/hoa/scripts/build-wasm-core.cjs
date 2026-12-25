@@ -28,7 +28,6 @@ const CORE_FILES = [
   "layouts.blood",
   "game.blood",
   "weapons.blood",
-  "ai.blood",
   "json.blood",
 ];
 
@@ -161,6 +160,13 @@ function main() {
   fs.mkdirSync(opts.workDir, { recursive: true });
   const dbDir = path.join(opts.workDir, ".blood");
   const smokePath = path.join(opts.workDir, "smoke_tests.blood");
+
+  // Remove stale copied .blood sources (e.g. deleted modules) before copying.
+  for (const entry of fs.readdirSync(opts.workDir)) {
+    if (!entry.endsWith(".blood") || entry === ".blood") continue;
+    const p = path.join(opts.workDir, entry);
+    if (fs.statSync(p).isFile()) fs.rmSync(p, { force: true });
+  }
 
   for (const file of CORE_FILES) {
     const src = path.join(CORE_DIR, file);

@@ -13,74 +13,20 @@ const AUDIO_DIR = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(HOA_ROOT, "dist", "audio");
 
-const SFX_IDS = [
-  "ui_click",
-  "ui_pop",
-  "turn_change",
-  "countdown_beep",
-  "countdown_tick",
-  "powerup_get",
-  "fence_up",
-  "fence_break",
-  "boing",
-  "crowd_cheer",
-  "round_win",
-  "alarm",
-  "flamingo_aim",
-  "flamingo_fire",
-  "flamingo_bounce",
-  "flamingo_boom",
-  "leafblower_aim",
-  "leafblower_fire",
-  "leafblower_boom",
-  "boulder_aim",
-  "boulder_fire",
-  "boulder_hit",
-  "citation_aim",
-  "citation_fire",
-  "citation_hit",
-  "skyrocket_aim",
-  "skyrocket_fire",
-  "skyrocket_loop",
-  "skyrocket_boom",
-  "triples_aim",
-  "triples_fire",
-  "triples_split",
-  "triples_hit",
-  "granola_aim",
-  "granola_fire",
-  "granola_split",
-  "granola_mini_boom",
-  "granola_boom",
-  "squirrel_aim",
-  "squirrel_fire",
-  "squirrel_hop",
-  "squirrel_boom",
-  "drone_aim",
-  "drone_fire",
-  "drone_drop",
-  "drone_boom",
-  "lawnchair_aim",
-  "lawnchair_fire",
-  "lawnchair_boom",
-  "hail_impact",
-  "demolition_boom",
-  "break_thatch",
-  "break_shrub",
-  "break_wood",
-  "break_brick",
-  "break_concrete",
-  "break_foam",
-  "break_furniture",
-  "neighbor_yell",
-  "neighbor_happy",
-  "neighbor_panic",
-];
+const CONTENT_FILE = path.join(HOA_ROOT, "src", "generated", "content.json");
+
+function loadSfxIds() {
+  const content = JSON.parse(fs.readFileSync(CONTENT_FILE, "utf8"));
+  if (!Array.isArray(content.sfxIds)) fail(`${CONTENT_FILE} missing sfxIds`);
+  return content.sfxIds;
+}
 
 function fail(msg) {
   console.error(`verify-audio: FAIL: ${msg}`);
   process.exit(1);
 }
+
+const SFX_IDS = loadSfxIds();
 
 function parseWav(file) {
   const buf = fs.readFileSync(file);

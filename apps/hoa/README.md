@@ -3,12 +3,13 @@
 Suburban Homeowners Association block battle for ukg.one. Open
 `https://hoa.ukg.one` on any TV or computer browser to host the game itself;
 phones scan one shared QR code (or open `/play?room=CODE`), pick White or Red, and play immediately.
+No phones? Open the small MENU on the host lobby and choose PASS & PLAY to play both teams on one device.
 Original code, layouts, synthesized SFX, and OFL fonts only.
 
 ## How hosting works
 
 - **The big screen is the host.** Its browser loads Blood's game core compiled
-  to WebAssembly (`/game-core.wasm`) and runs all game physics, rules, AI, and
+  to WebAssembly (`/game-core.wasm`) and runs all game physics, rules, and
   lobby state locally. No native binary, server process, or tunnel is needed.
 - **Phones talk to the big screen directly over WebRTC DataChannels** whenever
   possible. On the same WiFi, local ICE candidates give a direct LAN connection
@@ -45,17 +46,25 @@ Original code, layouts, synthesized SFX, and OFL fonts only.
 
 ## Layout of this app
 
-| Path                              | Purpose                                                                                                                                                                                                         |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `blood-server/`                   | Blood source package: pure game core (`hoa` namespace) plus the legacy native socket host (`main.blood`, `host.blood`, `ws.blood`) retained for core/native tests. Not built or hosted by the production build. |
-| `wasm-api/`                       | Blood WASM ABI wrapper (`wasm_api.blood`) and contract notes (`README.md`) for the 13 `hoa_*` exports plus `blood_alloc`/`blood_free`.                                                                          |
-| `src/`, `index.html`, `play.html` | Vite client: Canvas2D big screen host session, phone controller, PBR/WASM loader, WebRTC link, room bridge, protocol, SFX player, Blood Mode skin, vendored MIT QR encoder.                                     |
-| `worker/`                         | Cloudflare Worker entry (`index.ts`): `/api/health`, `/api/info`, `/api/ws` -> `HoaRoom` Durable Object (`room-do.ts`), static assets fallback.                                                                 |
-| `public/fonts/`                   | Fresh OFL TTFs (Bangers, Anton, Instrument Serif, Space Mono) and license texts.                                                                                                                                |
-| `scripts/`                        | Blood toolchain installer/bump/gate, WASM core builder, layout generator + validator, audio generator + verifier, build, test runner.                                                                           |
-| `tests/`                          | TS unit tests, Worker + HoaRoom tests (including real `workerd`), Node WASM ABI tests, real workerd + Chromium cloud E2E.                                                                                       |
-| `scripts/blood-version.json`      | Single source of truth for the pinned Blood compiler version (**0.0.21**).                                                                                                                                      |
-| `build.cjs`                       | Production build: Vite client, 61 SFX WAVs, 15 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                                               |
+| Path                              | Purpose                                                                                                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `blood-server/`                   | Blood source: pure game core (`hoa`), canonical content tables (`data.blood`), legacy native socket host (`main.blood`, `host.blood`, `ws.blood`) for native/core tests. Not hosted in production. |
+| `content-gen/`                    | Blood package that serializes canonical `hoa` content tables to `src/generated/content.json` (run via `scripts/generate-content.cjs`).                                                             |
+| `wasm-api/`                       | Blood WASM ABI wrapper (`wasm_api.blood`) and contract notes (`README.md`) for the 13 `hoa_*` exports plus `blood_alloc`/`blood_free`.                                                             |
+| `src/`, `index.html`, `play.html` | Vite client: Canvas2D big screen host session, phone controller, PBR/WASM loader, WebRTC link, room bridge, protocol, SFX player, Blood Mode skin, vendored MIT QR encoder.                        |
+| `worker/`                         | Cloudflare Worker entry (`index.ts`): `/api/health`, `/api/info`, `/api/ws` -> `HoaRoom` Durable Object (`room-do.ts`), static assets fallback.                                                    |
+| `public/fonts/`                   | Fresh OFL TTFs (Bangers, Anton, Instrument Serif, Space Mono) and license texts.                                                                                                                   |
+| `scripts/`                        | Blood toolchain installer/bump/gate, WASM core builder, content/layout/audio generators + validators, build, test runner.                                                                          |
+| `tests/`                          | TS unit tests, Worker + HoaRoom tests (including real `workerd`), Node WASM ABI tests, real workerd + Chromium cloud E2E.                                                                          |
+| `scripts/blood-version.json`      | Single source of truth for the pinned Blood compiler version (**0.0.21**).                                                                                                                         |
+| `build.cjs`                       | Production build: content JSON, Vite client, 61 SFX WAVs, 15 layouts + `layouts-bundle.json`, `game-core.wasm`.                                                                                    |
+
+Canonical game content tables (characters, weapons, materials, bullet kinds,
+power-ups, layout metadata, character states, game SFX ids, modes, team names,
+and timing/physics constants) live in `blood-server/data.blood` and
+`blood-server/math.blood`. `content-gen/` + `scripts/generate-content.cjs`
+compile them to committed `src/generated/content.json`, which `src/protocol.ts`
+imports; `node scripts/generate-content.cjs --check` detects drift.
 
 Generated outputs (`dist/`, `.blood-wasm-pkg/`, `**/.blood/`) are gitignored.
 
@@ -113,8 +122,11 @@ node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
   two phones connecting over WebRTC P2P via DO signaling, team join, layout
   preview, Blood Mode toggle, match start, P2P aim drag/fire, WebRTC failover
   to the WS relay, a `?rtc=off` WS-only room, host disconnect/takeover, mobile
-  big-screen portrait/landscape passive QR board, master-phone Solo vs AI
-  touch play + tap trigger, and offline `?fixture=` pages. All child processes
+  big-screen portrait/landscape passive QR board with MENU, phone master lobby
+  without Solo (Start needs White + Red humans), two-phone opposite-team start
+  with zero AI, pass-and-play on the TV alone (mouse + touch pull-back aim,
+  trigger, Red turn, pause/resume, next round, quit back to the QR lobby, then
+  fresh phone join/start), and offline `?fixture=` pages. All child processes
   are killed and reaped.
   Screenshots go to `/var/tmp/opencode/hoa-e2e-web/`. Browser discovery checks
   `CHROMIUM_BIN`, then `chromium`, `chromium-browser`, `helium`, newest pinned
@@ -176,10 +188,21 @@ No separate host program or tunnel is used.
   Disconnect starts a 6 second removal grace; reconnecting with the same
   `clientKey` keeps the player's id/team/master status, and only expiry removes
   the player and lets the core reassign master.
-- The big screen is a passive host and display. Its lobby shows only the logo,
-  room code, and one shared join QR; it never joins as a player or takes turns.
-  The first phone to join is the master controller and controls Settings, Weapons,
-  Layouts, Start, and Solo vs AI. Other phones wait until Start.
+- The big screen is a passive host and display. Its lobby shows the logo, room
+  code, one shared join QR, and a small MENU pill; it never joins as a player or
+  takes turns in phone mode. The first phone to join is the master controller
+  and controls Settings, Weapons, Layouts, and Start; Start stays disabled
+  until at least one connected human is on White AND one on Red with no
+  unassigned phones. Other phones wait until Start. There are no AI players.
+- Pass & play: open MENU on the host QR lobby and choose PASS & PLAY to create
+  two local human players (White and Red) and start a match on that one device.
+  Phones connected at that time become spectators for the session. The host
+  screen uses pull-back aim (mouse or touch), tap-to-trigger, Space/Escape, and
+  the normal Pause overlay; turns alternate White/Red with a short turn banner.
+  Quit (or Lobby from the end overlay) clears the pass players and returns to
+  the passive QR lobby so phones can join and start fresh. If a team loses all
+  its humans mid-match its turns are skipped, and if both teams are empty the
+  match returns to the lobby.
 - Teams are White (team 0) and Red (team 1) in both the normal and Blood Mode
   skins; Blood Mode uses a dark black/white/red palette and is purely visual.
   The TV has an in-game Pause button and Escape toggle with Resume/Quit overlay.

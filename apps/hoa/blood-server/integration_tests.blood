@@ -237,7 +237,7 @@ test "real demolition-rig cart oscillates cleanly, leaves static rail blocks fix
     }
 }
 
-test "bridge assumptions: config ignores unknown bloodMode key and screen local player can start solo" {
+test "bridge assumptions: config ignores unknown bloodMode key and screen can start pass play" {
     let g = game_new(901u64)
     assert g.add_player("p1", "Alex") == "p1"
     assert g.is_master("p1")
@@ -247,18 +247,25 @@ test "bridge assumptions: config ignores unknown bloodMode key and screen local 
     assert pong.contains("\"t\":\"pong\"") && pong.contains("\"ts\":456")
     g.add_player("local-1", "This Screen")
     g.join_team("local-1", 0)
-    let _ = g.on_message("local-1", "{\"t\":\"start_solo\"}")
+    // Phone/non-screen ids cannot start pass play.
+    let _ = g.on_message("p1", "{\"t\":\"start_pass\"}")
+    assert g.phase == PHASE_LOBBY && !g.passPlay
+    // Screen starts pass play; the phone becomes a spectator and pass players take over.
+    let _ = g.on_message("__screen__", "{\"t\":\"start_pass\"}")
     assert g.phase == PHASE_PLAYING
-    assert g.solo
-    assert g.players[0].team == 0i64 || g.players[1].team == 0i64
+    assert g.passPlay
+    assert g.find_player("pass-white") >= 0 && g.find_player("pass-red") >= 0
+    assert g.players[g.find_player("local-1").to_u64()].team == -1i64
     assert g.count_alive(0u64) == 6u64
     assert g.count_alive(1u64) == 6u64
     let v = g.controller_view_json("local-1")
     assert v.contains("\"t\":\"view\"")
-    let _ = g.on_message("local-1", "{\"t\":\"pause\",\"paused\":true}")
+    let _ = g.on_message("__screen__", "{\"t\":\"pause\",\"paused\":true}")
     assert g.paused
-    let _ = g.on_message("local-1", "{\"t\":\"pause\",\"paused\":false}")
+    let _ = g.on_message("__screen__", "{\"t\":\"pause\",\"paused\":false}")
     assert !g.paused
+    let _ = g.on_message("__screen__", "{\"t\":\"quit_match\"}")
+    assert g.phase == PHASE_LOBBY && !g.passPlay
     let g2 = game_new(902u64)
     g2.add_player("p1", "Alex")
     g2.add_player("p2", "Sam")

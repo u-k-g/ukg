@@ -1,0 +1,218 @@
+namespace hoa
+
+// THE HOA canonical content generator. Reads the Blood data tables in
+// blood-server/data.blood and math.blood and writes one deterministic JSON
+// document consumed by src/protocol.ts. No game rules live here.
+
+fn cg_arr(ids: Vec<str>) -> str {
+    let s = "["
+    let n = ids.len()
+    for i in 0..n {
+        if i > 0u64 { s.push(",") }
+        s.push(std.json.encode(ids[i]))
+    }
+    s.push("]")
+    s
+}
+
+fn cg_characters() -> str {
+    let s = "["
+    for i in 0..CHAR_COUNT {
+        if i > 0u64 { s.push(",") }
+        let c = character_def(i)
+        s.push("{\"id\":")
+        s.push(std.json.encode(c.id))
+        s.push(",\"name\":")
+        s.push(std.json.encode(c.name))
+        s.push(",\"defaultWeapon\":")
+        s.push(std.json.encode(c.weaponId))
+        s.push(",\"bio\":")
+        s.push(std.json.encode(c.bio))
+        s.push(",\"height\":")
+        std.text.push_f64(mut s, c.height, 3u8)
+        s.push(",\"width\":")
+        std.text.push_f64(mut s, c.width, 3u8)
+        s.push("}")
+    }
+    s.push("]")
+    s
+}
+
+fn cg_weapon_ids() -> str {
+    let ids: Vec<str> = []
+    for i in 0..WEAPON_COUNT { ids.push(weapon_def(i).id.clone()) }
+    cg_arr(ids)
+}
+
+fn cg_weapons() -> str {
+    let s = "{"
+    for i in 0..(WEAPON_COUNT + 1u64) {
+        if i > 0u64 { s.push(",") }
+        let w = weapon_def(i)
+        s.push(std.json.encode(w.id))
+        s.push(":{\"id\":")
+        s.push(std.json.encode(w.id))
+        s.push(",\"name\":")
+        s.push(std.json.encode(w.name))
+        s.push(",\"desc\":")
+        s.push(std.json.encode(w.desc))
+        s.push("}")
+    }
+    s.push("}")
+    s
+}
+
+fn cg_materials() -> str {
+    let s = "["
+    for i in 0..MATERIAL_COUNT {
+        if i > 0u64 { s.push(",") }
+        let m = material_def(i)
+        s.push("{\"id\":")
+        s.push(std.json.encode(m.id))
+        s.push(",\"name\":")
+        s.push(std.json.encode(m.name))
+        s.push(",\"hp\":")
+        std.text.push_f64(mut s, m.hp, 1u8)
+        s.push("}")
+    }
+    s.push("]")
+    s
+}
+
+fn cg_bullet_kinds() -> str {
+    let ids: Vec<str> = []
+    for i in 0..BULLET_COUNT { ids.push(bullet_def(i).id.clone()) }
+    cg_arr(ids)
+}
+
+fn cg_powerups() -> str {
+    let s = "{"
+    for i in 0..POWERUP_COUNT {
+        if i > 0u64 { s.push(",") }
+        let p = powerup_def(i)
+        s.push(std.json.encode(p.id))
+        s.push(":{\"id\":")
+        s.push(std.json.encode(p.id))
+        s.push(",\"name\":")
+        s.push(std.json.encode(p.uiName))
+        s.push(",\"desc\":")
+        s.push(std.json.encode(p.desc))
+        s.push("}")
+    }
+    s.push("}")
+    s
+}
+
+fn cg_layouts() -> str {
+    let s = "["
+    let metas = layout_meta_list()
+    let n = metas.len()
+    for i in 0..n {
+        if i > 0u64 { s.push(",") }
+        let m = metas[i]
+        s.push("{\"id\":")
+        s.push(std.json.encode(m.id))
+        s.push(",\"name\":")
+        s.push(std.json.encode(m.name))
+        s.push(",\"kind\":")
+        s.push(std.json.encode(layout_kind_name(m.kind)))
+        s.push(",\"approxBlocks\":")
+        std.text.push_u64(mut s, m.approxBlocks)
+        s.push("}")
+    }
+    s.push("]")
+    s
+}
+
+fn cg_char_states() -> str {
+    let s = "["
+    for i in 0..STATE_COUNT {
+        if i > 0u64 { s.push(",") }
+        s.push(std.json.encode(char_state_name(i)))
+    }
+    s.push("]")
+    s
+}
+
+fn cg_modes() -> str {
+    let s = "["
+    for i in 0..MODE_COUNT {
+        if i > 0u64 { s.push(",") }
+        s.push(std.json.encode(mode_name(i)))
+    }
+    s.push("]")
+    s
+}
+
+fn cg_constants() -> str {
+    let s = "{\"maxTurnTime\":"
+    std.text.push_f64(mut s, MAX_TURN_TIME, 2u8)
+    s.push(",\"maxCharactersPerTeam\":")
+    std.text.push_u64(mut s, MAX_CHARS_PER_TEAM)
+    s.push(",\"gravity\":")
+    std.text.push_f64(mut s, GRAVITY, 3u8)
+    s.push("}")
+    s
+}
+
+fn content_json() -> str {
+    let s = "{"
+    s.push("\"characters\":")
+    s.push(cg_characters())
+    s.push(",\"weaponIds\":")
+    s.push(cg_weapon_ids())
+    s.push(",\"specialWeaponId\":")
+    s.push(std.json.encode(weapon_def(WEAPON_SELFLAUNCH).id))
+    s.push(",\"weapons\":")
+    s.push(cg_weapons())
+    s.push(",\"materials\":")
+    s.push(cg_materials())
+    s.push(",\"bulletKinds\":")
+    s.push(cg_bullet_kinds())
+    s.push(",\"powerups\":")
+    s.push(cg_powerups())
+    s.push(",\"layouts\":")
+    s.push(cg_layouts())
+    s.push(",\"charStates\":")
+    s.push(cg_char_states())
+    s.push(",\"sfxIds\":")
+    s.push(cg_arr(sfx_game_ids()))
+    s.push(",\"modes\":")
+    s.push(cg_modes())
+    s.push(",\"teamNames\":")
+    s.push(cg_arr(team_names()))
+    s.push(",\"constants\":")
+    s.push(cg_constants())
+    s.push("}")
+    s
+}
+
+fn run_all() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let out = std.os.env("HOA_CONTENT_OUT") ?? "content.json"
+    let js = content_json()
+    js.push("\n")
+    std.sys.write_text(out, js)?
+    let msg = "hoa-content: wrote "
+    msg.push(out)
+    msg.push("\n")
+    std.sys.Stdio.write_out(msg)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try {
+            run_all()?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            let wrote = try { std.sys.Stdio.write_out("hoa-content: done\n")?; true } catch { std.sys.IoError { .. } => false }
+            if wrote { 0u8 } else { 1u8 }
+        } else {
+            let wrote = try { std.sys.Stdio.write_out("hoa-content: failed\n")?; true } catch { std.sys.IoError { .. } => false }
+            let _ = wrote
+            1u8
+        }
+    }
+}

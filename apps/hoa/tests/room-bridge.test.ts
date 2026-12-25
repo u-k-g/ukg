@@ -24,7 +24,7 @@ class MockGameCore implements GameCoreEngine {
   masterId = "";
   phase: "lobby" | "playing" | "roundEnd" | "matchEnd" = "lobby";
   paused = false;
-  solo = false;
+  passPlay = false;
   mode: "bo3" | "bo5" | "infinite" = "bo5";
   mirror = false;
   tutorial = false;
@@ -129,43 +129,34 @@ class MockGameCore implements GameCoreEngine {
       }
       return "";
     }
-    if (t === "start_solo") {
-      if (!player) return "";
+    if (t === "start_pass") {
+      if (playerId !== "__screen__") return "";
+      this.players = this.players.filter((p) => p.id !== "pass-white" && p.id !== "pass-red");
+      for (const p of this.players) p.team = -1;
+      this.players.push(
+        { id: "pass-white", name: "White", team: 0, color: "#f67c2b", ai: false },
+        { id: "pass-red", name: "Red", team: 1, color: "#e5b800", ai: false },
+      );
+      this.masterId = "pass-white";
       this.phase = "playing";
       this.paused = false;
-      this.solo = true;
-      player.team = 0;
-      for (const p of this.players) {
-        if (p.id !== playerId) p.team = p.ai ? 1 : -1;
-      }
-      if (!this.players.some((p) => p.ai)) {
-        this.players.push({
-          id: "ai-1",
-          name: "AI Red",
-          team: 1,
-          color: "#888888",
-          ai: true,
-        });
-      }
-      if (!this.masterId || !this.players.some((p) => p.id === this.masterId)) {
-        this.masterId = playerId;
-      }
+      this.passPlay = true;
       this.activeTeam = 0;
-      this.activePlayerId = playerId;
+      this.activePlayerId = "pass-white";
       return "";
     }
     if (t === "start_game") {
       if (!this.isMaster(playerId)) return "";
+      if (this.phase !== "lobby") return "";
       if (this.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1)) return "";
       const team0 = this.players.find((p) => !p.ai && p.team === 0);
       const team1 = this.players.find((p) => !p.ai && p.team === 1);
-      const first = team0 ?? team1;
-      if (!first) return "";
+      if (!team0 || !team1) return "";
       this.phase = "playing";
       this.paused = false;
-      this.solo = false;
-      this.activeTeam = first.team;
-      this.activePlayerId = first.id;
+      this.passPlay = false;
+      this.activeTeam = 0;
+      this.activePlayerId = team0.id;
       return "";
     }
     if (t === "config") {
@@ -208,7 +199,7 @@ class MockGameCore implements GameCoreEngine {
     }
     if (t === "pause") {
       const paused = Boolean(msg.paused);
-      if (this.isMaster(playerId) || playerId === "__screen__" || this.solo) {
+      if (this.isMaster(playerId) || playerId === "__screen__") {
         this.paused = paused;
       }
       return "";
@@ -226,9 +217,12 @@ class MockGameCore implements GameCoreEngine {
       if (this.isMaster(playerId) || playerId === "__screen__") {
         this.phase = "lobby";
         this.paused = false;
-        this.solo = false;
+        this.passPlay = false;
         this.activePlayerId = "";
-        this.players = this.players.filter((p) => !p.ai);
+        this.players = this.players.filter((p) => p.id !== "pass-white" && p.id !== "pass-red");
+        if (this.masterId === "pass-white" || !this.players.some((p) => p.id === this.masterId)) {
+          this.masterId = this.players.find((p) => !p.ai)?.id ?? "";
+        }
         this.uiPages.clear();
       }
       return "";
@@ -237,11 +231,17 @@ class MockGameCore implements GameCoreEngine {
       return "";
     }
     if (t === "trigger") {
-      if (this.phase === "playing" && this.activePlayerId === playerId) this.triggerCount++;
+      const pid = this.passPlay && playerId === "__screen__" ? this.activePlayerId : playerId;
+      if (this.phase === "playing" && this.activePlayerId === pid && pid !== "") {
+        this.triggerCount++;
+      }
       return "";
     }
     if (t === "kamikaze") {
-      if (this.phase === "playing" && this.activePlayerId === playerId) this.kamikazeCount++;
+      const pid = this.passPlay && playerId === "__screen__" ? this.activePlayerId : playerId;
+      if (this.phase === "playing" && this.activePlayerId === pid && pid !== "") {
+        this.kamikazeCount++;
+      }
       return "";
     }
     return "";
@@ -256,7 +256,8 @@ class MockGameCore implements GameCoreEngine {
       color: p.color,
       ai: p.ai,
     }));
-    const humansOnTeams = this.players.filter((p) => !p.ai && p.team >= 0).length;
+    const hasWhite = this.players.some((p) => !p.ai && p.team === 0);
+    const hasRed = this.players.some((p) => !p.ai && p.team === 1);
     const unassigned = this.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1);
     return JSON.stringify({
       t: "lobby",
@@ -270,13 +271,14 @@ class MockGameCore implements GameCoreEngine {
       weapons: [...this.weapons],
       layouts: { ...this.layoutsSel },
       previewSlot: this.previewSlot,
-      canStart: this.phase === "lobby" && humansOnTeams >= 1 && !unassigned,
+      canStart: this.phase === "lobby" && hasWhite && hasRed && !unassigned,
       scoreA: 0,
       scoreB: 0,
       publicOrigin: this.cfg?.publicOrigin ?? "",
       lanOrigin: this.cfg?.lanOrigin ?? "",
       joinPath: `/play?room=${this.cfg?.room ?? ""}`,
       paused: this.paused,
+      passPlay: this.passPlay,
     });
   }
 
@@ -343,6 +345,7 @@ class MockGameCore implements GameCoreEngine {
       countdown: 0,
       sidesFlipped: false,
       paused: this.paused,
+      passPlay: this.passPlay,
       tutorialTitle: "",
       tutorialText: "",
       triggerHint: false,
@@ -808,13 +811,12 @@ test("tickFrame clamps dt and steps the core at fixed 0.02s (max 5 steps)", () =
   assert.equal(h.core.snapshotCalls, 9, "snapshot runs once for every tickFrame call");
 });
 
-test("passive TV screen never joins as a player or controls gameplay", () => {
+test("passive TV screen never joins as a player or controls non-pass gameplay", () => {
   const h = makeHarness("HOME", "http://localhost:8787");
   for (const msg of [
     { t: "local_join", team: 0 },
     { t: "local_leave" },
     { t: "start_game" },
-    { t: "start_solo" },
     { t: "aim", distance: 150, degree: 40, cancelled: false, touch: true, fromScreen: true },
     { t: "trigger" },
     { t: "kamikaze" },
@@ -823,12 +825,14 @@ test("passive TV screen never joins as a player or controls gameplay", () => {
   }
   assert.equal(h.core.addPlayerCalls.length, 0, "big screen never adds local-screen");
   assert.equal(h.core.onMessageCalls.length, 0, "TV control messages are ignored");
-  assert.equal(h.bridge.canLocalControl(), false, "TV local control is always disabled");
+  assert.equal(h.bridge.canLocalControl(), false, "TV local control disabled outside pass play");
   assert.equal(h.core.phase, "lobby");
 
   // With a phone master present, TV start_game stays ignored; phone starts.
   joinAndHello(h, "c1", "Alice");
   h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
+  joinAndHello(h, "c2", "Bob");
+  h.bridge.handleClientMessage("c2", { t: "join_team", team: 1 });
   h.core.onMessageCalls.length = 0;
   h.bridge.handleLocalScreenMessage({ t: "start_game" });
   assert.equal(h.core.onMessageCalls.length, 0, "TV start_game ignored");
@@ -850,49 +854,108 @@ test("passive TV screen never joins as a player or controls gameplay", () => {
     fromScreen: true,
   });
   h.bridge.handleLocalScreenMessage({ t: "trigger" });
+  h.bridge.handleLocalScreenMessage({ t: "kamikaze" });
   assert.equal(h.core.onMessageCalls.length, 0);
 });
 
-test("phone master starts Solo vs AI and Start Match with no host player", () => {
+test("phone master Start requires both teams and no AI fill; Start disabled until White + Red", () => {
   const h = makeHarness("ROOM", "https://hoa.test");
   joinAndHello(h, "c1", "Alice");
   h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
-  // Master phone starts Solo vs AI; TV stays pure host.
-  h.bridge.handleClientMessage("c1", { t: "start_solo" });
-  assert.equal(h.core.phase, "playing");
-  assert.equal(h.core.solo, true);
-  assert.equal(h.core.players.find((p) => p.id === "c1")!.team, 0);
-  assert.equal(h.core.players.find((p) => p.id === "c1")!.ai, false);
-  assert.equal(h.core.activePlayerId, "c1");
-  assert.equal(
-    h.core.players.some((p) => p.id === "local-screen"),
-    false,
-  );
-  assert.deepEqual(
-    h.core.players.filter((p) => p.ai).map((p) => p.name),
-    ["AI Red"],
-  );
-  h.bridge.handleClientMessage("c1", { t: "quit_match" });
-  assert.equal(h.core.phase, "lobby");
-
-  // Two phone controllers: unassigned second phone blocks Start Match.
-  joinAndHello(h, "c2", "Bob");
+  const lobbyOneTeam = h.allOfType("lobby").at(-1)!;
+  assert.equal(lobbyOneTeam.canStart, false, "one team cannot start");
+  assert.equal(lobbyOneTeam.passPlay, false);
   h.core.onMessageCalls.length = 0;
   h.bridge.handleClientMessage("c1", { t: "start_game" });
+  assert.equal(h.core.phase, "lobby", "Start with Red empty is rejected");
+
+  // Second phone unassigned still blocks Start.
+  joinAndHello(h, "c2", "Bob");
+  h.bridge.handleClientMessage("c1", { t: "start_game" });
   assert.equal(h.core.phase, "lobby", "unassigned connected phone blocks start");
+  h.bridge.handleClientMessage("c2", { t: "join_team", team: 0 });
+  assert.equal(h.allOfType("lobby").at(-1)!.canStart, false, "same team cannot start");
   h.bridge.handleClientMessage("c2", { t: "join_team", team: 1 });
+  assert.equal(h.allOfType("lobby").at(-1)!.canStart, true, "opposite teams can start");
   h.bridge.handleClientMessage("c1", { t: "start_game" });
   assert.equal(h.core.phase, "playing");
   assert.equal(
     h.core.players.some((p) => p.id === "local-screen"),
     false,
   );
-  assert.equal(
-    h.core.players.filter((p) => p.ai).length,
-    0,
-    "both connected phones joined so no AI fills",
-  );
+  assert.equal(h.core.players.filter((p) => p.ai).length, 0, "no AI players exist");
   assert.equal(h.core.activePlayerId, "c1");
+});
+
+test("local screen starts pass and play; local controls enabled only in passPlay", () => {
+  const h = makeHarness("PASS1", "https://hoa.test");
+  joinAndHello(h, "c1", "Alice");
+  h.bridge.handleClientMessage("c1", { t: "join_team", team: 0 });
+  h.core.onMessageCalls.length = 0;
+  // Phone cannot start pass play; only local screen path is accepted.
+  h.bridge.handleClientMessage("c1", { t: "start_pass" });
+  assert.equal(h.core.onMessageCalls.length, 0, "phone start_pass ignored");
+  assert.equal(h.core.phase, "lobby");
+
+  h.bridge.handleLocalScreenMessage({ t: "start_pass", fromScreen: true });
+  assert.equal(h.core.phase, "playing");
+  assert.equal(h.core.passPlay, true);
+  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "__screen__");
+  assert.equal(h.core.onMessageCalls.at(-1)!.msg.t, "start_pass");
+  assert.equal(h.bridge.canLocalControl(), true, "local control enabled in pass play");
+  assert.equal(h.core.activePlayerId, "pass-white");
+
+  // Local aim/trigger/kamikaze forward to core as __screen__ (core maps to active pass player).
+  h.core.onMessageCalls.length = 0;
+  h.bridge.handleLocalScreenMessage({
+    t: "aim",
+    distance: 150,
+    degree: 45,
+    cancelled: false,
+    touch: true,
+    fromScreen: true,
+  });
+  h.bridge.handleLocalScreenMessage({ t: "trigger" });
+  h.bridge.handleLocalScreenMessage({ t: "kamikaze" });
+  assert.equal(h.core.onMessageCalls.length, 3);
+  assert.ok(h.core.onMessageCalls.every((c) => c.playerId === "__screen__"));
+  assert.deepEqual(
+    h.core.onMessageCalls.map((c) => c.msg.t),
+    ["aim", "trigger", "kamikaze"],
+  );
+  assert.equal("fromScreen" in h.core.onMessageCalls[0]!.msg, false);
+  assert.equal(h.core.triggerCount, 1);
+  assert.equal(h.core.kamikazeCount, 1);
+
+  // Pause / next_round / quit_match from screen route via __screen__.
+  h.core.onMessageCalls.length = 0;
+  h.bridge.handleLocalScreenMessage({ t: "pause", paused: true });
+  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "__screen__");
+  assert.equal(h.core.paused, true);
+  h.bridge.handleLocalScreenMessage({ t: "pause", paused: false });
+  assert.equal(h.core.paused, false);
+  h.core.phase = "roundEnd";
+  h.bridge.handleLocalScreenMessage({ t: "next_round" });
+  assert.equal(h.core.onMessageCalls.at(-1)!.playerId, "__screen__");
+  assert.equal(h.core.phase, "playing");
+  assert.equal(h.core.passPlay, true, "next round stays in pass play");
+  h.bridge.handleLocalScreenMessage({ t: "quit_match" });
+  assert.equal(h.core.phase, "lobby");
+  assert.equal(h.core.passPlay, false);
+  assert.equal(h.bridge.canLocalControl(), false, "local control disabled after quit");
+
+  // Non-pass local aim/trigger are rejected again.
+  h.core.onMessageCalls.length = 0;
+  h.bridge.handleLocalScreenMessage({
+    t: "aim",
+    distance: 120,
+    degree: 30,
+    cancelled: false,
+    touch: true,
+    fromScreen: true,
+  });
+  h.bridge.handleLocalScreenMessage({ t: "trigger" });
+  assert.equal(h.core.onMessageCalls.length, 0);
 });
 
 test("big screen pause routes via __screen__ regardless of phone master", () => {

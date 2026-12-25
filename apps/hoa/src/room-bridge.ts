@@ -30,7 +30,6 @@ export const RECONNECT_GRACE_MS = 6000;
 
 const ADMIN_TYPES = new Set([
   "start_game",
-  "start_solo",
   "config",
   "set_weapons",
   "set_layouts",
@@ -195,6 +194,9 @@ export class RoomBridge {
       return;
     }
 
+    // Pass & play is started only from the local big screen menu.
+    if (t === "start_pass") return;
+
     // Unreliable aim dedup: drop stale or duplicate sequence numbers.
     if (t === "aim" && typeof msg.seq === "number") {
       const seq = msg.seq;
@@ -287,26 +289,33 @@ export class RoomBridge {
       return;
     }
     if (t === "hello") return;
-    // The TV is a passive QR / game display. It cannot join as a player,
-    // start matches, aim, trigger, or toggle lobby settings.
-    if (
-      t === "local_join" ||
-      t === "local_leave" ||
-      t === "start_game" ||
-      t === "start_solo" ||
-      t === "aim" ||
-      t === "trigger" ||
-      t === "kamikaze"
-    ) {
+    // The TV is a passive QR / game display outside pass-and-play. It cannot
+    // join as a player, start a phone match, or toggle lobby settings.
+    if (t === "local_join" || t === "local_leave" || t === "start_game") {
+      return;
+    }
+    if (t === "start_pass") {
+      const clean = stripKeys(msg, ["fromScreen"]);
+      this.lobbyDirty = true;
+      const reply = this.forwardToCore("__screen__", clean);
+      if (reply) this.deliverLocalReply(reply);
+      this.flushLobby(true);
+      return;
+    }
+    if (t === "aim" || t === "trigger" || t === "kamikaze") {
+      if (!this.canLocalControl()) return;
+      const clean = stripKeys(msg, ["fromScreen"]);
+      const reply = this.forwardToCore("__screen__", clean);
+      if (reply) this.deliverLocalReply(reply);
       return;
     }
     if (t === "config") {
       this.handleLocalConfig(msg);
       return;
     }
-    if (t === "pause") {
-      // The big screen may pause/resume from its own UI or the Escape key
-      // regardless of which phone currently owns master.
+    if (t === "pause" || t === "next_round" || t === "quit_match") {
+      // The big screen may pause/resume/advance/quit from its own UI or the
+      // Escape key regardless of which phone currently owns master.
       const clean = stripKeys(msg, ["fromScreen"]);
       this.lobbyDirty = true;
       const reply = this.forwardToCore("__screen__", clean);
@@ -341,9 +350,10 @@ export class RoomBridge {
     else this.flushLobbyIfDirty();
   }
 
-  /** Big-screen local aim/trigger is disabled: phones control all gameplay. */
+  /** Big-screen local input is enabled only during pass-and-play on the TV. */
   canLocalControl(): boolean {
-    return false;
+    const L = this.readCoreLobby();
+    return L.passPlay === true;
   }
 
   // ---------- Frame tick ----------

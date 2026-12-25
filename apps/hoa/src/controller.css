@@ -543,13 +543,22 @@ body {
 
 .action-row {
   display: grid;
-  grid-template-columns: 1.3fr 1fr;
+  grid-template-columns: 1fr;
   gap: 8px;
 }
 
 .action-row .btn {
   font-size: 21px;
   min-height: 48px;
+}
+
+.start-hint {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: var(--muted);
 }
 
 .waiting-box {
@@ -2518,4 +2527,8 @@ body.blood-mode .big-score .g {
 body.blood-mode .big-score .p {
   color: #ff4057;
   text-shadow: 0 0 18px rgba(255, 32, 56, 0.55);
+}
+
+body.blood-mode .start-hint {
+  color: #a9a2a2;
 }

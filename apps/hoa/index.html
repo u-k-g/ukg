@@ -17,6 +17,14 @@
       <button id="mute-btn" class="float-pill" type="button">SOUND ON</button>
       <button id="pause-btn" class="float-pill hidden" type="button" aria-label="Pause match" aria-pressed="false">II · PAUSE</button>
       <div id="lobby-overlay" class="overlay hidden"></div>
+      <div id="menu-overlay" class="overlay menu-overlay hidden" role="dialog" aria-modal="true" aria-label="Menu" aria-hidden="true">
+        <div class="menu-panel">
+          <h2 class="menu-title">MENU</h2>
+          <button class="btn primary" id="menu-pass-play" type="button">PASS &amp; PLAY</button>
+          <button class="btn" id="menu-sound" type="button">SOUND ON</button>
+          <button class="btn" id="menu-close" type="button">CLOSE</button>
+        </div>
+      </div>
       <div id="end-overlay" class="overlay hidden"></div>
       <div id="pause-overlay" class="overlay pause-overlay hidden" role="dialog" aria-modal="true" aria-label="Paused" aria-hidden="true">
         <div class="pause-panel">

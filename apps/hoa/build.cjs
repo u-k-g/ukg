@@ -2,6 +2,7 @@
 "use strict";
 
 // Production build for THE HOA (pure browser/WASM + static assets):
+//   0. Blood content generator -> src/generated/content.json (before Vite)
 //   1. Vite build of index.html + play.html + hashed assets into dist/ (clears dist)
 //   2. Blood SFX generator -> dist/audio (61 WAVs) + verify-audio
 //   3. Layout generator -> dist/layouts + validate-layouts + layouts-bundle.json
@@ -94,6 +95,10 @@ function assertNoNativeBinaries(dir) {
 async function main() {
   const started = Date.now();
   const dist = path.join(HOA_ROOT, "dist");
+
+  // 0. Canonical content tables from Blood data -> src/generated/content.json.
+  //    Must run before Vite because the client imports the generated JSON.
+  runNode("scripts/generate-content.cjs");
 
   // 1. Vite client build first so emptyOutDir cannot wipe generated assets.
   const { build } = await import("vite");

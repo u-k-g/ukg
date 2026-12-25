@@ -1,12 +1,15 @@
 namespace hoa
 
-/// Tiny wasm32 smoke entry: runs a deterministic AI match slice and serializes a snapshot.
+/// Tiny wasm32 smoke entry: runs a deterministic match slice and serializes a snapshot.
 pub fn wasm_entry() -> u8 {
     let g = game_new(7u64)
-    g.add_player("spec", "Spec")
-    g.begin_match()
+    g.add_player("p0", "White")
+    g.add_player("p1", "Red")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
     for _ in 0..60 { g.tick() }
     let s = g.snapshot_json()
-    let v = g.controller_view_json("spec")
+    let v = g.controller_view_json("p0")
     if s.len() + v.len() > 100u64 { 0u8 } else { 1u8 }
 }

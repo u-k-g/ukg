@@ -114,9 +114,11 @@ export function computeGlobalFit(bounds: CameraBounds, cssW: number, cssH: numbe
 }
 
 /// Builds the world->screen transform for the current snapshot camera mode.
-/// Global frames fit the arena bounds; aim/blast/follow center on the server
-/// camera target while keeping the same arena-derived base scale times
-/// cam.zoom, so relative zoom stays consistent in both skins.
+/// Global frames fit the arena bounds. Aim/blast/follow/storm keep the same
+/// arena-derived ground baseline and base scale times cam.zoom: horizontal pan
+/// follows cam.x and world objects above the ground zoom, while the ground line
+/// stays anchored at computeGlobalFit(bounds).groundScreenY so the background
+/// and ground art never jump vertically during flight or zoom changes.
 export function makeSceneTransform(
   cssW: number,
   cssH: number,
@@ -127,16 +129,16 @@ export function makeSceneTransform(
   const zoom = clampCameraZoom(cam.zoom);
   const scale = fit.scale * zoom;
   const globalMode = !cam.mode || cam.mode === "global";
+  // Anchor map minY (the arena ground) to the global fit baseline in every mode.
+  const anchoredOy = fit.groundScreenY + fit.minY * scale;
   let ox: number;
   let oy: number;
   if (globalMode) {
     ox = fit.centerX - fit.worldCenterX * scale;
-    oy = fit.groundScreenY + fit.minY * scale;
+    oy = anchoredOy;
   } else {
-    const screenCenterX = cssW / 2;
-    const screenCenterY = cssH / 2 + Math.min(34, cssH * 0.036);
-    ox = screenCenterX - cam.x * scale;
-    oy = screenCenterY + cam.y * scale;
+    ox = cssW / 2 - cam.x * scale;
+    oy = anchoredOy;
   }
   const view: ViewTransform = {
     scale,

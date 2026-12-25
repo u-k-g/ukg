@@ -27,8 +27,8 @@ blood build hoa.wasm_api --cdylib --target wasm32-unknown-unknown --symbols -o <
 ```
 
 Core files copied from `apps/hoa/blood-server/`: `math.blood`, `data.blood`,
-`physics.blood`, `layouts.blood`, `game.blood`, `weapons.blood`, `ai.blood`,
-`json.blood` (plus `wasm-api/wasm_api.blood`).
+`physics.blood`, `layouts.blood`, `game.blood`, `weapons.blood`, `json.blood`
+(plus `wasm-api/wasm_api.blood`).
 
 ### Generated `package.blood`
 

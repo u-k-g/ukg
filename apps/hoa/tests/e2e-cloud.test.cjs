@@ -945,6 +945,62 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.ok(rect && rect.w > 0 && rect.h > 0, `missing clickable ${selector} (${label})`);
     };
 
+    const mouseDrag = async (sessionId, x0, y0, x1, y1, steps = 6) => {
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mousePressed", x: x0, y: y0, button: "left", buttons: 1, clickCount: 1 },
+        sessionId,
+      );
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        await cdp.send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseMoved",
+            x: x0 + (x1 - x0) * u,
+            y: y0 + (y1 - y0) * u,
+            button: "left",
+            buttons: 1,
+          },
+          sessionId,
+        );
+        await sleep(45);
+      }
+      await sleep(70);
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseReleased", x: x1, y: y1, button: "left", buttons: 0, clickCount: 1 },
+        sessionId,
+      );
+    };
+
+    const mouseClickAt = async (sessionId, x, y) => {
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
+        sessionId,
+      );
+      await sleep(35);
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
+        sessionId,
+      );
+    };
+
+    const touchTap = async (sessionId, x, y) => {
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
+        },
+        sessionId,
+      );
+      await sleep(35);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+    };
+
     const waitNetworkResponse = async (needle, status, fromIndex, timeoutMs, label) => {
       const end = Date.now() + timeoutMs;
       while (Date.now() < end) {
@@ -959,6 +1015,50 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           networkResponses.slice(fromIndex).map((r) => [r.page, r.status, r.url]),
         )}`,
       );
+    };
+
+    // Finish a pass-and-play round in bounded chunks so each CDP evaluate
+    // stays far below the 20s CDP timeout (full physics ticks are expensive).
+    const finishPassRound = async (sessionId) => {
+      for (let outer = 0; outer < 40; outer++) {
+        const st = await evalJs(
+          sessionId,
+          `(() => {
+            const host = window.__hoaHost;
+            const core = host.core();
+            const b = host.bridge();
+            let s = host.snap();
+            if (!s) return { done: false, error: "no snapshot" };
+            if (s.phase === "roundEnd" || s.phase === "matchEnd") {
+              return { done: true, phase: s.phase };
+            }
+            if (s.phase === "aim") {
+              host.send({ t: "kamikaze" });
+              core.tick(1);
+              b.tickFrame(0.02);
+              s = host.snap();
+            }
+            let ticks = 0;
+            for (let i = 0; i < 10; i++) {
+              s = host.snap();
+              if (s && (s.phase === "aim" || s.phase === "roundEnd" || s.phase === "matchEnd")) break;
+              core.tick(50);
+              ticks += 50;
+              b.tickFrame(0.02);
+            }
+            s = host.snap();
+            return {
+              done: Boolean(s && (s.phase === "roundEnd" || s.phase === "matchEnd")),
+              phase: s ? s.phase : null,
+              ticks,
+            };
+          })()`,
+        );
+        if (st && st.done) return st;
+        if (st && st.error) throw new Error(`finishPassRound: ${st.error}`);
+        await sleep(10);
+      }
+      throw new Error("finishPassRound did not reach round end");
     };
 
     // ================================================================
@@ -1025,7 +1125,19 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.equal(lobbyInfo.urlRoom, lobbyInfo.room, "URL ?room= matches host room");
     assert.equal(lobbyInfo.lobbyRoom, lobbyInfo.room);
     assert.equal(lobbyInfo.roomCode, lobbyInfo.room, "passive board shows room code");
-    assert.equal(lobbyInfo.actionButtons.length, 0, "TV lobby has no buttons");
+    assert.deepEqual(
+      lobbyInfo.actionButtons,
+      ["lobby-menu-btn"],
+      "TV lobby has only the small MENU button",
+    );
+    assert.equal(
+      await evalJs(
+        screenA.sessionId,
+        `document.getElementById("lobby-menu-btn")?.textContent?.trim()`,
+      ),
+      "MENU",
+      "TV lobby menu button label",
+    );
     assert.equal(lobbyInfo.teamQrs, false, "single shared QR, no team QR variants");
     assert.equal(lobbyInfo.qrCount, 1, "exactly one shared join QR canvas");
     assert.ok(lobbyInfo.qrDark > 100, `join QR canvas empty (dark=${lobbyInfo.qrDark})`);
@@ -1168,18 +1280,51 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     // Second phone is connected but unassigned: master Start is disabled.
     const blockedStart = await evalJs(
       phoneB.sessionId,
-      `({ disabled: document.getElementById("start-match")?.disabled === true, label: document.querySelector(".team-btn.white .team-name")?.textContent?.trim(), red: document.querySelector(".team-btn.red .team-name")?.textContent?.trim(), text: document.body.textContent.replace(/\\s+/g, " ").trim() })`,
+      `({ disabled: document.getElementById("start-match")?.disabled === true, solo: Boolean(document.getElementById("start-solo")), hint: document.getElementById("start-hint")?.textContent?.trim() || "", label: document.querySelector(".team-btn.white .team-name")?.textContent?.trim(), red: document.querySelector(".team-btn.red .team-name")?.textContent?.trim(), text: document.body.textContent.replace(/\\s+/g, " ").trim() })`,
     );
     assert.equal(
       blockedStart.disabled,
       true,
       "Start disabled while a connected phone is unassigned",
     );
+    assert.equal(blockedStart.solo, false, "master phone lobby has no Solo button");
+    assert.equal(blockedStart.hint, "Pick teams", "short Start hint when a phone is unassigned");
     assert.equal(blockedStart.label, "WHITE");
     assert.equal(blockedStart.red, "RED");
     assert.ok(!/stream/i.test(blockedStart.text), "no Stream text in controller lobby");
     assert.ok(!/Green|Purple/i.test(blockedStart.text), "no Green/Purple text in controller lobby");
+    assert.ok(!/\bSolo\b|\bAI\b/i.test(blockedStart.text), "no Solo/AI text in controller lobby");
     await clickSelector(phoneB.sessionId, ".team-btn.white", "phone B white team");
+    await waitEval(
+      screenA.sessionId,
+      `window.__hoaHost.lobby().players.some((p) => !p.ai && p.team === 0)`,
+      15000,
+      "phone B joined White",
+    );
+    // Both phones on White: assigned, Red empty -> Start disabled + short hint.
+    await clickSelector(phoneC.sessionId, ".team-btn.white", "phone C white team");
+    await waitEval(
+      screenA.sessionId,
+      `(() => {
+        const humans = window.__hoaHost.lobby().players.filter((p) => !p.ai);
+        return humans.length === 2 && humans.every((p) => p.team === 0);
+      })()`,
+      15000,
+      "both phones temporarily on White",
+    );
+    const needBoth = await waitEval(
+      phoneB.sessionId,
+      `(() => {
+        const btn = document.getElementById("start-match");
+        const hint = document.getElementById("start-hint");
+        if (!btn || !btn.disabled || !hint || hint.textContent.trim() !== "Need White + Red") return null;
+        return { disabled: btn.disabled, hint: hint.textContent.trim(), solo: Boolean(document.getElementById("start-solo")) };
+      })()`,
+      15000,
+      "master Start disabled with short Need White + Red hint",
+    );
+    assert.equal(needBoth.solo, false, "still no Solo button");
+    await screenshot(phoneB.sessionId, "live-web-phone-need-both.png", 6000);
     await clickSelector(phoneC.sessionId, ".team-btn.red", "phone C red team");
     await waitEval(
       screenA.sessionId,
@@ -1198,11 +1343,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         phoneB.sessionId,
         'document.getElementById("start-match")?.disabled === true',
       ),
+      bHint: await evalJs(
+        phoneB.sessionId,
+        'document.getElementById("start-hint")?.textContent?.trim() || ""',
+      ),
+      bSolo: await evalJs(phoneB.sessionId, 'Boolean(document.getElementById("start-solo"))'),
       cStart: await evalJs(phoneC.sessionId, 'Boolean(document.getElementById("start-match"))'),
     };
     assert.equal(masterInfo.b, true, "phone B should be master (first controller)");
     assert.equal(masterInfo.c, false, "phone C should not be master");
     assert.equal(masterInfo.bDisabled, false, "master Start enabled once both phones picked teams");
+    assert.equal(masterInfo.bHint, "", "no Start hint when both teams have humans");
+    assert.equal(masterInfo.bSolo, false, "no Solo button once teams are set");
     assert.equal(masterInfo.cStart, false, "non-master sees no Start button");
     const masterPhone = phoneB;
     const otherPhone = phoneC;
@@ -2120,333 +2272,686 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await closePage(screenWS);
 
     // ================================================================
-    // e3) Big screen local play works with a phone already connected
+    // e3) Pass & Play on the host device (desktop, no phones)
     // ================================================================
     {
-      step = "phone master solo + trigger";
-      const screenLocal = await openPage("screenLocal", 1920, 1080, false);
-      await navigate(screenLocal.sessionId, `${base}/?room=LOCAL`);
+      step = "pass and play desktop";
+      const passRoom = "PASS1";
+      const passScreen = await openPage("passScreen", 1920, 1080, false);
+      await navigate(passScreen.sessionId, `${base}/?room=${passRoom}`);
       await waitEval(
-        screenLocal.sessionId,
-        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join"))`,
-        15000,
-        "local screen host initialized",
+        passScreen.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn"))`,
+        30000,
+        "pass screen QR lobby with MENU",
       );
-      const phoneLocal = await openPage("phoneLocal", 844, 390, true);
-      await navigate(phoneLocal.sessionId, `${base}/play?room=LOCAL`);
-      await cdp.send("Page.bringToFront", {}, screenLocal.sessionId);
-      await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(window.__hoaController && document.querySelector(".team-btn.white") && document.querySelector(".team-btn.red"))`,
-        15000,
-        "local test phone lobby rendered",
-      );
-      await waitEval(
-        phoneLocal.sessionId,
-        `window.__hoaController.hostPresence() === "online"`,
-        15000,
-        "local test phone host online",
-      );
-      assert.equal(
-        await evalJs(
-          screenLocal.sessionId,
-          `["btn-start","btn-solo","btn-play-here","btn-leave-here","blood-toggle","copy-invite"].filter((id) => document.getElementById(id)).length`,
-        ),
-        0,
-        "passive TV has no lobby action buttons",
-      );
-      // Master phone picks only triples so the tap-trigger view is deterministic.
-      await clickSelector(phoneLocal.sessionId, '[data-nav="weapons"]', "phone Weapons page");
-      await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(document.querySelector(".weapons-view"))`,
-        15000,
-        "weapons view",
-      );
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const hostWeapons = await evalJs(screenLocal.sessionId, "window.__hoaHost.lobby().weapons");
-        const extra = hostWeapons.filter((wid) => wid !== "triples");
-        if (extra.length === 0) break;
-        const wid = extra[0];
-        await clickSelector(phoneLocal.sessionId, `[data-weapon="${wid}"]`, `weapon ${wid} off`);
-        await waitEval(
-          screenLocal.sessionId,
-          `!window.__hoaHost.lobby().weapons.includes(${JSON.stringify(wid)})`,
-          5000,
-          `host lobby weapon ${wid} off`,
-        );
-        // Let the server lobby echo settle on the phone before the next toggle.
-        await sleep(150);
-      }
-      await waitEval(
-        screenLocal.sessionId,
-        `JSON.stringify(window.__hoaHost.lobby().weapons) === JSON.stringify(["triples"])`,
-        15000,
-        "host lobby weapons only triples",
-      );
-      await clickSelector(phoneLocal.sessionId, ".weapons-view .back-btn", "phone weapons Back");
-      await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(document.querySelector(".lobby-view"))`,
-        15000,
-        "back in phone lobby",
-      );
-      await clickSelector(phoneLocal.sessionId, ".team-btn.white", "local test phone white team");
-      await waitEval(
-        screenLocal.sessionId,
-        `(() => { const l = window.__hoaHost.lobby(); return l.players.some((p) => !p.ai && p.team === 0); })()`,
-        15000,
-        "local test phone joined White",
-      );
-      await clickSelector(phoneLocal.sessionId, "#start-solo", "master phone Solo");
-      await waitEval(
-        screenLocal.sessionId,
+      const passLobbyInfo = await evalJs(
+        passScreen.sessionId,
         `(() => {
-        const l = window.__hoaHost.lobby();
-        if (l.phase !== "playing") return false;
-        const humans = l.players.filter((p) => !p.ai);
-        const ai = l.players.filter((p) => p.ai);
-        if (humans.length !== 1 || humans[0].team !== 0) return false;
-        if (humans.some((p) => p.id === "local-screen")) return false;
-        if (ai.length !== 1 || ai[0].team !== 1 || ai[0].name !== "AI Red") return false;
-        return true;
-      })()`,
-        15000,
-        "phone master solo has one human White + AI Red, no host player",
-      );
-      const soloAimSnap = await waitEval(
-        screenLocal.sessionId,
-        `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s || s.phase !== "aim" || s.paused) return null;
-        return { phase: s.phase, activeTeam: s.activeTeam, activePlayerName: s.activePlayerName, weaponId: s.weaponId, bodies: (s.bodies || []).length, chars: (s.chars || []).length, teams: (s.teams || []).length, room: s.room };
-      })()`,
-        20000,
-        "phone solo aim phase",
-      );
-      assert.equal(soloAimSnap.activeTeam, 0);
-      assert.notEqual(soloAimSnap.activePlayerName, "AI Red");
-      assert.equal(soloAimSnap.weaponId, "triples");
-      assert.ok(soloAimSnap.bodies > 100, "solo snapshot bodies");
-      assert.equal(
-        await evalJs(screenLocal.sessionId, "window.__hoaHost.bridge().canLocalControl()"),
-        false,
-        "passive TV cannot aim during phone solo",
-      );
-      // Install a snapshot capture hook on the host session for fx/sounds checks.
-      await evalJs(
-        screenLocal.sessionId,
-        `(() => {
-        const s = window.__hoaHost.session;
-        if (!s.__e2eHooked) {
-          const orig = s.opts.onMessage;
-          window.__e2eSnaps = [];
-          s.opts.onMessage = (m) => {
-            if (m && m.t === "snapshot") {
-              window.__e2eSnaps.push({ fx: m.fx || [], sounds: m.sounds || [], bullets: m.bullets || [], triggerHint: Boolean(m.triggerHint), phase: m.phase });
-              if (window.__e2eSnaps.length > 200) window.__e2eSnaps.shift();
-            }
-            orig(m);
+          const l = window.__hoaHost.lobby();
+          const m = document.getElementById("lobby-menu-btn");
+          const r = m ? m.getBoundingClientRect() : null;
+          const menu = document.getElementById("menu-overlay");
+          return {
+            passPlay: l.passPlay,
+            players: l.players.length,
+            menuText: m ? m.textContent.trim() : "",
+            menuRect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height } : null,
+            menuHidden: menu ? menu.classList.contains("hidden") : null,
+            local: window.__hoaHost.bridge().canLocalControl(),
+            vw: window.innerWidth,
+            vh: window.innerHeight,
           };
-          s.__e2eHooked = true;
-        }
-        return true;
-      })()`,
+        })()`,
       );
-      await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(document.getElementById("aim-pad"))`,
-        15000,
-        "solo phone aim pad visible",
+      assert.equal(passLobbyInfo.passPlay, false, "lobby passPlay false before starting");
+      assert.equal(passLobbyInfo.players, 0, "clean lobby has no players");
+      assert.equal(passLobbyInfo.menuText, "MENU");
+      assert.ok(
+        passLobbyInfo.menuRect &&
+          passLobbyInfo.menuRect.left >= 0 &&
+          passLobbyInfo.menuRect.right <= passLobbyInfo.vw &&
+          passLobbyInfo.menuRect.top >= 0 &&
+          passLobbyInfo.menuRect.bottom <= passLobbyInfo.vh &&
+          passLobbyInfo.menuRect.w > 30 &&
+          passLobbyInfo.menuRect.h > 20,
+        `MENU button fits viewport: ${JSON.stringify(passLobbyInfo.menuRect)}`,
       );
-      const localOwnBefore = await evalJs(
-        screenLocal.sessionId,
+      assert.equal(passLobbyInfo.menuHidden, true, "menu closed initially");
+      assert.equal(passLobbyInfo.local, false, "passive TV local control disabled");
+      await screenshot(passScreen.sessionId, "pass-play-lobby-menu.png", 15000);
+
+      await clickSelector(passScreen.sessionId, "#lobby-menu-btn", "TV MENU");
+      const openMenuInfo = await waitEval(
+        passScreen.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        const team = Number(s.activeTeam);
-        const rows = (s.bodies || []).filter((b) => Array.isArray(b) && Number(b[10]) === team);
-        return { team, ids: rows.map((b) => Number(b[0])), hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])) };
-      })()`,
+          const o = document.getElementById("menu-overlay");
+          if (!o || o.classList.contains("hidden")) return null;
+          const panel = o.querySelector(".menu-panel");
+          const r = panel ? panel.getBoundingClientRect() : null;
+          const passBtn = document.getElementById("menu-pass-play");
+          const closeBtn = document.getElementById("menu-close");
+          if (!r || !passBtn || !closeBtn) return null;
+          if (r.left < 0 || r.right > window.innerWidth || r.top < 0 || r.bottom > window.innerHeight) return null;
+          return {
+            passText: passBtn.textContent.trim(),
+            closeText: closeBtn.textContent.trim(),
+            soundText: document.getElementById("menu-sound")?.textContent?.trim() || "",
+            panel: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+          };
+        })()`,
+        10000,
+        "TV menu overlay open",
       );
-      assert.ok(localOwnBefore.ids.length > 20, `own team blocks ${localOwnBefore.ids.length}`);
-      const padRect = await evalJs(
-        phoneLocal.sessionId,
-        `(() => { const el = document.getElementById("aim-pad"); const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      assert.equal(openMenuInfo.passText, "PASS & PLAY");
+      assert.equal(openMenuInfo.closeText, "CLOSE");
+      assert.match(openMenuInfo.soundText, /^SOUND (ON|OFF)$/);
+      await screenshot(passScreen.sessionId, "pass-play-menu-open.png", 10000);
+
+      await clickSelector(passScreen.sessionId, "#menu-pass-play", "PASS & PLAY");
+      const passAim = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.phase !== "playing" || l.passPlay !== true) return null;
+          if (!s || s.phase !== "aim" || s.passPlay !== true || Number(s.activeTeam) !== 0) return null;
+          if (s.activePlayerName !== "White") return null;
+          const humans = l.players.filter((p) => !p.ai);
+          const pw = humans.find((p) => p.id === "pass-white");
+          const pr = humans.find((p) => p.id === "pass-red");
+          if (!pw || !pr || pw.team !== 0 || pr.team !== 1) return null;
+          if (l.players.some((p) => p.ai)) return null;
+          if (!document.getElementById("lobby-overlay").classList.contains("hidden")) return null;
+          if (!document.getElementById("menu-overlay").classList.contains("hidden")) return null;
+          return {
+            phase: s.phase,
+            activeTeam: s.activeTeam,
+            activePlayerName: s.activePlayerName,
+            weaponId: s.weaponId,
+            banner: s.banner,
+            passPlay: s.passPlay,
+            local: window.__hoaHost.bridge().canLocalControl(),
+            canLocalAim: window.__hoaHost.session.canLocalAim(),
+            debug: window.__hoaHost.screenDebug(),
+            players: l.players.map((p) => ({ id: p.id, name: p.name, team: p.team, ai: p.ai })),
+          };
+        })()`,
+        20000,
+        "pass play aim White",
       );
-      const startX = padRect.left + padRect.w * 0.42;
-      const startY = padRect.top + padRect.h * 0.62;
-      const angleRad = (35 * Math.PI) / 180;
-      const dist = 220;
-      const endX = startX - Math.cos(angleRad) * dist;
-      const endY = startY + Math.sin(angleRad) * dist;
+      assert.equal(passAim.activeTeam, 0);
+      assert.equal(passAim.activePlayerName, "White");
+      assert.equal(passAim.passPlay, true);
+      assert.equal(passAim.local, true, "TV local control enabled in pass play");
+      assert.equal(passAim.canLocalAim, true);
+      assert.equal(passAim.players.length, 2, "only the two local pass players");
+      assert.equal(
+        passAim.players.some(
+          (p) => p.id === "pass-white" && p.name === "White" && p.team === 0 && !p.ai,
+        ),
+        true,
+      );
+      assert.equal(
+        passAim.players.some(
+          (p) => p.id === "pass-red" && p.name === "Red" && p.team === 1 && !p.ai,
+        ),
+        true,
+      );
+      assert.equal(passAim.weaponId, "squirrel", "deterministic PASS1 White weapon");
+      assert.match(String(passAim.banner?.title || ""), /WHITE/i, "White turn banner");
+      assert.ok(passAim.debug.groundY > 0 && passAim.debug.horizonY === passAim.debug.groundY);
+      const passGroundBaseline = passAim.debug.groundY;
+      const passHorizonBaseline = passAim.debug.horizonY;
+      await screenshot(passScreen.sessionId, "pass-play-desktop-white-aim.png", 15000);
+
+      const passCanvas = await evalJs(
+        passScreen.sessionId,
+        `(() => { const r = document.getElementById("stage").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      );
+      const whiteStartX = passCanvas.left + passCanvas.w * 0.5;
+      const whiteStartY = passCanvas.top + passCanvas.h * 0.56;
+      const passAngle = (35 * Math.PI) / 180;
+      const passDist = 240;
+      const whiteEndX = whiteStartX - Math.cos(passAngle) * passDist;
+      const whiteEndY = whiteStartY + Math.sin(passAngle) * passDist;
       await cdp.send(
-        "Input.dispatchTouchEvent",
+        "Input.dispatchMouseEvent",
         {
-          type: "touchStart",
-          touchPoints: [{ x: startX, y: startY, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
+          type: "mousePressed",
+          x: whiteStartX,
+          y: whiteStartY,
+          button: "left",
+          buttons: 1,
+          clickCount: 1,
         },
-        phoneLocal.sessionId,
+        passScreen.sessionId,
       );
-      for (let i = 1; i <= 5; i++) {
-        const u = i / 5;
+      for (let i = 1; i <= 7; i++) {
+        const u = i / 7;
         await cdp.send(
-          "Input.dispatchTouchEvent",
+          "Input.dispatchMouseEvent",
           {
-            type: "touchMove",
-            touchPoints: [
-              {
-                x: startX + (endX - startX) * u,
-                y: startY + (endY - startY) * u,
-                id: 1,
-                radiusX: 8,
-                radiusY: 8,
-                force: 1,
-              },
-            ],
+            type: "mouseMoved",
+            x: whiteStartX + (whiteEndX - whiteStartX) * u,
+            y: whiteStartY + (whiteEndY - whiteStartY) * u,
+            button: "left",
+            buttons: 1,
           },
-          phoneLocal.sessionId,
+          passScreen.sessionId,
         );
-        await sleep(55);
+        await sleep(45);
       }
-      const localAim = await waitEval(
-        screenLocal.sessionId,
+      const whiteAimDrag = await waitEval(
+        passScreen.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s || s.phase !== "aim") return null;
-        const a = s.activeAim;
-        if (!a || !a.visible) return null;
-        const traj = Array.isArray(s.traj) ? s.traj.length : 0;
-        if (Number(a.power) <= 0.02 && traj <= 0) return null;
-        return { angle: Number(a.angle), power: Number(a.power), traj };
-      })()`,
-        15000,
-        "host snapshot shows aim during phone touch drag",
+          const s = window.__hoaHost.snap();
+          const a = s && s.activeAim;
+          if (!s || s.phase !== "aim" || !a || !a.visible) return null;
+          const angle = Number(a.angle);
+          const power = Number(a.power);
+          const traj = Array.isArray(s.traj) ? s.traj.length : 0;
+          if (angle <= 25 || angle >= 50 || traj <= 0) return null;
+          return { angle, power, traj, visible: a.visible };
+        })()`,
+        10000,
+        "White mouse pull-back aim updates snapshot",
       );
       assert.ok(
-        localAim.angle > 25 && localAim.angle < 50,
-        `pull-back down-left fires up-right (~35deg), got ${localAim.angle}`,
-      );
-      await screenshot(screenLocal.sessionId, "live-web-local-solo-aim.png", 15000);
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        { type: "touchEnd", touchPoints: [] },
-        phoneLocal.sessionId,
-      );
-      const mainFlight = await waitEval(
-        screenLocal.sessionId,
-        `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s) return null;
-        const rows = Array.isArray(s.bullets) ? s.bullets : [];
-        if (s.phase === "flight" || rows.length > 0) {
-          const b0 = rows[0];
-          return { phase: s.phase, bullets: rows.length, kind: b0 ? Number(b0[0]) : null, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null, bang: b0 ? Number(b0[3]) : null };
-        }
-        return null;
-      })()`,
-        15000,
-        "phone touch release fires tri_main",
-      );
-      assert.equal(mainFlight.kind, 5, "tri_main launched");
-      const triggerReady = await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(document.getElementById("trigger-pad") && document.querySelector(".trigger-view"))`,
-        15000,
-        "phone shows TAP trigger pad during tri_main flight",
-      );
-      assert.equal(triggerReady, true);
-      const snapsBeforeTap = await evalJs(screenLocal.sessionId, "window.__e2eSnaps.length");
-      const trigRect = await evalJs(
-        phoneLocal.sessionId,
-        `(() => { const el = document.getElementById("trigger-pad"); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
-      );
-      await screenshot(screenLocal.sessionId, "live-web-local-solo-trigger.png", 15000);
-      await screenshot(phoneLocal.sessionId, "live-web-phone-trigger.png", 10000);
-      // Confirm the tap window is still open immediately before the touch tap.
-      await waitEval(
-        screenLocal.sessionId,
-        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && s.triggerHint && s.tapPrompt); })()`,
-        5000,
-        "host snapshot triggerHint + tapPrompt",
+        whiteAimDrag.angle > 28 && whiteAimDrag.angle < 45,
+        `White aim angle ${whiteAimDrag.angle}`,
       );
       await cdp.send(
-        "Input.dispatchTouchEvent",
+        "Input.dispatchMouseEvent",
         {
-          type: "touchStart",
-          touchPoints: [{ x: trigRect.x, y: trigRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
+          type: "mouseReleased",
+          x: whiteEndX,
+          y: whiteEndY,
+          button: "left",
+          buttons: 0,
+          clickCount: 1,
         },
-        phoneLocal.sessionId,
+        passScreen.sessionId,
       );
-      await sleep(40);
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        { type: "touchEnd", touchPoints: [] },
-        phoneLocal.sessionId,
-      );
-      const splitSnap = await waitEval(
-        screenLocal.sessionId,
+      const whiteTriggerReady = await waitEval(
+        passScreen.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s) return null;
-        const rows = Array.isArray(s.bullets) ? s.bullets : [];
-        const minis = rows.filter((b) => Number(b[0]) === 6);
-        if (minis.length === 3 && s.triggerHint === false) {
-          return { bullets: rows.map((b) => Number(b[0])), triggerHint: s.triggerHint, phase: s.phase };
-        }
-        return null;
-      })()`,
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "flight" || !s.triggerHint || !s.tapPrompt) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return {
+            phase: s.phase,
+            triggerHint: s.triggerHint,
+            tapPrompt: s.tapPrompt,
+            bullets: rows.map((b) => Number(b[0])),
+            activeTeam: s.activeTeam,
+          };
+        })()`,
         10000,
-        "real phone touch tap splits tri_main into 3 minis and clears triggerHint",
+        "White mouse release fires and triggerHint appears",
       );
-      assert.deepEqual(splitSnap.bullets, [6, 6, 6]);
-      const captured = await evalJs(
-        screenLocal.sessionId,
-        `(() => {
-        const logs = (window.__e2eSnaps || []).slice(${snapsBeforeTap});
-        const sounds = new Set();
-        let sawSplitFx = false;
-        for (const row of logs) {
-          for (const s of row.sounds) if (Array.isArray(s)) sounds.add(String(s[0]));
-          for (const f of row.fx) if (Array.isArray(f) && Number(f[0]) === 2 && Number(f[3]) >= 2.5) sawSplitFx = true;
-        }
-        return { sounds: Array.from(sounds), sawSplitFx };
-      })()`,
+      assert.equal(Number(whiteTriggerReady.activeTeam), 0);
+      assert.ok(
+        whiteTriggerReady.bullets.includes(9),
+        `squirrel bullet in flight: ${JSON.stringify(whiteTriggerReady.bullets)}`,
+      );
+      const passFlightFrame = await evalJs(
+        passScreen.sessionId,
+        `new Promise((resolve) => {
+          const check = () => {
+            const s = window.__hoaHost.snap();
+            resolve({
+              debug: window.__hoaHost.screenDebug(),
+              phase: s ? s.phase : null,
+              camMode: s && s.cam ? s.cam.mode : null,
+            });
+          };
+          requestAnimationFrame(() => requestAnimationFrame(check));
+        })`,
+      );
+      assert.equal(passFlightFrame.phase, "flight", "flight frame still in flight");
+      assert.notEqual(passFlightFrame.camMode, "global", "flight uses follow camera");
+      assert.ok(
+        Math.abs(passFlightFrame.debug.groundY - passGroundBaseline) < 0.01,
+        `ground line moved between aim and flight: ${passGroundBaseline} -> ${passFlightFrame.debug.groundY}`,
       );
       assert.ok(
-        captured.sounds.includes("triples_split"),
-        `missing triples_split sound after tap: ${JSON.stringify(captured.sounds)}`,
+        Math.abs(passFlightFrame.debug.horizonY - passHorizonBaseline) < 0.01,
+        `horizon moved between aim and flight: ${passHorizonBaseline} -> ${passFlightFrame.debug.horizonY}`,
       );
-      assert.equal(captured.sawSplitFx, true, "tap produced split fx row");
-      await waitEval(
-        phoneLocal.sessionId,
-        `Boolean(document.getElementById("aim-pad") || document.getElementById("trigger-pad") || document.querySelector(".wait-view") || document.querySelector(".play-view"))`,
-        10000,
-        "phone remains responsive after trigger tap",
+      // Tap immediately while the trigger window is open (squirrel explodes on impact).
+      await mouseClickAt(
+        passScreen.sessionId,
+        passCanvas.left + passCanvas.w * 0.5,
+        passCanvas.top + passCanvas.h * 0.45,
       );
-      const localOwnAfter = await evalJs(
-        screenLocal.sessionId,
+      const whiteTriggered = await waitEval(
+        passScreen.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        const rows = (s.bodies || []).filter((b) => Array.isArray(b));
-        return { hp: Object.fromEntries(rows.map((b) => [String(Number(b[0])), Number(b[8])])), activeTeam: Number(s.activeTeam) };
-      })()`,
+          const s = window.__hoaHost.snap();
+          if (!s) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          const minis = rows.filter((b) => Number(b[0]) === 10).length;
+          if (minis < 1) return null;
+          return {
+            minis,
+            kinds: rows.map((b) => Number(b[0])),
+            sounds: Array.isArray(s.sounds) ? s.sounds.map((r) => String(r[0])) : [],
+            triggerHint: Boolean(s.triggerHint),
+          };
+        })()`,
+        10000,
+        "screen tap triggers White squirrel hop/mini",
       );
-      const missingOwn = localOwnBefore.ids.filter((id) => !(String(id) in localOwnAfter.hp));
-      assert.deepEqual(missingOwn, [], "own-team blocks survived solo shot");
-      for (const id of localOwnBefore.ids) {
-        assert.ok(
-          localOwnAfter.hp[String(id)] >= localOwnBefore.hp[String(id)] - 0.002,
-          `own block ${id} damaged`,
-        );
-      }
-      await screenshot(screenLocal.sessionId, "live-web-local-solo-flight.png", 15000);
-      console.log(
-        "e2e-cloud: phone solo + touch tap trigger ok",
-        JSON.stringify({ aim: localAim, flight: mainFlight, split: splitSnap, captured }),
+      assert.ok(whiteTriggered.minis >= 1, "White trigger spawned squirrel mini");
+      await screenshot(passScreen.sessionId, "pass-play-desktop-white-flight.png", 15000);
+
+      const redTurn = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.passPlay !== true || !s) return null;
+          if (s.phase !== "aim" || Number(s.activeTeam) !== 1) return null;
+          if (s.activePlayerName !== "Red") return null;
+          return {
+            phase: s.phase,
+            activeTeam: s.activeTeam,
+            activePlayerName: s.activePlayerName,
+            weaponId: s.weaponId,
+            banner: s.banner,
+            triggerHint: Boolean(s.triggerHint),
+          };
+        })()`,
+        25000,
+        "Red turn active after White shot",
       );
-      await closePage(phoneLocal);
-      await closePage(screenLocal);
+      assert.equal(redTurn.activePlayerName, "Red");
+      assert.match(String(redTurn.banner?.title || ""), /RED/i, "Red turn banner indicator");
+      await screenshot(passScreen.sessionId, "pass-play-desktop-red-turn.png", 15000);
+
+      // Red mouse pull-back aim + fire.
+      const redEndX = whiteStartX - Math.cos(passAngle) * passDist;
+      const redEndY = whiteStartY + Math.sin(passAngle) * passDist;
+      await mouseDrag(passScreen.sessionId, whiteStartX, whiteStartY, redEndX, redEndY, 7);
+      await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return s.phase === "flight" || rows.length > 0 ? { phase: s.phase, bullets: rows.length } : null;
+        })()`,
+        10000,
+        "Red mouse release fires",
+      );
+
+      // Pause via Escape, verify overlay, resume via Escape.
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyDown",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyUp",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await waitEval(
+        passScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden")); })()`,
+        10000,
+        "pass play Escape pauses",
+      );
+      await screenshot(passScreen.sessionId, "pass-play-desktop-paused.png", 10000);
+      const timerAtPassPause = await evalJs(
+        passScreen.sessionId,
+        `Number(window.__hoaHost.snap().timer)`,
+      );
+      await sleep(250);
+      assert.equal(
+        await evalJs(passScreen.sessionId, `Number(window.__hoaHost.snap().timer)`),
+        timerAtPassPause,
+        "pass play timer frozen while paused",
+      );
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyDown",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyUp",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await waitEval(
+        passScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && !s.paused && document.getElementById("pause-overlay").classList.contains("hidden")); })()`,
+        10000,
+        "pass play Escape resumes",
+      );
+
+      // Fast-forward the round to its end to exercise the end overlay.
+      await finishPassRound(passScreen.sessionId);
+      const passEndInfo = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const o = document.getElementById("end-overlay");
+          const l = window.__hoaHost.lobby();
+          if (!o || o.classList.contains("hidden") || !l) return null;
+          if (l.phase !== "roundEnd" || l.passPlay !== true) return null;
+          return {
+            text: o.textContent.replace(/\\s+/g, " ").trim(),
+            next: Boolean(o.querySelector('[data-end-action="next"]')),
+            quit: Boolean(o.querySelector('[data-end-action="quit"]')),
+            passPlay: l.passPlay,
+          };
+        })()`,
+        10000,
+        "pass round end overlay",
+      );
+      assert.equal(passEndInfo.next, true);
+      assert.equal(passEndInfo.quit, true);
+      assert.equal(passEndInfo.passPlay, true, "pass play continues at round end");
+      assert.match(passEndInfo.text, /ROUND OVER/i);
+      await screenshot(passScreen.sessionId, "pass-play-desktop-end.png", 12000);
+
+      await clickSelector(passScreen.sessionId, '[data-end-action="next"]', "end overlay Next");
+      await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          return Boolean(l && l.phase === "playing" && l.passPlay === true && s && s.round === 2 && (s.phase === "countdown" || s.phase === "aim"));
+        })()`,
+        15000,
+        "pass next round starts round 2 in pass play",
+      );
+
+      // Pause -> Quit returns to the passive QR lobby with pass state cleared.
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyDown",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await cdp.send(
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyUp",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+          nativeVirtualKeyCode: 27,
+        },
+        passScreen.sessionId,
+      );
+      await waitEval(
+        passScreen.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden")); })()`,
+        10000,
+        "pass play paused before quit",
+      );
+      await clickSelector(passScreen.sessionId, "#pause-quit", "pass pause Quit");
+      const returnedLobby = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const o = document.getElementById("lobby-overlay");
+          const m = document.getElementById("menu-overlay");
+          if (!l || l.phase !== "lobby" || l.passPlay !== false) return null;
+          if (!o || o.classList.contains("hidden") || !document.getElementById("qr-join")) return null;
+          if (!m || !m.classList.contains("hidden")) return null;
+          if (l.players.some((p) => p.id === "pass-white" || p.id === "pass-red")) return null;
+          return {
+            phase: l.phase,
+            passPlay: l.passPlay,
+            players: l.players.length,
+            menuBtn: Boolean(document.getElementById("lobby-menu-btn")),
+            local: window.__hoaHost.bridge().canLocalControl(),
+          };
+        })()`,
+        15000,
+        "pass quit returns to passive QR lobby",
+      );
+      assert.equal(returnedLobby.passPlay, false);
+      assert.equal(returnedLobby.local, false);
+      assert.equal(returnedLobby.menuBtn, true, "QR lobby MENU returns after quit");
+      await screenshot(passScreen.sessionId, "pass-play-desktop-returned-lobby.png", 15000);
+
+      // After pass exits, phones can join and start a normal fresh match.
+      const phonePassB = await openPage("phonePassB", 844, 390, true);
+      const phonePassC = await openPage("phonePassC", 844, 390, true);
+      await navigate(phonePassB.sessionId, `${base}/play?room=${passRoom}`);
+      await waitEval(
+        phonePassB.sessionId,
+        `Boolean(window.__hoaController && document.querySelector(".team-btn.white") && window.__hoaController.state().isMaster === true)`,
+        15000,
+        "fresh phone B master after pass quit",
+      );
+      await navigate(phonePassC.sessionId, `${base}/play?room=${passRoom}`);
+      await cdp.send("Page.bringToFront", {}, passScreen.sessionId);
+      await waitEval(
+        phonePassC.sessionId,
+        `Boolean(window.__hoaController && document.querySelector(".team-btn.red"))`,
+        15000,
+        "fresh phone C lobby after pass quit",
+      );
+      const phoneFresh = await evalJs(
+        phonePassB.sessionId,
+        `({ solo: Boolean(document.getElementById("start-solo")), disabled: document.getElementById("start-match")?.disabled === true, hint: document.getElementById("start-hint")?.textContent?.trim() || "", text: document.body.textContent.replace(/\\s+/g, " ").trim() })`,
+      );
+      assert.equal(phoneFresh.solo, false, "no Solo button on master phone");
+      assert.equal(phoneFresh.disabled, true, "Start disabled until teams picked");
+      assert.ok(!/\bSolo\b|\bAI\b/i.test(phoneFresh.text), "no Solo/AI text on fresh phone");
+      await clickSelector(phonePassB.sessionId, ".team-btn.white", "fresh phone B White");
+      await waitEval(
+        passScreen.sessionId,
+        `window.__hoaHost.lobby().players.some((p) => !p.ai && p.team === 0)`,
+        15000,
+        "fresh phone B joined White",
+      );
+      await cdp.send("Page.bringToFront", {}, passScreen.sessionId);
+      await clickSelector(phonePassC.sessionId, ".team-btn.white", "fresh phone C white team");
+      await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const humans = window.__hoaHost.lobby().players.filter((p) => !p.ai);
+          return humans.length === 2 && humans.every((p) => p.team === 0);
+        })()`,
+        15000,
+        "fresh phones both assigned White",
+      );
+      const freshHint = await waitEval(
+        phonePassB.sessionId,
+        `(() => {
+          const btn = document.getElementById("start-match");
+          const hint = document.getElementById("start-hint");
+          if (!btn || !btn.disabled || !hint || hint.textContent.trim() !== "Need White + Red") return null;
+          return hint.textContent.trim();
+        })()`,
+        15000,
+        "fresh master phone Need White + Red hint",
+      );
+      assert.equal(freshHint, "Need White + Red");
+      await screenshot(phonePassB.sessionId, "pass-play-phone-master-lobby.png", 6000);
+      await clickSelector(phonePassC.sessionId, ".team-btn.red", "fresh phone C Red");
+      await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const humans = l.players.filter((p) => !p.ai);
+          return Boolean(l.canStart === true && humans.length === 2 && humans.some((p) => p.team === 0) && humans.some((p) => p.team === 1) && !humans.some((p) => p.id === "pass-white" || p.id === "pass-red") && l.players.every((p) => !p.ai) && l.passPlay === false);
+        })()`,
+        15000,
+        "fresh phones can start after pass lobby cleanup",
+      );
+      await clickSelector(phonePassB.sessionId, "#start-match", "fresh master Start");
+      const freshMatch = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.phase !== "playing" || l.passPlay !== false || !s) return null;
+          if (s.phase !== "aim") return null;
+          return {
+            phase: s.phase,
+            activeTeam: s.activeTeam,
+            activePlayerName: s.activePlayerName,
+            players: l.players.map((p) => ({ id: p.id, team: p.team, ai: p.ai })),
+          };
+        })()`,
+        20000,
+        "fresh phone match starts without pass or AI",
+      );
+      assert.equal(
+        freshMatch.players.some((p) => p.ai),
+        false,
+        "no AI in fresh phone match",
+      );
+      assert.equal(
+        freshMatch.players.some((p) => p.id === "pass-white" || p.id === "pass-red"),
+        false,
+        "no pass players in fresh match",
+      );
+      await closePage(phonePassB);
+      await closePage(phonePassC);
+      await closePage(passScreen);
     }
+
+    // ================================================================
+    // e4) Pass & Play Blood Mode desktop flight background stability
+    // ================================================================
+    {
+      step = "pass and play blood flight";
+      const passBloodRoom = "PASS3";
+      const passBlood = await openPage("passBlood", 1920, 1080, false);
+      await navigate(passBlood.sessionId, `${base}/?room=${passBloodRoom}&blood=1`);
+      await waitEval(
+        passBlood.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn") && document.body.classList.contains("blood-mode"))`,
+        30000,
+        "blood pass QR lobby",
+      );
+      await clickSelector(passBlood.sessionId, "#lobby-menu-btn", "blood TV MENU");
+      await clickSelector(passBlood.sessionId, "#menu-pass-play", "blood PASS & PLAY");
+      const bloodAim = await waitEval(
+        passBlood.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.phase !== "playing" || l.passPlay !== true) return null;
+          if (!s || s.phase !== "aim" || s.passPlay !== true || Number(s.activeTeam) !== 0) return null;
+          if (!document.body.classList.contains("blood-mode")) return null;
+          return {
+            phase: s.phase,
+            activePlayerName: s.activePlayerName,
+            weaponId: s.weaponId,
+            debug: window.__hoaHost.screenDebug(),
+            passBg: getComputedStyle(document.querySelector(".qr-board-single") || document.body).backgroundColor,
+          };
+        })()`,
+        20000,
+        "blood pass aim White",
+      );
+      assert.equal(bloodAim.activePlayerName, "White");
+      assert.ok(bloodAim.debug.groundY > 0);
+      await screenshot(passBlood.sessionId, "pass-play-blood-aim.png", 15000);
+      const bloodCanvas = await evalJs(
+        passBlood.sessionId,
+        `(() => { const r = document.getElementById("stage").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      );
+      const bStartX = bloodCanvas.left + bloodCanvas.w * 0.5;
+      const bStartY = bloodCanvas.top + bloodCanvas.h * 0.56;
+      const bAngle = (35 * Math.PI) / 180;
+      const bDist = 230;
+      await mouseDrag(
+        passBlood.sessionId,
+        bStartX,
+        bStartY,
+        bStartX - Math.cos(bAngle) * bDist,
+        bStartY + Math.sin(bAngle) * bDist,
+        7,
+      );
+      await waitEval(
+        passBlood.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "flight") return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return rows.length > 0 ? true : null;
+        })()`,
+        10000,
+        "blood pass mouse release fires",
+      );
+      const bloodFlight = await evalJs(
+        passBlood.sessionId,
+        `new Promise((resolve) => {
+          const check = () => {
+            const s = window.__hoaHost.snap();
+            const c = document.getElementById("stage");
+            const ctx = c.getContext("2d");
+            const d = ctx.getImageData(0, 0, c.width, c.height).data;
+            let warm = 0;
+            for (let i = 0; i < d.length; i += 4) {
+              if (d[i] > 190 && d[i + 1] > 150 && d[i + 2] < 110) warm++;
+            }
+            resolve({
+              debug: window.__hoaHost.screenDebug(),
+              phase: s ? s.phase : null,
+              camMode: s && s.cam ? s.cam.mode : null,
+              warm,
+              blood: document.body.classList.contains("blood-mode"),
+            });
+          };
+          requestAnimationFrame(() => requestAnimationFrame(check));
+        })`,
+      );
+      assert.equal(bloodFlight.phase, "flight");
+      assert.notEqual(bloodFlight.camMode, "global", "blood flight uses follow camera");
+      assert.equal(bloodFlight.blood, true);
+      assert.equal(bloodFlight.warm, 0, "blood flight has no warm yellow/amber pixels");
+      assert.ok(
+        Math.abs(bloodFlight.debug.groundY - bloodAim.debug.groundY) < 0.01,
+        `blood ground moved aim->flight: ${bloodAim.debug.groundY} -> ${bloodFlight.debug.groundY}`,
+      );
+      assert.ok(
+        Math.abs(bloodFlight.debug.horizonY - bloodAim.debug.horizonY) < 0.01,
+        `blood horizon moved aim->flight: ${bloodAim.debug.horizonY} -> ${bloodFlight.debug.horizonY}`,
+      );
+      await screenshot(passBlood.sessionId, "pass-play-blood-flight.png", 15000);
+      await closePage(passBlood);
+    }
+
     // ================================================================
     // h) Host disconnect -> phones offline -> new screen takeover
     // ================================================================
@@ -2821,6 +3326,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       const code = document.getElementById("room-code");
       const cr = code ? code.getBoundingClientRect() : null;
       const overlay = document.getElementById("lobby-overlay");
+      const mb = document.getElementById("lobby-menu-btn");
+      const mbr = mb ? mb.getBoundingClientRect() : null;
       return {
         vw, vh,
         docScrollWidth: document.documentElement.scrollWidth,
@@ -2832,6 +3339,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         dark,
         code: code ? { text: code.textContent.trim(), left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom } : null,
         buttons: Array.from(overlay.querySelectorAll("button")).length,
+        menuBtn: mb && mbr ? { text: mb.textContent.trim(), left: mbr.left, right: mbr.right, top: mbr.top, bottom: mbr.bottom, w: mbr.width, h: mbr.height } : null,
         text: overlay.textContent.replace(/\\s+/g, " ").trim(),
         bg: getComputedStyle(board).backgroundColor,
       };
@@ -2864,24 +3372,22 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         );
         assert.ok(info.dark > 100, `${label}: QR empty dark=${info.dark}`);
         assert.equal(info.code?.text, mobileRoom, `${label}: room code`);
-        assert.equal(info.buttons, 0, `${label}: no TV controls`);
+        assert.equal(info.buttons, 1, `${label}: only the small MENU control`);
+        assert.ok(
+          info.menuBtn && info.menuBtn.text === "MENU",
+          `${label}: MENU button missing ${JSON.stringify(info.menuBtn)}`,
+        );
+        assert.ok(
+          info.menuBtn.left >= -1 &&
+            info.menuBtn.right <= width + 1 &&
+            info.menuBtn.top >= -1 &&
+            info.menuBtn.bottom <= info.vh + 1 &&
+            info.menuBtn.w >= 34 &&
+            info.menuBtn.h >= 20,
+          `${label}: MENU button fit ${JSON.stringify(info.menuBtn)}`,
+        );
         assert.ok(!/stream|green|purple/i.test(info.text), `${label}: stale copy ${info.text}`);
       };
-      const mobileCanvasStatsExpr = `(() => {
-      const c = document.getElementById("stage");
-      if (!c) return null;
-      const ctx = c.getContext("2d");
-      const d = ctx.getImageData(0, 0, c.width, c.height).data;
-      let nonBlank = 0;
-      let hash = 0;
-      const colors = new Set();
-      for (let i = 0; i < d.length; i += 4 * 97) {
-        if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) nonBlank++;
-        colors.add((d[i] >> 4) + "," + (d[i + 1] >> 4) + "," + (d[i + 2] >> 4));
-        hash = (hash * 31 + d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7) >>> 0;
-      }
-      return { w: c.width, h: c.height, nonBlank, colors: colors.size, hash };
-    })()`;
       const mobileLobby = await evalJs(mobileScreen.sessionId, mobileBoardExpr);
       assertMobileBoard(mobileLobby, "mobile portrait lobby", 390);
       assert.equal(
@@ -2890,6 +3396,51 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       await screenshot(mobileScreen.sessionId, "live-mobile-screen-lobby.png");
       console.log("e2e-cloud: mobile portrait passive QR board", JSON.stringify(mobileLobby));
+
+      // Touch the small MENU pill, verify the compact menu fits, then close it.
+      await touchTap(
+        mobileScreen.sessionId,
+        mobileLobby.menuBtn.left + mobileLobby.menuBtn.w / 2,
+        mobileLobby.menuBtn.top + mobileLobby.menuBtn.h / 2,
+      );
+      const mobileMenuInfo = await waitEval(
+        mobileScreen.sessionId,
+        `(() => {
+          const o = document.getElementById("menu-overlay");
+          if (!o || o.classList.contains("hidden")) return null;
+          const panel = o.querySelector(".menu-panel");
+          const r = panel ? panel.getBoundingClientRect() : null;
+          if (!r) return null;
+          if (r.left < -1 || r.right > window.innerWidth + 1 || r.top < -1 || r.bottom > window.innerHeight + 1) return null;
+          return {
+            pass: document.getElementById("menu-pass-play")?.textContent?.trim() || "",
+            close: document.getElementById("menu-close")?.textContent?.trim() || "",
+            panel: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+            overlayScroll: o.scrollWidth,
+            overlayClient: o.clientWidth,
+          };
+        })()`,
+        10000,
+        "mobile TV menu opens with touch",
+      );
+      assert.equal(mobileMenuInfo.pass, "PASS & PLAY");
+      assert.equal(mobileMenuInfo.close, "CLOSE");
+      assert.ok(
+        mobileMenuInfo.overlayScroll <= mobileMenuInfo.overlayClient + 1,
+        "mobile menu no overflow",
+      );
+      await screenshot(mobileScreen.sessionId, "live-mobile-menu-open.png", 8000);
+      const mobileCloseRect = await evalJs(
+        mobileScreen.sessionId,
+        `(() => { const r = document.getElementById("menu-close").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
+      await touchTap(mobileScreen.sessionId, mobileCloseRect.x, mobileCloseRect.y);
+      await waitEval(
+        mobileScreen.sessionId,
+        `document.getElementById("menu-overlay").classList.contains("hidden") === true`,
+        10000,
+        "mobile TV menu closes with touch",
+      );
 
       // Master phone controls Blood Mode; TV lobby updates immediately.
       const phoneMobile = await openPage("phoneMobile", 844, 390, true);
@@ -2985,275 +3536,396 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       await screenshot(mobileScreen.sessionId, "live-mobile-screen-landscape.png");
       console.log("e2e-cloud: mobile landscape passive QR board", JSON.stringify(mobileLandscape));
 
-      // Restore portrait and play via master phone Solo vs AI.
+      await closePage(phoneMobile);
+      await closePage(mobileScreen);
+    }
+
+    // ================================================================
+    // k2) Pass & Play mobile portrait (touch, no phones)
+    // ================================================================
+    {
+      step = "pass and play mobile";
+      const passMobileRoom = "PASS2";
+      const passMobile = await openPage("passMobile", 390, 844, true);
       await cdp.send(
-        "Emulation.setDeviceMetricsOverride",
-        { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
-        mobileScreen.sessionId,
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 5 },
+        passMobile.sessionId,
       );
+      await navigate(passMobile.sessionId, `${base}/?room=${passMobileRoom}`);
       await waitEval(
-        mobileScreen.sessionId,
-        `window.innerWidth === 390 && window.innerHeight === 844`,
-        5000,
-        "mobile portrait metrics restored",
+        passMobile.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn"))`,
+        30000,
+        "pass mobile QR lobby with MENU",
       );
-      step = "mobile big screen local play";
-      await clickSelector(phoneMobile.sessionId, ".team-btn.white", "mobile phone white");
-      await waitEval(
-        mobileScreen.sessionId,
-        `window.__hoaHost.lobby().players.some((p) => !p.ai && p.team === 0)`,
-        15000,
-        "mobile phone joined White",
-      );
-      await clickSelector(phoneMobile.sessionId, "#start-solo", "mobile master Solo");
-      await waitEval(
-        mobileScreen.sessionId,
-        `(() => { const s = window.__hoaHost.snap(); const l = window.__hoaHost.lobby(); return Boolean(s && l && l.phase === "playing" && (s.phase === "countdown" || s.phase === "aim") && !l.players.some((p) => p.id === "local-screen")); })()`,
-        20000,
-        "mobile solo match starts from phone with no host player",
-      );
-      const mobileAimSnap = await waitEval(
-        mobileScreen.sessionId,
+      const passMobileLobby = await evalJs(
+        passMobile.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s || s.phase !== "aim") return null;
-        return {
-          phase: s.phase, activeTeam: s.activeTeam, activePlayerName: s.activePlayerName,
-          bodies: Array.isArray(s.bodies) ? s.bodies.length : 0,
-          chars: Array.isArray(s.chars) ? s.chars.length : 0,
-          teams: Array.isArray(s.teams) ? s.teams.length : 0,
-          room: s.room,
-          cam: s.cam ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) } : null,
-          bodyTeams: Array.from(new Set((s.bodies || []).map((b) => (Array.isArray(b) && b.length >= 11 ? Number(b[10]) : NaN)))),
-        };
-      })()`,
-        20000,
-        "mobile solo snapshot aim phase",
+          const l = window.__hoaHost.lobby();
+          const m = document.getElementById("lobby-menu-btn");
+          const r = m ? m.getBoundingClientRect() : null;
+          return {
+            passPlay: l.passPlay,
+            players: l.players.length,
+            menu: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+            docW: document.documentElement.scrollWidth,
+            local: window.__hoaHost.bridge().canLocalControl(),
+          };
+        })()`,
       );
-      await waitEval(
-        mobileScreen.sessionId,
-        `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
-        15000,
-        "mobile lobby overlay hidden during match",
-      );
-      assert.equal(mobileAimSnap.room, mobileRoom);
-      assert.ok(mobileAimSnap.bodies > 100, `mobile solo bodies ${mobileAimSnap.bodies}`);
-      assert.equal(mobileAimSnap.teams, 2);
-      assert.equal(mobileAimSnap.cam.mode, "global", "mobile aim camera global");
-      assert.equal(mobileAimSnap.cam.zoom, 1, "mobile aim camera zoom 1");
-      assert.equal(mobileAimSnap.cam.x, 0, "mobile aim camera x 0");
-      assert.equal(mobileAimSnap.cam.y, -14, "mobile aim camera y -14");
+      assert.equal(passMobileLobby.passPlay, false);
+      assert.equal(passMobileLobby.players, 0);
+      assert.equal(passMobileLobby.local, false);
       assert.ok(
-        mobileAimSnap.bodyTeams.includes(0) &&
-          mobileAimSnap.bodyTeams.includes(1) &&
-          mobileAimSnap.bodyTeams.includes(-1),
+        passMobileLobby.menu &&
+          passMobileLobby.menu.right <= 391 &&
+          passMobileLobby.menu.bottom <= 845,
       );
-      assert.notEqual(mobileAimSnap.activePlayerName, "AI Red");
-      await waitEval(
-        mobileScreen.sessionId,
-        `document.querySelector("#lobby-overlay").classList.contains("hidden") === true`,
-        15000,
-        "mobile lobby hidden",
-      );
-      const mobileCanvasA = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
-      assert.ok(
-        mobileCanvasA && mobileCanvasA.nonBlank > 100,
-        `mobile canvas blank: ${JSON.stringify(mobileCanvasA)}`,
-      );
-      assert.ok(
-        mobileCanvasA.colors > 5,
-        `mobile canvas lacks detail: ${JSON.stringify(mobileCanvasA)}`,
-      );
-      await screenshot(mobileScreen.sessionId, "live-mobile-screen-game.png");
-      // Pause via real touch on big-screen pause pill, then resume via touch.
-      await waitEval(
-        mobileScreen.sessionId,
-        `Boolean(document.getElementById("pause-btn") && !document.getElementById("pause-btn").classList.contains("hidden"))`,
+      assert.ok(passMobileLobby.docW <= 391, "mobile pass lobby no horizontal overflow");
+      await screenshot(passMobile.sessionId, "pass-play-mobile-lobby.png", 12000);
+
+      await touchTap(passMobile.sessionId, passMobileLobby.menu.x, passMobileLobby.menu.y);
+      const passMobileMenu = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const o = document.getElementById("menu-overlay");
+          if (!o || o.classList.contains("hidden")) return null;
+          const r = o.querySelector(".menu-panel")?.getBoundingClientRect();
+          const passBtn = document.getElementById("menu-pass-play");
+          if (!r || !passBtn) return null;
+          if (r.left < -1 || r.right > window.innerWidth + 1 || r.top < -1 || r.bottom > window.innerHeight + 1) return null;
+          const pr = passBtn.getBoundingClientRect();
+          return { pass: { x: pr.left + pr.width / 2, y: pr.top + pr.height / 2 }, panel: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } };
+        })()`,
         10000,
-        "mobile pause pill visible",
+        "pass mobile menu open",
       );
-      const pauseRect = await evalJs(
-        mobileScreen.sessionId,
-        `(() => { const r = document.getElementById("pause-btn").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      await screenshot(passMobile.sessionId, "pass-play-mobile-menu.png", 8000);
+      await touchTap(passMobile.sessionId, passMobileMenu.pass.x, passMobileMenu.pass.y);
+      const mobilePassAim = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.phase !== "playing" || l.passPlay !== true) return null;
+          if (!s || s.phase !== "aim" || s.passPlay !== true || Number(s.activeTeam) !== 0) return null;
+          if (s.activePlayerName !== "White") return null;
+          if (l.players.some((p) => p.ai) || l.players.some((p) => p.id === "local-screen")) return null;
+          if (!document.getElementById("lobby-overlay").classList.contains("hidden")) return null;
+          if (!document.getElementById("menu-overlay").classList.contains("hidden")) return null;
+          return {
+            activeTeam: s.activeTeam,
+            activePlayerName: s.activePlayerName,
+            weaponId: s.weaponId,
+            banner: s.banner,
+            local: window.__hoaHost.bridge().canLocalControl(),
+            debug: window.__hoaHost.screenDebug(),
+            players: l.players.map((p) => ({ id: p.id, team: p.team, ai: p.ai })),
+          };
+        })()`,
+        20000,
+        "pass mobile aim White",
       );
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        {
-          type: "touchStart",
-          touchPoints: [
-            { x: pauseRect.x, y: pauseRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 },
-          ],
-        },
-        mobileScreen.sessionId,
-      );
-      await sleep(40);
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        { type: "touchEnd", touchPoints: [] },
-        mobileScreen.sessionId,
-      );
-      await waitEval(
-        mobileScreen.sessionId,
-        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden") && s.bullets.length === 0); })()`,
-        15000,
-        "mobile touch pause freezes game and shows overlay",
-      );
-      const pauseCopy = await evalJs(
-        mobileScreen.sessionId,
-        `document.getElementById("pause-overlay").textContent.replace(/\\s+/g, " ").trim()`,
-      );
+      assert.equal(mobilePassAim.activePlayerName, "White");
+      assert.equal(mobilePassAim.weaponId, "triples", "deterministic PASS2 White weapon");
+      assert.match(String(mobilePassAim.banner?.title || ""), /WHITE/i);
+      assert.equal(mobilePassAim.local, true);
+      assert.equal(mobilePassAim.players.length, 2);
       assert.ok(
-        pauseCopy.length < 30 && /PAUSED/i.test(pauseCopy),
-        `pause overlay copy too long: ${pauseCopy}`,
+        mobilePassAim.debug.groundY > 0 &&
+          mobilePassAim.debug.horizonY === mobilePassAim.debug.groundY,
       );
-      await screenshot(mobileScreen.sessionId, "live-mobile-screen-paused.png");
-      const resumeRect = await evalJs(
-        mobileScreen.sessionId,
-        `(() => { const r = document.getElementById("pause-resume").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      await screenshot(passMobile.sessionId, "pass-play-mobile-white-aim.png", 12000);
+
+      const mobileCanvas = await evalJs(
+        passMobile.sessionId,
+        `(() => { const r = document.getElementById("stage").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
       );
+      const mStartX = mobileCanvas.left + mobileCanvas.w * 0.5;
+      const mStartY = mobileCanvas.top + mobileCanvas.h * 0.56;
+      const mAngle = (35 * Math.PI) / 180;
+      const mDist = 150;
+      const mEndX = mStartX - Math.cos(mAngle) * mDist;
+      const mEndY = mStartY + Math.sin(mAngle) * mDist;
       await cdp.send(
         "Input.dispatchTouchEvent",
         {
           type: "touchStart",
-          touchPoints: [
-            { x: resumeRect.x, y: resumeRect.y, id: 1, radiusX: 8, radiusY: 8, force: 1 },
-          ],
+          touchPoints: [{ x: mStartX, y: mStartY, id: 1, radiusX: 9, radiusY: 9, force: 1 }],
         },
-        mobileScreen.sessionId,
+        passMobile.sessionId,
       );
-      await sleep(40);
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        { type: "touchEnd", touchPoints: [] },
-        mobileScreen.sessionId,
-      );
-      await waitEval(
-        mobileScreen.sessionId,
-        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && !s.paused && document.getElementById("pause-overlay").classList.contains("hidden")); })()`,
-        15000,
-        "mobile touch resume unpauses",
-      );
-      await waitEval(
-        phoneMobile.sessionId,
-        `Boolean(document.getElementById("aim-pad"))`,
-        15000,
-        "mobile phone aim pad visible",
-      );
-      const mobileAimBefore = await evalJs(
-        mobileScreen.sessionId,
-        `(() => { const s = window.__hoaHost.snap(); const a = s && s.activeAim; return a ? { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj: Array.isArray(s.traj) ? s.traj.length : 0 } : null; })()`,
-      );
-      const mPad = await evalJs(
-        phoneMobile.sessionId,
-        `(() => { const r = document.getElementById("aim-pad").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
-      );
-      const touchStartX = mPad.left + mPad.w * 0.55;
-      const touchStartY = mPad.top + mPad.h * 0.55;
-      const padAngle = (35 * Math.PI) / 180;
-      const padDist = 120;
-      const touchEndX = touchStartX - Math.cos(padAngle) * padDist;
-      const touchEndY = touchStartY + Math.sin(padAngle) * padDist;
-      await cdp.send(
-        "Input.dispatchTouchEvent",
-        {
-          type: "touchStart",
-          touchPoints: [
-            { x: touchStartX, y: touchStartY, id: 1, radiusX: 10, radiusY: 10, force: 1 },
-          ],
-        },
-        phoneMobile.sessionId,
-      );
-      for (let i = 1; i <= 5; i++) {
-        const u = i / 5;
+      for (let i = 1; i <= 7; i++) {
+        const u = i / 7;
         await cdp.send(
           "Input.dispatchTouchEvent",
           {
             type: "touchMove",
             touchPoints: [
               {
-                x: touchStartX + (touchEndX - touchStartX) * u,
-                y: touchStartY + (touchEndY - touchStartY) * u,
+                x: mStartX + (mEndX - mStartX) * u,
+                y: mStartY + (mEndY - mStartY) * u,
                 id: 1,
-                radiusX: 10,
-                radiusY: 10,
+                radiusX: 9,
+                radiusY: 9,
                 force: 1,
               },
             ],
           },
-          phoneMobile.sessionId,
+          passMobile.sessionId,
         );
-        await sleep(55);
+        await sleep(45);
       }
-      const mobileAimAfter = await waitEval(
-        mobileScreen.sessionId,
+      const mobileDragAim = await waitEval(
+        passMobile.sessionId,
         `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s || s.phase !== "aim") return null;
-        const a = s.activeAim;
-        const traj = Array.isArray(s.traj) ? s.traj.length : 0;
-        if (!a || !a.visible) return null;
-        if (traj <= 0 && !(Number(a.power) > 0.02)) return null;
-        const before = ${JSON.stringify(mobileAimBefore)};
-        const changed = !before || Number(a.angle) !== before.angle || Number(a.power) !== before.power;
-        return changed ? { visible: a.visible, angle: Number(a.angle), power: Number(a.power), traj } : null;
-      })()`,
-        15000,
-        "mobile touch drag moves aim",
+          const s = window.__hoaHost.snap();
+          const a = s && s.activeAim;
+          if (!s || s.phase !== "aim" || !a || !a.visible) return null;
+          const angle = Number(a.angle);
+          if (angle <= 25 || angle >= 50) return null;
+          const traj = Array.isArray(s.traj) ? s.traj.length : 0;
+          if (traj <= 0) return null;
+          return { angle, power: Number(a.power), traj };
+        })()`,
+        10000,
+        "mobile White touch pull-back aim",
       );
       assert.ok(
-        mobileAimAfter.angle > 30 && mobileAimAfter.angle < 50,
-        `mobile drag fires up-right (~40deg), got ${mobileAimAfter.angle}`,
+        mobileDragAim.angle > 28 && mobileDragAim.angle < 45,
+        `mobile aim angle ${mobileDragAim.angle}`,
       );
-      await screenshot(mobileScreen.sessionId, "live-mobile-screen-aim-pull.png");
       await cdp.send(
         "Input.dispatchTouchEvent",
         { type: "touchEnd", touchPoints: [] },
-        phoneMobile.sessionId,
-      );
-      const mobileFlight = await waitEval(
-        mobileScreen.sessionId,
-        `(() => {
-        const s = window.__hoaHost.snap();
-        if (!s) return null;
-        const rows = Array.isArray(s.bullets) ? s.bullets : [];
-        if (s.phase === "flight" || rows.length > 0 || (s.fx || []).length > 0) return { phase: s.phase, bullets: rows.length, fx: (s.fx || []).length, sounds: (s.sounds || []).length };
-        return null;
-      })()`,
-        20000,
-        "mobile touch release fires",
-      );
-      assert.ok(
-        mobileFlight.phase === "flight" || mobileFlight.bullets > 0 || mobileFlight.fx > 0,
-        "mobile touch release fired",
-      );
-      await screenshot(mobileScreen.sessionId, "live-mobile-screen-flight.png");
-      const mobileCanvasB = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
-      assert.notEqual(
-        mobileCanvasA.hash,
-        mobileCanvasB.hash,
-        "mobile game canvas should change between frames",
-      );
-      // Blood Mode live on mobile TV via master config.
-      await evalJs(
-        phoneMobile.sessionId,
-        `window.__hoaController.net.send({ t: "config", bloodMode: true })`,
+        passMobile.sessionId,
       );
       await waitEval(
-        mobileScreen.sessionId,
-        `window.__hoaHost.lobby().bloodMode === true && document.body.classList.contains("blood-mode")`,
-        15000,
-        "mobile screen blood mode during game",
+        passMobile.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "flight" || !s.triggerHint) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return rows.some((b) => Number(b[0]) === 5) ? { triggerHint: s.triggerHint, count: rows.length } : null;
+        })()`,
+        10000,
+        "mobile White touch release fires tri_main",
       );
-      await sleep(250);
-      const mobileBloodCanvas = await evalJs(mobileScreen.sessionId, mobileCanvasStatsExpr);
+      const mobileFlightFrame = await evalJs(
+        passMobile.sessionId,
+        `new Promise((resolve) => {
+          const check = () => {
+            const s = window.__hoaHost.snap();
+            resolve({
+              debug: window.__hoaHost.screenDebug(),
+              phase: s ? s.phase : null,
+              camMode: s && s.cam ? s.cam.mode : null,
+            });
+          };
+          requestAnimationFrame(() => requestAnimationFrame(check));
+        })`,
+      );
+      assert.equal(mobileFlightFrame.phase, "flight", "mobile flight frame still in flight");
+      assert.notEqual(mobileFlightFrame.camMode, "global", "mobile flight uses follow camera");
       assert.ok(
-        mobileBloodCanvas && mobileBloodCanvas.nonBlank > 100,
-        `mobile blood game canvas blank`,
+        Math.abs(mobileFlightFrame.debug.groundY - mobilePassAim.debug.groundY) < 0.01,
+        `mobile ground moved aim->flight: ${mobilePassAim.debug.groundY} -> ${mobileFlightFrame.debug.groundY}`,
       );
-      await screenshot(mobileScreen.sessionId, "live-mobile-screen-blood-game.png");
-      await closePage(phoneMobile);
-      await closePage(mobileScreen);
+      assert.ok(
+        Math.abs(mobileFlightFrame.debug.horizonY - mobilePassAim.debug.horizonY) < 0.01,
+        `mobile horizon moved aim->flight: ${mobilePassAim.debug.horizonY} -> ${mobileFlightFrame.debug.horizonY}`,
+      );
+      await touchTap(
+        passMobile.sessionId,
+        mobileCanvas.left + mobileCanvas.w * 0.5,
+        mobileCanvas.top + mobileCanvas.h * 0.42,
+      );
+      await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return rows.filter((b) => Number(b[0]) === 6).length >= 3 ? true : null;
+        })()`,
+        10000,
+        "mobile screen tap triggers tri split",
+      );
+      await screenshot(passMobile.sessionId, "pass-play-mobile-white-flight.png", 12000);
+
+      const mobileRedTurn = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          if (!l || l.passPlay !== true || !s) return null;
+          if (s.phase !== "aim" || Number(s.activeTeam) !== 1 || s.activePlayerName !== "Red") return null;
+          return { activeTeam: s.activeTeam, activePlayerName: s.activePlayerName, banner: s.banner, weaponId: s.weaponId };
+        })()`,
+        25000,
+        "mobile Red turn active",
+      );
+      assert.equal(mobileRedTurn.activePlayerName, "Red");
+      assert.match(String(mobileRedTurn.banner?.title || ""), /RED/i, "mobile Red turn banner");
+      await screenshot(passMobile.sessionId, "pass-play-mobile-red-turn.png", 12000);
+
+      // Red touch pull-back aim + release.
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [{ x: mStartX, y: mStartY, id: 1, radiusX: 9, radiusY: 9, force: 1 }],
+        },
+        passMobile.sessionId,
+      );
+      for (let i = 1; i <= 7; i++) {
+        const u = i / 7;
+        await cdp.send(
+          "Input.dispatchTouchEvent",
+          {
+            type: "touchMove",
+            touchPoints: [
+              {
+                x: mStartX + (mEndX - mStartX) * u,
+                y: mStartY + (mEndY - mStartY) * u,
+                id: 1,
+                radiusX: 9,
+                radiusY: 9,
+                force: 1,
+              },
+            ],
+          },
+          passMobile.sessionId,
+        );
+        await sleep(45);
+      }
+      await sleep(80);
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        passMobile.sessionId,
+      );
+      await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return s.phase === "flight" || rows.length > 0 ? true : null;
+        })()`,
+        10000,
+        "mobile Red touch release fires",
+      );
+
+      // Touch pause pill -> overlay -> touch resume.
+      const moodPauseRect = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const btn = document.getElementById("pause-btn");
+          if (!btn || btn.classList.contains("hidden")) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`,
+        10000,
+        "mobile pause pill visible in pass play",
+      );
+      await touchTap(passMobile.sessionId, moodPauseRect.x, moodPauseRect.y);
+      await waitEval(
+        passMobile.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden")); })()`,
+        10000,
+        "mobile touch pause overlay",
+      );
+      await screenshot(passMobile.sessionId, "pass-play-mobile-paused.png", 10000);
+      const moodResumeRect = await evalJs(
+        passMobile.sessionId,
+        `(() => { const r = document.getElementById("pause-resume").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
+      await touchTap(passMobile.sessionId, moodResumeRect.x, moodResumeRect.y);
+      await waitEval(
+        passMobile.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); return Boolean(s && !s.paused && document.getElementById("pause-overlay").classList.contains("hidden")); })()`,
+        10000,
+        "mobile touch resume",
+      );
+
+      await finishPassRound(passMobile.sessionId);
+      const mobileEndRect = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const o = document.getElementById("end-overlay");
+          if (!o || o.classList.contains("hidden")) return null;
+          const l = window.__hoaHost.lobby();
+          if (!l || l.phase !== "roundEnd" || l.passPlay !== true) return null;
+          const btn = o.querySelector('[data-end-action="next"]');
+          if (!btn) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`,
+        10000,
+        "mobile end overlay with Next",
+      );
+      await screenshot(passMobile.sessionId, "pass-play-mobile-end.png", 10000);
+      await touchTap(passMobile.sessionId, mobileEndRect.x, mobileEndRect.y);
+      await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const s = window.__hoaHost.snap();
+          return Boolean(l && l.phase === "playing" && l.passPlay === true && s && s.round === 2 && (s.phase === "countdown" || s.phase === "aim"));
+        })()`,
+        15000,
+        "mobile Next round starts round 2",
+      );
+
+      const moodPauseRect2 = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const btn = document.getElementById("pause-btn");
+          if (!btn || btn.classList.contains("hidden")) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`,
+        10000,
+        "mobile pause pill visible in round 2",
+      );
+      await touchTap(passMobile.sessionId, moodPauseRect2.x, moodPauseRect2.y);
+      await waitEval(
+        passMobile.sessionId,
+        `(() => { const s = window.__hoaHost.snap(); const o = document.getElementById("pause-overlay"); return Boolean(s && s.paused && o && !o.classList.contains("hidden")); })()`,
+        10000,
+        "mobile round 2 paused",
+      );
+      const moodQuitRect = await evalJs(
+        passMobile.sessionId,
+        `(() => { const r = document.getElementById("pause-quit").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      );
+      await touchTap(passMobile.sessionId, moodQuitRect.x, moodQuitRect.y);
+      const mobileReturned = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const l = window.__hoaHost.lobby();
+          const o = document.getElementById("lobby-overlay");
+          const m = document.getElementById("menu-overlay");
+          if (!l || l.phase !== "lobby" || l.passPlay !== false) return null;
+          if (!o || o.classList.contains("hidden") || !document.getElementById("qr-join")) return null;
+          if (!m || !m.classList.contains("hidden")) return null;
+          if (l.players.some((p) => p.id === "pass-white" || p.id === "pass-red")) return null;
+          if (!document.getElementById("lobby-menu-btn")) return null;
+          return { passPlay: l.passPlay, players: l.players.length, local: window.__hoaHost.bridge().canLocalControl() };
+        })()`,
+        15000,
+        "mobile pass quit returns to QR lobby",
+      );
+      assert.equal(mobileReturned.passPlay, false);
+      assert.equal(mobileReturned.local, false);
+      await screenshot(passMobile.sessionId, "pass-play-mobile-returned-lobby.png", 12000);
+      await closePage(passMobile);
     }
+
     // ================================================================
     // i) Hygiene: zero console errors / exceptions, processes alive
     // ================================================================

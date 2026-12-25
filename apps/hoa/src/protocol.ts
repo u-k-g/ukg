@@ -1,9 +1,13 @@
 // Canonical protocol constants and message shapes for THE HOA.
-// Mirrors work/CANONICAL-SPEC.md exactly. Do not reorder arrays.
+// Content tables come from src/generated/content.json, generated from
+// blood-server/data.blood by scripts/generate-content.cjs. Do not edit the
+// generated file by hand. Do not reorder arrays.
+
+import content from "./generated/content.json";
 
 export type Team = 0 | 1;
 
-export const TEAM_NAMES: readonly string[] = ["White", "Red"];
+export const TEAM_NAMES: readonly string[] = content.teamNames;
 export const TEAM_COLORS: readonly string[] = ["#f7f3ea", "#d21f33"];
 export const TEAM_DARK: readonly string[] = ["#232a33", "#8e1322"];
 export const TEAM_LIGHT: readonly string[] = ["#ffffff", "#fde3e6"];
@@ -19,9 +23,9 @@ export const PLAYER_COLORS: readonly string[] = [
 ];
 
 export const ROOM_DEFAULT = "HOME";
-export const MAX_CHARACTERS_PER_TEAM = 6;
-export const MAX_TURN_TIME = 25;
-export const GRAVITY = 9.81;
+export const MAX_CHARACTERS_PER_TEAM = content.constants.maxCharactersPerTeam;
+export const MAX_TURN_TIME = content.constants.maxTurnTime;
+export const GRAVITY = content.constants.gravity;
 
 export interface CharacterDef {
   id: string;
@@ -32,80 +36,7 @@ export interface CharacterDef {
   width: number;
 }
 
-export const CHARACTERS: readonly CharacterDef[] = [
-  {
-    id: "betty",
-    name: "Betty",
-    defaultWeapon: "flamingo",
-    bio: "Lawn perfectionist",
-    height: 2.0,
-    width: 1.1,
-  },
-  {
-    id: "ron",
-    name: "Ron",
-    defaultWeapon: "leafblower",
-    bio: "Leaf blower",
-    height: 2.3,
-    width: 1.3,
-  },
-  {
-    id: "hank",
-    name: "Hank",
-    defaultWeapon: "boulder",
-    bio: "Boulder",
-    height: 3.2,
-    width: 1.8,
-  },
-  {
-    id: "pete",
-    name: "Pete",
-    defaultWeapon: "citation",
-    bio: "Street captain",
-    height: 1.65,
-    width: 1.05,
-  },
-  {
-    id: "chad",
-    name: "Chad",
-    defaultWeapon: "skyrocket",
-    bio: "Fireworks",
-    height: 2.2,
-    width: 1.2,
-  },
-  {
-    id: "mort",
-    name: "Mort",
-    defaultWeapon: "triples",
-    bio: "Sprinklers",
-    height: 2.5,
-    width: 1.35,
-  },
-  {
-    id: "nora",
-    name: "Nora",
-    defaultWeapon: "granola",
-    bio: "Granola",
-    height: 2.1,
-    width: 1.25,
-  },
-  {
-    id: "gus",
-    name: "Gus",
-    defaultWeapon: "squirrel",
-    bio: "Squirrels",
-    height: 2.2,
-    width: 1.3,
-  },
-  {
-    id: "twins",
-    name: "The Twins",
-    defaultWeapon: "drone",
-    bio: "Drone twins",
-    height: 2.0,
-    width: 1.4,
-  },
-];
+export const CHARACTERS: readonly CharacterDef[] = content.characters;
 
 export const CHAR_IDS: readonly string[] = CHARACTERS.map((c) => c.id);
 
@@ -115,72 +46,11 @@ export interface WeaponDef {
   desc: string;
 }
 
-export const WEAPON_IDS: readonly string[] = [
-  "flamingo",
-  "leafblower",
-  "boulder",
-  "citation",
-  "skyrocket",
-  "triples",
-  "granola",
-  "squirrel",
-  "drone",
-];
+export const WEAPON_IDS: readonly string[] = content.weaponIds;
 
-export const SPECIAL_WEAPON_ID = "selflaunch";
+export const SPECIAL_WEAPON_ID = content.specialWeaponId;
 
-export const WEAPONS: Readonly<Record<string, WeaponDef>> = {
-  flamingo: {
-    id: "flamingo",
-    name: "Flamingo Fling",
-    desc: "Bouncy flamingo",
-  },
-  leafblower: {
-    id: "leafblower",
-    name: "Leaf Blower Blast",
-    desc: "Blast pod",
-  },
-  boulder: {
-    id: "boulder",
-    name: "Mulch Boulder",
-    desc: "Heavy boulder",
-  },
-  citation: {
-    id: "citation",
-    name: "Violation Notice",
-    desc: "Piercing dart",
-  },
-  skyrocket: {
-    id: "skyrocket",
-    name: "Skyrocket Loop",
-    desc: "Looping rocket",
-  },
-  triples: {
-    id: "triples",
-    name: "Triple Sprinkler",
-    desc: "Split triple",
-  },
-  granola: {
-    id: "granola",
-    name: "Granola Cluster",
-    desc: "Burst granola",
-  },
-  squirrel: {
-    id: "squirrel",
-    name: "Angry Squirrel",
-    desc: "Hopping squirrel",
-  },
-  drone: {
-    id: "drone",
-    name: "Nosey Drone",
-    desc: "Bomb drone",
-  },
-  selflaunch: {
-    id: "selflaunch",
-    name: "Lawn Chair Launch",
-    desc: "Self launch",
-  },
-};
+export const WEAPONS: Readonly<Record<string, WeaponDef>> = content.weapons;
 
 export function weaponName(id: string): string {
   return WEAPONS[id]?.name ?? id;
@@ -190,18 +60,7 @@ export function weaponDesc(id: string): string {
   return WEAPONS[id]?.desc ?? "";
 }
 
-export const CHAR_STATES: readonly string[] = [
-  "idle",
-  "aim",
-  "fire",
-  "taunt",
-  "dead",
-  "dance",
-  "afraid",
-  "angry",
-  "ready",
-  "suicide",
-];
+export const CHAR_STATES: readonly string[] = content.charStates;
 
 export interface MaterialDef {
   id: string;
@@ -209,37 +68,11 @@ export interface MaterialDef {
   hp: number;
 }
 
-export const MATERIALS: readonly MaterialDef[] = [
-  { id: "thatch", name: "Thatch shingle", hp: 10 },
-  { id: "shrub", name: "Hedge clump", hp: 10 },
-  { id: "furniture", name: "Patio furniture", hp: 1 },
-  { id: "lumber", name: "Cedar lumber", hp: 80 },
-  { id: "brick", name: "Clay brick", hp: 120 },
-  { id: "concrete", name: "Poured concrete", hp: 220 },
-  { id: "pumice", name: "Pumice slab", hp: 120 },
-  { id: "granite", name: "Giant boulder", hp: 5000000 },
-  { id: "foundation", name: "Bedrock foundation", hp: 5000000 },
-];
+export const MATERIALS: readonly MaterialDef[] = content.materials;
 
 export const MATERIAL_IDS: readonly string[] = MATERIALS.map((m) => m.id);
 
-export const BULLET_KINDS: readonly string[] = [
-  "flamingo",
-  "leafblower",
-  "boulder",
-  "citation",
-  "skyrocket",
-  "tri_main",
-  "tri_mini",
-  "gran_main",
-  "gran_mini",
-  "squirrel",
-  "squirrel_mini",
-  "drone",
-  "drone_bomb",
-  "hail",
-  "lawnchair",
-];
+export const BULLET_KINDS: readonly string[] = content.bulletKinds;
 
 export const BULLET_KIND_INDEX: Readonly<Record<string, number>> = Object.fromEntries(
   BULLET_KINDS.map((k, i) => [k, i]),
@@ -251,28 +84,7 @@ export interface PowerupDef {
   desc: string;
 }
 
-export const POWERUPS: Readonly<Record<string, PowerupDef>> = {
-  fence: {
-    id: "fence",
-    name: "Privacy Fence",
-    desc: "Three white picket panels absorb the next incoming shots for 2 turns.",
-  },
-  bouncecastle: {
-    id: "bouncecastle",
-    name: "Bounce House",
-    desc: "A sliding bouncy bar patrols the yard for 2 turns and reflects shots.",
-  },
-  hailstorm: {
-    id: "hailstorm",
-    name: "Insurance Hailstorm",
-    desc: "Breaks on your next turn — hail hits everyone!",
-  },
-  upgrade: {
-    id: "upgrade",
-    name: "Curb Appeal",
-    desc: "Supercharges your launcher for your next shot.",
-  },
-};
+export const POWERUPS: Readonly<Record<string, PowerupDef>> = content.powerups;
 
 export interface LayoutMeta {
   id: string;
@@ -281,23 +93,7 @@ export interface LayoutMeta {
   approxBlocks: number;
 }
 
-export const LAYOUTS: readonly LayoutMeta[] = [
-  { id: "split-level", name: "Split-Level", kind: "team", approxBlocks: 150 },
-  { id: "mansion", name: "The McMansion", kind: "team", approxBlocks: 160 },
-  { id: "condo-tower", name: "Condo Tower", kind: "team", approxBlocks: 210 },
-  { id: "townhomes", name: "Townhomes Row", kind: "team", approxBlocks: 155 },
-  { id: "floating-lots", name: "Floating Lots", kind: "team", approxBlocks: 160 },
-  { id: "club-gazebo", name: "Clubhouse Gazebo", kind: "team", approxBlocks: 135 },
-  { id: "prepper-bunker", name: "Prepper Bunker", kind: "team", approxBlocks: 185 },
-  { id: "garden-court", name: "Garden Court", kind: "team", approxBlocks: 150 },
-  { id: "driveway-ramp", name: "Driveway Ramp", kind: "neutral", approxBlocks: 65 },
-  { id: "garden-maze", name: "Garden Maze", kind: "neutral", approxBlocks: 35 },
-  { id: "trampoline-park", name: "Bounce Yard", kind: "neutral", approxBlocks: 30 },
-  { id: "pump-well", name: "Pump House Well", kind: "neutral", approxBlocks: 70 },
-  { id: "sky-rocks", name: "Sky Rocks", kind: "neutral", approxBlocks: 30 },
-  { id: "teeter-pile", name: "Junk Pile", kind: "neutral", approxBlocks: 35 },
-  { id: "demolition-rig", name: "Demolition Rig", kind: "special", approxBlocks: 12 },
-];
+export const LAYOUTS: readonly LayoutMeta[] = content.layouts as readonly LayoutMeta[];
 
 export const LAYOUT_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
   LAYOUTS.map((l) => [l.id, l.name]),
@@ -309,7 +105,9 @@ export const LAYOUT_TEAM_IDS: readonly string[] = LAYOUTS.filter((l) => l.kind =
 export const LAYOUT_NEUTRAL_IDS: readonly string[] = LAYOUTS.filter(
   (l) => l.kind === "neutral",
 ).map((l) => l.id);
-export const LAYOUT_CENTRAL_IDS: readonly string[] = [...LAYOUT_NEUTRAL_IDS, "demolition-rig"];
+export const LAYOUT_CENTRAL_IDS: readonly string[] = LAYOUTS.filter((l) => l.kind !== "team").map(
+  (l) => l.id,
+);
 
 export function layoutKindForSlot(slot: LayoutSlot): "team" | "central" {
   return slot === "central" ? "central" : "team";
@@ -326,70 +124,10 @@ export function layoutsForSlot(slot: LayoutSlot): readonly string[] {
 
 export type LayoutSlot = "teamA" | "teamB" | "central";
 
+export const MODES: readonly string[] = content.modes;
+
 // SFX only: no music or ambience tracks exist in THE HOA.
-export const SFX_IDS: readonly string[] = [
-  "ui_click",
-  "ui_pop",
-  "turn_change",
-  "countdown_beep",
-  "countdown_tick",
-  "powerup_get",
-  "fence_up",
-  "fence_break",
-  "boing",
-  "crowd_cheer",
-  "round_win",
-  "alarm",
-  "flamingo_aim",
-  "flamingo_fire",
-  "flamingo_bounce",
-  "flamingo_boom",
-  "leafblower_aim",
-  "leafblower_fire",
-  "leafblower_boom",
-  "boulder_aim",
-  "boulder_fire",
-  "boulder_hit",
-  "citation_aim",
-  "citation_fire",
-  "citation_hit",
-  "skyrocket_aim",
-  "skyrocket_fire",
-  "skyrocket_loop",
-  "skyrocket_boom",
-  "triples_aim",
-  "triples_fire",
-  "triples_split",
-  "triples_hit",
-  "granola_aim",
-  "granola_fire",
-  "granola_split",
-  "granola_mini_boom",
-  "granola_boom",
-  "squirrel_aim",
-  "squirrel_fire",
-  "squirrel_hop",
-  "squirrel_boom",
-  "drone_aim",
-  "drone_fire",
-  "drone_drop",
-  "drone_boom",
-  "lawnchair_aim",
-  "lawnchair_fire",
-  "lawnchair_boom",
-  "hail_impact",
-  "demolition_boom",
-  "break_thatch",
-  "break_shrub",
-  "break_wood",
-  "break_brick",
-  "break_concrete",
-  "break_foam",
-  "break_furniture",
-  "neighbor_yell",
-  "neighbor_happy",
-  "neighbor_panic",
-];
+export const SFX_IDS: readonly string[] = content.sfxIds;
 
 // ---- Client -> Server messages ----
 
@@ -411,8 +149,8 @@ export interface RenameMsg {
   name: string;
 }
 
-export interface StartSoloMsg {
-  t: "start_solo";
+export interface StartPassMsg {
+  t: "start_pass";
 }
 
 export interface StartGameMsg {
@@ -500,7 +238,7 @@ export type ClientMsg =
   | HelloMsg
   | JoinTeamMsg
   | RenameMsg
-  | StartSoloMsg
+  | StartPassMsg
   | StartGameMsg
   | ConfigMsg
   | SetWeaponsMsg
@@ -555,6 +293,8 @@ export interface LobbyMsg {
   lanOrigin: string;
   joinPath: string;
   paused: boolean;
+  // True while the host device is running local pass-and-play.
+  passPlay?: boolean;
   // Blood Mode skin toggle (purely visual). Absent means false.
   bloodMode?: boolean;
 }
@@ -578,7 +318,6 @@ export type ViewId =
   | "settings"
   | "weapons"
   | "structures"
-  | "solowaiting"
   | "yourturn"
   | "trigger"
   | "mateturn"
@@ -655,6 +394,7 @@ export interface SnapshotMsg {
   countdown?: number;
   sidesFlipped?: boolean;
   paused?: boolean;
+  passPlay?: boolean;
   tutorialTitle?: string;
   tutorialText?: string;
   triggerHint?: boolean;

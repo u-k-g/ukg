@@ -115,6 +115,14 @@ function main() {
     `[gate] layouts generated + validated (${fs.readdirSync(layoutsDir).filter((f) => f.endsWith(".json")).length} json)`,
   );
 
+  // 1b. Generated client content tables must match Blood data.
+  step(
+    "content check",
+    process.execPath,
+    [path.join(scriptsDir, "generate-content.cjs"), "--check"],
+    hoaRoot,
+  );
+
   // 2. blood check.
   step("blood check", blood.bloodBin, ["check"], serverDir);
 

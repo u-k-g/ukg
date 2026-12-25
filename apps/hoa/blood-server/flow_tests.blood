@@ -31,7 +31,7 @@ priv fn fl_kill_team(mut g: Game, team: u64) {
 
 test "turn alternation with 1v4 humans keeps fair character and player rotation" {
     let g = game_new(81u64)
-    g.add_player("p0", "Solo")
+    g.add_player("p0", "P0")
     g.add_player("q0", "Q0")
     g.add_player("q1", "Q1")
     g.add_player("q2", "Q2")
@@ -255,7 +255,7 @@ test "kamikaze last character mutually eliminates for a draw and resets next rou
     assert g.teams[0].chars[0].alive
 }
 
-test "quit_match returns to lobby and clears world and AI players" {
+test "quit_match returns to lobby and clears world and pass players" {
     let g = fl_ready("bo5", 90u64)
     g.quit_match()
     assert g.phase == PHASE_LOBBY
@@ -264,27 +264,30 @@ test "quit_match returns to lobby and clears world and AI players" {
     assert g.bullets.len() == 0u64
     for p in g.players { assert !p.isAI }
     assert g.players.len() == 2u64
-    // start_solo puts the caller on team 0 and an AI on team 1
-    g.start_solo("p0")
+    // pass and play adds two local humans and no AI fill.
+    g.start_pass()
     assert g.phase == PHASE_PLAYING
-    assert g.players.len() == 3u64
-    let aiCount = 0u64
-    for p in g.players { if p.isAI { aiCount += 1u64; assert p.team == 1i64 } }
-    assert aiCount == 1u64
+    assert g.passPlay
+    assert g.players.len() == 4u64
+    let passHumans = 0u64
+    for p in g.players {
+        assert !p.isAI
+        if p.id == "pass-white" || p.id == "pass-red" { passHumans += 1u64 }
+    }
+    assert passHumans == 2u64
+    g.quit_match()
+    assert g.phase == PHASE_LOBBY
+    assert !g.passPlay
+    for p in g.players { assert p.id != "pass-white" && p.id != "pass-red" }
     assert g.count_alive(0u64) == 6u64 && g.count_alive(1u64) == 6u64
 }
 
-test "master reassignment on disconnect and solo spectator view" {
+test "master reassignment on disconnect and lobby pages" {
     let g = game_new(91u64)
     g.add_player("p0", "Alice")
     g.add_player("p1", "Bob")
     assert g.masterId == "p0"
     g.join_team("p1", 0)
-    g.start_solo("p1")
-    // p0 was moved to spectator in solo; p1 is solo owner on team 0
-    assert g.players[0].team == -1i64
-    assert g.players[1].team == 0i64
-    assert g.controller_view_id("p0") == "solowaiting"
     g.remove_player("p1")
     assert g.masterId == "p0"
     // p0 is still master after p1 left
@@ -392,44 +395,108 @@ test "previewSlot clears on leaving structures and when a match starts" {
     assert g.previewSlot == "central"
     g.on_message("p0", "{\"t\":\"start_game\"}")
     assert g.previewSlot == ""
-    // Solo start also clears it.
+    // Pass play start also clears it.
     g.quit_match()
     g.set_ui_page("p0", "structures")
     let _ = g.preview_layout_cycle("teamB", 1i64)
     assert g.previewSlot == "teamB"
-    g.start_solo("p0")
+    g.on_message("__screen__", "{\"t\":\"start_pass\"}")
+    assert g.passPlay
     assert g.previewSlot == ""
 }
 
-test "solo owner can next_round and quit_match even when phone is master" {
+test "pass play screen controls, next_round and quit_match with phone master" {
     let g = game_new(94u64)
     g.add_player("phone", "Phone")
-    g.add_player("tv", "This Screen")
     assert g.masterId == "phone"
-    g.start_solo("tv")
-    assert g.masterId == "phone"
-    assert g.solo
-    assert g.soloOwner() == "tv"
-    g.phase = PHASE_ROUND_END
-    g.on_message("tv", "{\"t\":\"next_round\"}")
+    // A phone cannot start pass play; only the local screen path can.
+    g.on_message("phone", "{\"t\":\"start_pass\"}")
+    assert g.phase == PHASE_LOBBY && !g.passPlay
+    g.on_message("__screen__", "{\"t\":\"start_pass\"}")
     assert g.phase == PHASE_PLAYING
+    assert g.passPlay
+    assert g.masterId == "pass-white"
+    assert g.players[0].id == "phone" && g.players[0].team == -1i64
+    let pw = g.find_player("pass-white")
+    let pr = g.find_player("pass-red")
+    assert pw >= 0 && pr >= 0
+    assert g.players[pw.to_u64()].team == 0i64 && g.players[pw.to_u64()].name == "White"
+    assert g.players[pr.to_u64()].team == 1i64 && g.players[pr.to_u64()].name == "Red"
+    assert !g.players[pw.to_u64()].isAI && g.players[pw.to_u64()].connected
+    assert !g.players[pr.to_u64()].isAI && g.players[pr.to_u64()].connected
+    g.tick_to_ready(200u64)
+    assert g.activeTeam == 0u64 && g.activePlayerId == "pass-white" && g.activePlayerName == "White"
+    assert g.bannerTitle == "WHITE'S TURN" && g.bannerKind == "turn"
+    g.end_turn()
+    assert g.activeTeam == 1u64 && g.activePlayerId == "pass-red" && g.activePlayerName == "Red"
+    assert g.bannerTitle == "RED'S TURN"
+    g.end_turn()
+    assert g.activeTeam == 0u64 && g.activePlayerId == "pass-white"
+    // Local screen input maps to the active pass player.
+    g.on_message("__screen__", "{\"t\":\"aim\",\"distance\":100,\"degree\":30,\"cancelled\":false,\"touch\":true}")
+    assert (g.aimAngle - 30.0).abs() < 0.001
+    assert g.handle_aim("__screen__", 120.0, 35.0, false, true)
+    // trigger + kamikaze via __screen__ route to active player.
+    g.activeWeapon = 5u64
+    assert g.fire_active(45.0, 0.8)
+    assert g.actionable_bullet() >= 0
+    g.on_message("__screen__", "{\"t\":\"trigger\"}")
+    let minis = 0u64
+    for b in g.bullets { if b.kind == BK_TRI_MINI && b.bid != 0u32 { minis += 1u64 } }
+    assert minis == 3u64
+    // Pause / resume via __screen__.
+    g.on_message("__screen__", "{\"t\":\"pause\",\"paused\":true}")
+    assert g.paused
+    g.on_message("__screen__", "{\"t\":\"pause\",\"paused\":false}")
+    assert !g.paused
+    // next_round and quit_match via __screen__.
+    g.phase = PHASE_ROUND_END
+    g.on_message("__screen__", "{\"t\":\"next_round\"}")
+    assert g.phase == PHASE_PLAYING
+    assert g.passPlay
     g.phase = PHASE_MATCH_END
     g.scoreA = 2u64
-    g.on_message("tv", "{\"t\":\"next_round\"}")
+    g.on_message("__screen__", "{\"t\":\"next_round\"}")
     assert g.phase == PHASE_PLAYING && g.scoreA == 0u64
-    g.on_message("tv", "{\"t\":\"quit_match\"}")
+    assert g.passPlay
+    g.on_message("__screen__", "{\"t\":\"quit_match\"}")
     assert g.phase == PHASE_LOBBY
-    assert !g.solo
+    assert !g.passPlay
+    assert g.find_player_any("pass-white") < 0 && g.find_player_any("pass-red") < 0
+    assert g.masterId == "phone"
+    // Phones can rejoin teams and start a normal match after pass play exits.
+    g.on_message("phone", "{\"t\":\"join_team\",\"team\":0}")
+    g.add_player("phone2", "Phone2")
+    g.on_message("phone2", "{\"t\":\"join_team\",\"team\":1}")
+    let c = std.json.Cursor.new(g.lobby_json())
+    assert c.bool_or("passPlay", true)? == false
+    assert c.bool_or("canStart", false)? == true
+    g.on_message("phone", "{\"t\":\"start_game\"}")
+    assert g.phase == PHASE_PLAYING && !g.passPlay
+    for p in g.players { assert !p.isAI }
 }
 
-test "two phone controllers: unassigned blocks start; opposite and same teams never replace humans with AI" {
+test "two phone controllers: canStart needs both teams; same team cannot start; no AI" {
     let g = game_new(960u64)
     g.add_player("p0", "Alice")
     g.add_player("p1", "Bob")
     g.join_team("p0", 0)
+    g.join_team("p1", 0)
+    assert g.unassigned_humans() == 0u64
+    let c0 = std.json.Cursor.new(g.lobby_json())
+    assert c0.bool_or("canStart", true)? == false
     g.start_game("p0")
     assert g.phase == PHASE_LOBBY
+    // Unassigned connected phone blocks start.
+    g.join_team("p1", -1)
+    let c1 = std.json.Cursor.new(g.lobby_json())
+    assert c1.bool_or("canStart", true)? == false
+    g.start_game("p0")
+    assert g.phase == PHASE_LOBBY
+    // Opposite teams start with zero AI.
     g.join_team("p1", 1)
+    let c2 = std.json.Cursor.new(g.lobby_json())
+    assert c2.bool_or("canStart", false)? == true
     g.start_game("p0")
     assert g.phase == PHASE_PLAYING
     g.tick_to_ready(200u64)
@@ -441,42 +508,51 @@ test "two phone controllers: unassigned blocks start; opposite and same teams ne
     assert g.activePlayerId == "p1"
     g.end_turn()
     assert g.activePlayerId == "p0"
+    // Same-team two humans: Start disabled, White rotates between them if started.
     let g2 = game_new(961u64)
     g2.add_player("p0", "Alice")
     g2.add_player("p1", "Bob")
     g2.join_team("p0", 0)
     g2.join_team("p1", 0)
+    let c3 = std.json.Cursor.new(g2.lobby_json())
+    assert c3.bool_or("canStart", true)? == false
     g2.start_game("p0")
-    assert g2.phase == PHASE_PLAYING
-    g2.tick_to_ready(200u64)
-    let aiCount = 0u64
-    let whiteHumans = 0u64
-    for p in g2.players {
-        if p.isAI { aiCount += 1u64; assert p.team == 1i64 && p.name == "AI Red" }
-        else if p.team == 0i64 { whiteHumans += 1u64 }
-    }
-    assert aiCount == 1u64
-    assert whiteHumans == 2u64
-    let whiteTurns: Vec<str> = []
-    for _ in 0..6u64 {
-        if g2.activeTeam == 0u64 { whiteTurns.push(g2.activePlayerId.clone()) }
-        g2.end_turn()
-    }
-    assert whiteTurns.len() == 3u64
-    assert whiteTurns[0] == "p0" && whiteTurns[1] == "p1" && whiteTurns[2] == "p0"
+    assert g2.phase == PHASE_LOBBY
+    for p in g2.players { assert !p.isAI }
+    // No AI players are ever created anywhere in the roster.
     let g3 = game_new(962u64)
     g3.add_player("phone", "Alice")
     g3.add_player("spectator", "Bob")
-    g3.start_solo("phone")
-    assert g3.phase == PHASE_PLAYING && g3.solo
-    assert g3.activePlayerId == "phone"
-    let ai3 = 0u64
-    let phoneTeam = -9i64
-    for p in g3.players {
-        if p.isAI { ai3 += 1u64; assert p.name == "AI Red" && p.team == 1i64 }
-        if p.id == "phone" { phoneTeam = p.team }
-        assert p.id != "local-screen"
+    for p in g3.players { assert !p.isAI }
+    assert g3.players.len() == 2u64
+    assert g3.find_player_any("ai-0") < 0 && g3.find_player_any("ai-1") < 0
+}
+
+test "mid-match disconnect with no humans on a team skips turns and exits when both teams empty" {
+    let g = game_new(963u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    assert g.activeTeam == 0u64 && g.activePlayerId == "p0"
+    g.remove_player("p1")
+    g.end_turn()
+    // Team 1 now has no human: next tick auto-skips its turn instead of hanging.
+    assert g.activeTeam == 1u64
+    assert g.activePlayerId == ""
+    g.tick()
+    assert g.subphase == SUB_SETTLE
+    let i = 0u64
+    while i < 140u64 && g.activeTeam == 1u64 {
+        g.tick()
+        i += 1u64
     }
-    assert ai3 == 1u64
-    assert phoneTeam == 0i64
+    assert g.activeTeam == 0u64 && g.activePlayerId == "p0"
+    // If the last human leaves too, the match returns to a clean lobby.
+    g.remove_player("p0")
+    g.tick()
+    assert g.phase == PHASE_LOBBY
+    assert !g.passPlay
 }

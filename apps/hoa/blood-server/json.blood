@@ -132,8 +132,7 @@ pub fn Game.lobby_json(g: Game) -> str {
     b.str(g.layoutCentral)
     b.raw("},\"previewSlot\":")
     if g.previewSlot == "" { b.raw("null") } else { b.str(g.previewSlot) }
-    let humans = g.humans_for_team(0u64).len() + g.humans_for_team(1u64).len()
-    let canStart = g.phase == PHASE_LOBBY && humans >= 1u64 && g.unassigned_humans() == 0u64
+    let canStart = g.phase == PHASE_LOBBY && g.humans_for_team(0u64).len() >= 1u64 && g.humans_for_team(1u64).len() >= 1u64 && g.unassigned_humans() == 0u64
     b.raw(",\"canStart\":")
     b.bool(canStart)
     b.raw(",\"scoreA\":")
@@ -149,6 +148,8 @@ pub fn Game.lobby_json(g: Game) -> str {
     b.str(joinPath)
     b.raw(",\"paused\":")
     b.bool(g.paused)
+    b.raw(",\"passPlay\":")
+    b.bool(g.passPlay)
     b.ch('}')
     let _ = first
     b.s
@@ -160,7 +161,6 @@ pub fn Game.lobby_json(g: Game) -> str {
 
 pub fn Game.can_kamikaze_for(g: Game, playerId: str) -> bool {
     if g.phase != PHASE_PLAYING || g.subphase != SUB_AIM || g.paused { return false }
-    if g.activeIsAI { return false }
     if g.activePlayerId != playerId { return false }
     let ch = g.teams[g.activeTeam].chars[g.activeChar]
     ch.alive && !ch.kamikazeUsed
@@ -180,19 +180,14 @@ pub fn Game.controller_view_id(g: Game, playerId: str) -> str {
     if g.phase == PHASE_MATCH_END { return "gameended" }
     // playing
     if team < 0 {
-        if g.solo { return "solowaiting" }
         return "enemyturn"
     }
     let activeTeamI = g.activeTeam.to_i64()
     if team != activeTeamI {
-        if g.solo { return "solowaiting" }
         return "enemyturn"
     }
     if g.subphase == SUB_COUNTDOWN {
         return "yourturn"
-    }
-    if g.activeIsAI {
-        return "mateturn"
     }
     if playerId == g.activePlayerId {
         if g.subphase == SUB_FLIGHT && g.actionable_bullet() >= 0 {
@@ -355,6 +350,8 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.raw(",\"sidesFlipped\":false")
     b.raw(",\"paused\":")
     b.bool(g.paused)
+    b.raw(",\"passPlay\":")
+    b.bool(g.passPlay)
     b.raw(",\"tutorialTitle\":")
     if g.tutorialMode && g.tutorialBannerTimer > 0.0 { b.str(g.tutorialTitle) } else { b.str("") }
     b.raw(",\"tutorialText\":")
@@ -362,7 +359,7 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     let actionable = if playing { g.actionable_bullet() } else { -1 }
     b.raw(",\"triggerHint\":")
     b.bool(actionable >= 0)
-    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed && !g.activeIsAI
+    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed
     b.raw(",\"canKamikaze\":")
     b.bool(canK)
     b.raw(",\"tapPrompt\":")
@@ -692,7 +689,9 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
 /// Handle an aim message from the active player (drag updates + release to fire).
 pub fn Game.handle_aim(mut g: Game, playerId: str, distance: f64, degree: f64, cancelled: bool, touch: bool) -> bool {
     if g.phase != PHASE_PLAYING || g.subphase != SUB_AIM || g.paused { return false }
-    if g.activeIsAI || playerId != g.activePlayerId { return false }
+    let pid = playerId.clone()
+    if g.passPlay && playerId == "__screen__" { pid = g.activePlayerId.clone() }
+    if pid != g.activePlayerId { return false }
     g.apply_aim_input(distance, degree, cancelled, touch)
     true
 }
@@ -745,8 +744,8 @@ pub fn Game.on_message(mut g: Game, playerId: str, json: str) -> str {
         g.rename_player(playerId, nm)
         return ""
     }
-    if t == "start_solo" {
-        g.start_solo(playerId)
+    if t == "start_pass" {
+        if playerId == "__screen__" { g.start_pass() }
         return ""
     }
     if t == "start_game" {
@@ -807,30 +806,34 @@ pub fn Game.on_message(mut g: Game, playerId: str, json: str) -> str {
         return ""
     }
     if t == "trigger" {
-        if g.phase == PHASE_PLAYING && g.activePlayerId == playerId && !g.activeIsAI {
+        let pid = playerId.clone()
+        if g.passPlay && playerId == "__screen__" { pid = g.activePlayerId.clone() }
+        if g.phase == PHASE_PLAYING && g.activePlayerId == pid && pid != "" {
             let _ = g.trigger_active()
         }
         return ""
     }
     if t == "kamikaze" {
-        if g.can_kamikaze_for(playerId) {
+        let kid = playerId.clone()
+        if g.passPlay && playerId == "__screen__" { kid = g.activePlayerId.clone() }
+        if g.can_kamikaze_for(kid) {
             let _ = g.kamikaze()
         }
         return ""
     }
     if t == "pause" {
         let paused = c.bool_or("paused", false) ?? false
-        if g.is_master(playerId) || playerId == "__screen__" || g.solo {
+        if g.is_master(playerId) || playerId == "__screen__" {
             g.set_paused(paused)
         }
         return ""
     }
     if t == "next_round" {
-        if g.is_master(playerId) || playerId == "__screen__" || (g.solo && playerId == g.soloOwner()) { g.next_round() }
+        if g.is_master(playerId) || playerId == "__screen__" { g.next_round() }
         return ""
     }
     if t == "quit_match" {
-        if g.is_master(playerId) || playerId == "__screen__" || (g.solo && playerId == g.soloOwner()) { g.quit_match() }
+        if g.is_master(playerId) || playerId == "__screen__" { g.quit_match() }
         return ""
     }
     if t == "ui_page" {

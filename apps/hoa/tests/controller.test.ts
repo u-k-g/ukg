@@ -103,7 +103,6 @@ test("all viewIds apply and map to displayed views", () => {
     "settings",
     "weapons",
     "structures",
-    "solowaiting",
     "yourturn",
     "trigger",
     "mateturn",
@@ -425,7 +424,6 @@ test("fixtures cover screen/controller roles for required names", () => {
     "settings",
     "roundEnd",
     "gameEnd",
-    "solowaiting",
   ]) {
     const msgs: ServerMsg[] = fixtureControllerMessages(kind);
     let state = createControllerState("HOME");

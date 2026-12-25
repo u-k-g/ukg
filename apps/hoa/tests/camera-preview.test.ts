@@ -109,13 +109,54 @@ test("global camera uses vertical fit for tall layouts in short viewports", () =
   assert.ok(Math.abs(zoomed.sy(GROUND_Y) - t.sy(GROUND_Y)) < 1e-6);
 });
 
-test("aim camera keeps cam.zoom relative to the arena fit", () => {
+test("aim camera keeps cam.zoom relative to the arena fit and anchors ground", () => {
   const bounds = { minX: -84, maxX: 84, minY: GROUND_Y, maxY: -18 };
   const base = makeSceneTransform(1920, 1080, { x: 0, y: -14, zoom: 1, mode: "global" }, bounds);
+  const fit = computeGlobalFit(bounds, 1920, 1080);
   const aim = makeSceneTransform(1920, 1080, { x: -48.5, y: -40, zoom: 1.25, mode: "aim" }, bounds);
   assert.ok(Math.abs(aim.scale - base.scale * 1.25) < 1e-6);
   assert.ok(Math.abs(aim.sx(-48.5) - 960) < 1e-6);
-  assert.ok(Math.abs(aim.sy(-40) - (540 + Math.min(34, 1080 * 0.036))) < 1e-6);
+  assert.ok(Math.abs(aim.sy(GROUND_Y) - fit.groundScreenY) < 1e-6);
+  assert.ok(
+    Math.abs(aim.sy(GROUND_Y - 10) - aim.sy(GROUND_Y) - 10 * aim.scale) < 1e-6,
+    "zoom still scales objects above the ground",
+  );
+});
+
+test("follow blast storm and aim anchor the ground baseline on desktop and portrait", () => {
+  const bounds = { minX: -84, maxX: 84, minY: GROUND_Y, maxY: -18 };
+  for (const [w, h] of [
+    [1920, 1080],
+    [390, 844],
+    [844, 390],
+  ] as const) {
+    const fit = computeGlobalFit(bounds, w, h);
+    const global = makeSceneTransform(w, h, { x: 0, y: -14, zoom: 1, mode: "global" }, bounds);
+    assert.ok(Math.abs(global.sy(GROUND_Y) - fit.groundScreenY) < 1e-6);
+    for (const mode of ["aim", "follow", "blast", "storm"] as const) {
+      for (const [camX, camY, zoom] of [
+        [-48, -40, 1],
+        [52, -25, 1.25],
+        [0, -14, 0.82],
+        [30, 12, 1.6],
+      ] as const) {
+        const t = makeSceneTransform(w, h, { x: camX, y: camY, zoom, mode }, bounds);
+        assert.ok(
+          Math.abs(t.sy(GROUND_Y) - fit.groundScreenY) < 1e-6,
+          `${w}x${h} ${mode} cam=(${camX},${camY}) zoom=${zoom} lifted ground to ${t.sy(GROUND_Y)} (baseline ${fit.groundScreenY})`,
+        );
+        assert.ok(
+          Math.abs(t.sx(camX) - w / 2) < 1e-6,
+          `${w}x${h} ${mode} horizontal pan follows cam.x`,
+        );
+        assert.ok(Math.abs(t.scale - fit.scale * zoom) < 1e-6, "cam.zoom still scales the world");
+        assert.ok(
+          Math.abs(t.sy(GROUND_Y - 10) - t.sy(GROUND_Y) - 10 * t.scale) < 1e-6,
+          "objects above ground scale with zoom",
+        );
+      }
+    }
+  }
 });
 
 test("lobby preview slot resolution maps layouts and random fallback", async () => {

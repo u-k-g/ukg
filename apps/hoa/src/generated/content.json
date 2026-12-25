@@ -1,0 +1,407 @@
+{
+  "characters": [
+    {
+      "id": "betty",
+      "name": "Betty",
+      "defaultWeapon": "flamingo",
+      "bio": "Lawn perfectionist",
+      "height": 2,
+      "width": 1.1
+    },
+    {
+      "id": "ron",
+      "name": "Ron",
+      "defaultWeapon": "leafblower",
+      "bio": "Leaf blower",
+      "height": 2.3,
+      "width": 1.3
+    },
+    {
+      "id": "hank",
+      "name": "Hank",
+      "defaultWeapon": "boulder",
+      "bio": "Boulder",
+      "height": 3.2,
+      "width": 1.8
+    },
+    {
+      "id": "pete",
+      "name": "Pete",
+      "defaultWeapon": "citation",
+      "bio": "Street captain",
+      "height": 1.65,
+      "width": 1.05
+    },
+    {
+      "id": "chad",
+      "name": "Chad",
+      "defaultWeapon": "skyrocket",
+      "bio": "Fireworks",
+      "height": 2.2,
+      "width": 1.2
+    },
+    {
+      "id": "mort",
+      "name": "Mort",
+      "defaultWeapon": "triples",
+      "bio": "Sprinklers",
+      "height": 2.5,
+      "width": 1.35
+    },
+    {
+      "id": "nora",
+      "name": "Nora",
+      "defaultWeapon": "granola",
+      "bio": "Granola",
+      "height": 2.1,
+      "width": 1.25
+    },
+    {
+      "id": "gus",
+      "name": "Gus",
+      "defaultWeapon": "squirrel",
+      "bio": "Squirrels",
+      "height": 2.2,
+      "width": 1.3
+    },
+    {
+      "id": "twins",
+      "name": "The Twins",
+      "defaultWeapon": "drone",
+      "bio": "Drone twins",
+      "height": 2,
+      "width": 1.4
+    }
+  ],
+  "weaponIds": [
+    "flamingo",
+    "leafblower",
+    "boulder",
+    "citation",
+    "skyrocket",
+    "triples",
+    "granola",
+    "squirrel",
+    "drone"
+  ],
+  "specialWeaponId": "selflaunch",
+  "weapons": {
+    "flamingo": {
+      "id": "flamingo",
+      "name": "Flamingo Fling",
+      "desc": "Bouncy flamingo"
+    },
+    "leafblower": {
+      "id": "leafblower",
+      "name": "Leaf Blower Blast",
+      "desc": "Blast pod"
+    },
+    "boulder": {
+      "id": "boulder",
+      "name": "Mulch Boulder",
+      "desc": "Heavy boulder"
+    },
+    "citation": {
+      "id": "citation",
+      "name": "Violation Notice",
+      "desc": "Piercing dart"
+    },
+    "skyrocket": {
+      "id": "skyrocket",
+      "name": "Skyrocket Loop",
+      "desc": "Looping rocket"
+    },
+    "triples": {
+      "id": "triples",
+      "name": "Triple Sprinkler",
+      "desc": "Split triple"
+    },
+    "granola": {
+      "id": "granola",
+      "name": "Granola Cluster",
+      "desc": "Burst granola"
+    },
+    "squirrel": {
+      "id": "squirrel",
+      "name": "Angry Squirrel",
+      "desc": "Hopping squirrel"
+    },
+    "drone": {
+      "id": "drone",
+      "name": "Nosey Drone",
+      "desc": "Bomb drone"
+    },
+    "selflaunch": {
+      "id": "selflaunch",
+      "name": "Lawn Chair Launch",
+      "desc": "Self launch"
+    }
+  },
+  "materials": [
+    {
+      "id": "thatch",
+      "name": "Thatch shingle",
+      "hp": 10
+    },
+    {
+      "id": "shrub",
+      "name": "Hedge clump",
+      "hp": 10
+    },
+    {
+      "id": "furniture",
+      "name": "Patio furniture",
+      "hp": 1
+    },
+    {
+      "id": "lumber",
+      "name": "Cedar lumber",
+      "hp": 80
+    },
+    {
+      "id": "brick",
+      "name": "Clay brick",
+      "hp": 120
+    },
+    {
+      "id": "concrete",
+      "name": "Poured concrete",
+      "hp": 220
+    },
+    {
+      "id": "pumice",
+      "name": "Pumice slab",
+      "hp": 120
+    },
+    {
+      "id": "granite",
+      "name": "Giant boulder",
+      "hp": 5000000
+    },
+    {
+      "id": "foundation",
+      "name": "Bedrock foundation",
+      "hp": 5000000
+    }
+  ],
+  "bulletKinds": [
+    "flamingo",
+    "leafblower",
+    "boulder",
+    "citation",
+    "skyrocket",
+    "tri_main",
+    "tri_mini",
+    "gran_main",
+    "gran_mini",
+    "squirrel",
+    "squirrel_mini",
+    "drone",
+    "drone_bomb",
+    "hail",
+    "lawnchair"
+  ],
+  "powerups": {
+    "fence": {
+      "id": "fence",
+      "name": "Privacy Fence",
+      "desc": "Three white picket panels absorb the next incoming shots for 2 turns."
+    },
+    "bouncecastle": {
+      "id": "bouncecastle",
+      "name": "Bounce House",
+      "desc": "A sliding bouncy bar patrols the yard for 2 turns and reflects shots."
+    },
+    "hailstorm": {
+      "id": "hailstorm",
+      "name": "Insurance Hailstorm",
+      "desc": "Breaks on your next turn — hail hits everyone!"
+    },
+    "upgrade": {
+      "id": "upgrade",
+      "name": "Curb Appeal",
+      "desc": "Supercharges your launcher for your next shot."
+    }
+  },
+  "layouts": [
+    {
+      "id": "split-level",
+      "name": "Split-Level",
+      "kind": "team",
+      "approxBlocks": 150
+    },
+    {
+      "id": "mansion",
+      "name": "The McMansion",
+      "kind": "team",
+      "approxBlocks": 160
+    },
+    {
+      "id": "condo-tower",
+      "name": "Condo Tower",
+      "kind": "team",
+      "approxBlocks": 210
+    },
+    {
+      "id": "townhomes",
+      "name": "Townhomes Row",
+      "kind": "team",
+      "approxBlocks": 155
+    },
+    {
+      "id": "floating-lots",
+      "name": "Floating Lots",
+      "kind": "team",
+      "approxBlocks": 160
+    },
+    {
+      "id": "club-gazebo",
+      "name": "Clubhouse Gazebo",
+      "kind": "team",
+      "approxBlocks": 135
+    },
+    {
+      "id": "prepper-bunker",
+      "name": "Prepper Bunker",
+      "kind": "team",
+      "approxBlocks": 185
+    },
+    {
+      "id": "garden-court",
+      "name": "Garden Court",
+      "kind": "team",
+      "approxBlocks": 150
+    },
+    {
+      "id": "driveway-ramp",
+      "name": "Driveway Ramp",
+      "kind": "neutral",
+      "approxBlocks": 65
+    },
+    {
+      "id": "garden-maze",
+      "name": "Garden Maze",
+      "kind": "neutral",
+      "approxBlocks": 35
+    },
+    {
+      "id": "trampoline-park",
+      "name": "Bounce Yard",
+      "kind": "neutral",
+      "approxBlocks": 30
+    },
+    {
+      "id": "pump-well",
+      "name": "Pump House Well",
+      "kind": "neutral",
+      "approxBlocks": 70
+    },
+    {
+      "id": "sky-rocks",
+      "name": "Sky Rocks",
+      "kind": "neutral",
+      "approxBlocks": 30
+    },
+    {
+      "id": "teeter-pile",
+      "name": "Junk Pile",
+      "kind": "neutral",
+      "approxBlocks": 35
+    },
+    {
+      "id": "demolition-rig",
+      "name": "Demolition Rig",
+      "kind": "special",
+      "approxBlocks": 12
+    }
+  ],
+  "charStates": [
+    "idle",
+    "aim",
+    "fire",
+    "taunt",
+    "dead",
+    "dance",
+    "afraid",
+    "angry",
+    "ready",
+    "suicide"
+  ],
+  "sfxIds": [
+    "ui_click",
+    "ui_pop",
+    "turn_change",
+    "countdown_beep",
+    "countdown_tick",
+    "powerup_get",
+    "fence_up",
+    "fence_break",
+    "boing",
+    "crowd_cheer",
+    "round_win",
+    "alarm",
+    "flamingo_aim",
+    "flamingo_fire",
+    "flamingo_bounce",
+    "flamingo_boom",
+    "leafblower_aim",
+    "leafblower_fire",
+    "leafblower_boom",
+    "boulder_aim",
+    "boulder_fire",
+    "boulder_hit",
+    "citation_aim",
+    "citation_fire",
+    "citation_hit",
+    "skyrocket_aim",
+    "skyrocket_fire",
+    "skyrocket_loop",
+    "skyrocket_boom",
+    "triples_aim",
+    "triples_fire",
+    "triples_split",
+    "triples_hit",
+    "granola_aim",
+    "granola_fire",
+    "granola_split",
+    "granola_mini_boom",
+    "granola_boom",
+    "squirrel_aim",
+    "squirrel_fire",
+    "squirrel_hop",
+    "squirrel_boom",
+    "drone_aim",
+    "drone_fire",
+    "drone_drop",
+    "drone_boom",
+    "lawnchair_aim",
+    "lawnchair_fire",
+    "lawnchair_boom",
+    "hail_impact",
+    "demolition_boom",
+    "break_thatch",
+    "break_shrub",
+    "break_wood",
+    "break_brick",
+    "break_concrete",
+    "break_foam",
+    "break_furniture",
+    "neighbor_yell",
+    "neighbor_happy",
+    "neighbor_panic"
+  ],
+  "modes": [
+    "bo3",
+    "bo5",
+    "infinite"
+  ],
+  "teamNames": [
+    "White",
+    "Red"
+  ],
+  "constants": {
+    "maxTurnTime": 25,
+    "maxCharactersPerTeam": 6,
+    "gravity": 9.81
+  }
+}

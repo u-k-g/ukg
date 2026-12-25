@@ -1,0 +1,5 @@
+Package {
+    name: "hoa-content-gen"
+    version: "0.1.0"
+    entry: "hoa.main"
+}

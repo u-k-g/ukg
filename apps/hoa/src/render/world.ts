@@ -449,8 +449,8 @@ function drawBloodGround(ctx: Ctx, t: ViewTransform, w: number, h: number): void
     const rr = 2 + hash01(i * 17) * 4;
     fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#2a1d22" : "#1a1215");
   }
-  // Dark ink lip with a thin crimson rim highlight.
-  const lipH = clamp(t.scale * 0.55, 5, 11);
+  // Dark ink lip with a thin crimson rim highlight (viewport-stable, not zoom-scaled).
+  const lipH = clamp(Math.min(w, h) * 0.006, 5, 10);
   ctx.fillStyle = "#0a0809";
   ctx.fillRect(0, gy - 3, w, lipH);
   ctx.fillStyle = BLOOD_COLORS.red;
@@ -491,8 +491,8 @@ export function drawGround(
     const rr = 2 + hash01(i * 17) * 4;
     fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#9c6a48" : "#73462c");
   }
-  // Grass lip.
-  const lipH = clamp(t.scale * 1.15, 10, 22);
+  // Grass lip (viewport-stable height so zoom never thickens/thins the ground).
+  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18);
   ctx.fillStyle = "#7fc45a";
   ctx.fillRect(0, gy - 3, w, lipH);
   ctx.fillStyle = "#5fa33f";

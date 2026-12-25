@@ -4,6 +4,7 @@ namespace hoa
 // World / timing constants (canonical contract values)
 // ---------------------------------------------------------------------------
 
+pub const TEAM_COUNT: u64 = 2
 pub const ROOT_AX: f64 = -48.5
 pub const ROOT_BX: f64 = 48.5
 pub const ROOT_Y: f64 = -41.8
@@ -68,6 +69,7 @@ pub const SUB_SETTLE: u64 = 3
 pub const MODE_BO3: u64 = 0
 pub const MODE_BO5: u64 = 1
 pub const MODE_INFINITE: u64 = 2
+pub const MODE_COUNT: u64 = 3
 
 // Character states (CHAR_STATES order)
 pub const STATE_IDLE: u64 = 0
@@ -80,6 +82,7 @@ pub const STATE_AFRAID: u64 = 6
 pub const STATE_ANGRY: u64 = 7
 pub const STATE_READY: u64 = 8
 pub const STATE_SUICIDE: u64 = 9
+pub const STATE_COUNT: u64 = 10
 
 // Power-up ids (index order)
 pub const POWERUP_FENCE: u64 = 0
@@ -87,7 +90,20 @@ pub const POWERUP_BOUNCECASTLE: u64 = 1
 pub const POWERUP_HAILSTORM: u64 = 2
 pub const POWERUP_UPGRADE: u64 = 3
 
-pub fn char_state_name(i: u64) -> str {
+priv fn team_name(team: u64) -> str {
+    match team {
+        0u64 => "White",
+        _ => "Red",
+    }
+}
+
+priv fn team_names() -> Vec<str> {
+    let v: Vec<str> = []
+    for i in 0..TEAM_COUNT { v.push(team_name(i)) }
+    v
+}
+
+priv fn char_state_name(i: u64) -> str {
     match i {
         0u64 => "idle",
         1u64 => "aim",
@@ -401,6 +417,8 @@ pub struct PowerupDef {
     pub index: u64
     pub id: str
     pub name: str
+    pub uiName: str
+    pub desc: str
     pub durationTurns: u64
     pub blockTurnEnd: bool
     pub canStack: bool
@@ -411,10 +429,10 @@ pub const POWERUP_COUNT: u64 = 4
 
 pub fn powerup_def(i: u64) -> PowerupDef {
     match i {
-        0u64 => PowerupDef { index: 0, id: "fence", name: "FENCE!", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
-        1u64 => PowerupDef { index: 1, id: "bouncecastle", name: "BOUNCE!", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
-        2u64 => PowerupDef { index: 2, id: "hailstorm", name: "HAIL!", durationTurns: 1, blockTurnEnd: true, canStack: true, dangerous: true },
-        _ => PowerupDef { index: 3, id: "upgrade", name: "BOOST!", durationTurns: 1, blockTurnEnd: false, canStack: false, dangerous: false },
+        0u64 => PowerupDef { index: 0, id: "fence", name: "FENCE!", uiName: "Privacy Fence", desc: "Three white picket panels absorb the next incoming shots for 2 turns.", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        1u64 => PowerupDef { index: 1, id: "bouncecastle", name: "BOUNCE!", uiName: "Bounce House", desc: "A sliding bouncy bar patrols the yard for 2 turns and reflects shots.", durationTurns: 2, blockTurnEnd: false, canStack: false, dangerous: false },
+        2u64 => PowerupDef { index: 2, id: "hailstorm", name: "HAIL!", uiName: "Insurance Hailstorm", desc: "Breaks on your next turn — hail hits everyone!", durationTurns: 1, blockTurnEnd: true, canStack: true, dangerous: true },
+        _ => PowerupDef { index: 3, id: "upgrade", name: "BOOST!", uiName: "Curb Appeal", desc: "Supercharges your launcher for your next shot.", durationTurns: 1, blockTurnEnd: false, canStack: false, dangerous: false },
     }
 }
 
@@ -443,6 +461,7 @@ pub struct LayoutMeta {
     pub id: str
     pub name: str
     pub kind: u64 // 0 team, 1 neutral, 2 special
+    pub approxBlocks: u64
 }
 
 pub fn layout_kind_name(k: u64) -> str {
@@ -455,21 +474,21 @@ pub fn layout_kind_name(k: u64) -> str {
 
 pub fn layout_meta_list() -> Vec<LayoutMeta> {
     let v: Vec<LayoutMeta> = []
-    v.push(LayoutMeta { id: "split-level", name: "Split-Level", kind: 0 })
-    v.push(LayoutMeta { id: "mansion", name: "The McMansion", kind: 0 })
-    v.push(LayoutMeta { id: "condo-tower", name: "Condo Tower", kind: 0 })
-    v.push(LayoutMeta { id: "townhomes", name: "Townhomes Row", kind: 0 })
-    v.push(LayoutMeta { id: "floating-lots", name: "Floating Lots", kind: 0 })
-    v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0 })
-    v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0 })
-    v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0 })
-    v.push(LayoutMeta { id: "driveway-ramp", name: "Driveway Ramp", kind: 1 })
-    v.push(LayoutMeta { id: "garden-maze", name: "Garden Maze", kind: 1 })
-    v.push(LayoutMeta { id: "trampoline-park", name: "Bounce Yard", kind: 1 })
-    v.push(LayoutMeta { id: "pump-well", name: "Pump House Well", kind: 1 })
-    v.push(LayoutMeta { id: "sky-rocks", name: "Sky Rocks", kind: 1 })
-    v.push(LayoutMeta { id: "teeter-pile", name: "Junk Pile", kind: 1 })
-    v.push(LayoutMeta { id: "demolition-rig", name: "Demolition Rig", kind: 2 })
+    v.push(LayoutMeta { id: "split-level", name: "Split-Level", kind: 0, approxBlocks: 150 })
+    v.push(LayoutMeta { id: "mansion", name: "The McMansion", kind: 0, approxBlocks: 160 })
+    v.push(LayoutMeta { id: "condo-tower", name: "Condo Tower", kind: 0, approxBlocks: 210 })
+    v.push(LayoutMeta { id: "townhomes", name: "Townhomes Row", kind: 0, approxBlocks: 155 })
+    v.push(LayoutMeta { id: "floating-lots", name: "Floating Lots", kind: 0, approxBlocks: 160 })
+    v.push(LayoutMeta { id: "club-gazebo", name: "Clubhouse Gazebo", kind: 0, approxBlocks: 135 })
+    v.push(LayoutMeta { id: "prepper-bunker", name: "Prepper Bunker", kind: 0, approxBlocks: 185 })
+    v.push(LayoutMeta { id: "garden-court", name: "Garden Court", kind: 0, approxBlocks: 150 })
+    v.push(LayoutMeta { id: "driveway-ramp", name: "Driveway Ramp", kind: 1, approxBlocks: 65 })
+    v.push(LayoutMeta { id: "garden-maze", name: "Garden Maze", kind: 1, approxBlocks: 35 })
+    v.push(LayoutMeta { id: "trampoline-park", name: "Bounce Yard", kind: 1, approxBlocks: 30 })
+    v.push(LayoutMeta { id: "pump-well", name: "Pump House Well", kind: 1, approxBlocks: 70 })
+    v.push(LayoutMeta { id: "sky-rocks", name: "Sky Rocks", kind: 1, approxBlocks: 30 })
+    v.push(LayoutMeta { id: "teeter-pile", name: "Junk Pile", kind: 1, approxBlocks: 35 })
+    v.push(LayoutMeta { id: "demolition-rig", name: "Demolition Rig", kind: 2, approxBlocks: 12 })
     v
 }
 
@@ -477,7 +496,7 @@ pub fn layout_meta(id: str) -> LayoutMeta {
     for m in layout_meta_list() {
         if m.id == id { return m.clone() }
     }
-    LayoutMeta { id: "", name: "", kind: 0 }
+    LayoutMeta { id: "", name: "", kind: 0, approxBlocks: 0 }
 }
 
 pub fn layout_known(id: str) -> bool {
@@ -547,13 +566,20 @@ pub fn tutorial_banner(level: u64) -> TutorialBanner {
 // Sound ids (subset referenced directly by core events)
 // ---------------------------------------------------------------------------
 
-pub fn sfx_ids() -> Vec<str> {
+priv fn sfx_ids() -> Vec<str> {
     let v: Vec<str> = []
     v.push("music_menu")
     v.push("music_aim")
     v.push("music_action")
     v.push("music_win")
     v.push("ambience")
+    for id in sfx_game_ids() { v.push(id.clone()) }
+    v
+}
+
+/// Gameplay sound effects only (no music or ambience tracks).
+priv fn sfx_game_ids() -> Vec<str> {
+    let v: Vec<str> = []
     v.push("ui_click")
     v.push("ui_pop")
     v.push("turn_change")

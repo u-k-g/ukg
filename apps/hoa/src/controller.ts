@@ -301,6 +301,12 @@ function lobbyHtml(): string {
   }
   const counts = playerCounts(lobby);
   const team = currentTeam();
+  const hasUnassigned = lobby.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1);
+  const startHint = hasUnassigned
+    ? "Pick teams"
+    : counts.white === 0 || counts.red === 0
+      ? "Need White + Red"
+      : "";
   const mode = lobby.mode === "bo3" ? "BO3" : lobby.mode === "infinite" ? "INF" : "BO5";
   const chips = `
     <div class="chips">
@@ -327,8 +333,8 @@ function lobbyHtml(): string {
           </div>
           <div class="action-row">
             <button class="btn primary" id="start-match" type="button" ${lobby.canStart ? "" : "disabled"}>Start</button>
-            <button class="btn red" id="start-solo" type="button">Solo</button>
           </div>
+          ${lobby.canStart ? "" : `<div class="start-hint" id="start-hint">${esc(startHint)}</div>`}
         </div>
       </section>
     `
@@ -574,13 +580,6 @@ function viewHtml(view: string): string {
       return weaponsHtml();
     case "structures":
       return structuresHtml();
-    case "solowaiting":
-      return waitHtml(
-        "…",
-        "Waiting",
-        "",
-        `<button class="btn" data-nav="lobby" type="button">Lobby</button>`,
-      );
     case "yourturn":
       return yourturnHtml();
     case "trigger":
@@ -781,16 +780,19 @@ function bindLobby(): void {
     if (!lobby || !state.isMaster) return;
     if (!lobby.canStart) {
       const unassigned = lobby.players.some((p) => !p.ai && p.team !== 0 && p.team !== 1);
-      showToast(unassigned ? "Pick teams" : "Pick team", 800);
+      const counts = playerCounts(lobby);
+      showToast(
+        unassigned
+          ? "Pick teams"
+          : counts.white === 0 || counts.red === 0
+            ? "Need White + Red"
+            : "Need White + Red",
+        800,
+      );
       return;
     }
     net.send({ t: "start_game" });
     showToast("Start", 700);
-  });
-  onEl<HTMLButtonElement>("start-solo", "click", () => {
-    if (!state.isMaster) return;
-    net.send({ t: "start_solo" });
-    showToast("Solo", 700);
   });
 }
 

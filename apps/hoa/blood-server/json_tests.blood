@@ -72,6 +72,7 @@ priv fn jcheck_lobby(g: Game) fails { std.json.Bad } {
     let _ = c.str_or("lanOrigin", "")?
     let _ = c.str_or("joinPath", "")?
     let _ = c.bool_or("paused", false)?
+    let _ = c.bool_or("passPlay", false)?
 }
 
 priv fn jcheck_view(text: str) -> str fails { std.json.Bad } {
@@ -120,6 +121,7 @@ priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
     let _ = c.f64_or("countdown", 0.0)?
     let _ = c.bool_or("sidesFlipped", false)?
     let _ = c.bool_or("paused", false)?
+    let _ = c.bool_or("passPlay", false)?
     let _ = c.str_or("tutorialTitle", "")?
     let _ = c.str_or("tutorialText", "")?
     let _ = c.bool_or("triggerHint", false)?
@@ -134,7 +136,7 @@ priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
     let _ = banner.str_or("title", "")?
     let _ = banner.str_or("sub", "")?
     let bk = banner.str_or("kind", "")?
-    assert bk == "none" || bk == "info" || bk == "powerup" || bk == "winner"
+    assert bk == "none" || bk == "info" || bk == "powerup" || bk == "winner" || bk == "turn"
     // teams: 2 entries, each 6 chars
     let teams = c.field("teams")?
     assert jcount(teams)? == 2u64
@@ -226,11 +228,34 @@ test "lobby json schema and lobby state transitions" {
     assert lays.str_or("teamA", "")? == "mansion"
     assert lays.str_or("teamB", "")? == "mansion"
     assert lays.str_or("central", "")? == "garden-maze"
-    g.start_solo("p1")
+    let c3p = std.json.Cursor.new(g.lobby_json())
+    assert c3p.bool_or("passPlay", true)? == false
+    g.start_game("p1")
     jcheck_lobby(g)?
     let c4 = std.json.Cursor.new(g.lobby_json())
     assert c4.str_or("phase", "")? == "playing"
     assert c4.u64_or("scoreA", 9u64)? == 0u64
+    assert c4.bool_or("passPlay", true)? == false
+}
+
+test "pass play lobby and snapshot expose passPlay" {
+    let g = game_new(1015u64)
+    g.add_player("phone", "Alex")
+    g.on_message("__screen__", "{\"t\":\"start_pass\"}")
+    jcheck_lobby(g)?
+    let c = std.json.Cursor.new(g.lobby_json())
+    assert c.str_or("phase", "")? == "playing"
+    assert c.bool_or("passPlay", false)? == true
+    assert c.bool_or("canStart", true)? == false
+    let s = g.snapshot_json()
+    jcheck_snapshot(s)?
+    let cs = std.json.Cursor.new(s)
+    assert cs.bool_or("passPlay", false)? == true
+    assert cs.str_or("activePlayerName", "")? == "White"
+    g.on_message("__screen__", "{\"t\":\"quit_match\"}")
+    let c2 = std.json.Cursor.new(g.lobby_json())
+    assert c2.str_or("phase", "")? == "lobby"
+    assert c2.bool_or("passPlay", true)? == false
 }
 
 test "controller view ids and schema across phases" {
@@ -331,15 +356,20 @@ pub fn Game.blitz_round_wins(mut g: Game, n: u64) {
     }
 }
 
-test "solowaiting view for spectator in solo game" {
+test "spectator phone view in pass game and pass players get active turns" {
     let g = game_new(103u64)
     g.add_player("p0", "Alice")
     g.add_player("spec", "Spec")
-    g.join_team("p0", 0)
-    g.start_solo("p0")
+    g.on_message("__screen__", "{\"t\":\"start_pass\"}")
     let v486 = jview(g, "spec")?
-    assert v486 == "solowaiting"
+    assert v486 == "enemyturn"
     let v486 = jview(g, "p0")?
+    assert v486 == "enemyturn"
+    g.tick_to_ready(200u64)
+    let v486 = jview(g, "pass-white")?
+    assert v486 == "yourturn"
+    g.end_turn()
+    let v486 = jview(g, "pass-red")?
     assert v486 == "yourturn"
 }
 
