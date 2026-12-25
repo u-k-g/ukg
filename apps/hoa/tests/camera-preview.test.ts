@@ -4,6 +4,7 @@ import {
   GROUND_Y,
   GLOBAL_VISIBLE_HEIGHT,
   GLOBAL_VISIBLE_WIDTH,
+  PORTRAIT_GROUND_FRACTION,
   SPEED_POS_NORMAL,
   SPEED_POS_TARGETING,
   SPEED_ZOOM_NORMAL,
@@ -11,9 +12,11 @@ import {
   clampCameraCenter,
   clampCameraZoom,
   computeGlobalFit,
+  frameCameraTarget,
   makePreviewTransform,
   makeSceneTransform,
   mirrorSceneTransform,
+  stepCameraState,
 } from "../src/camera";
 import {
   PreviewLoader,
@@ -104,14 +107,77 @@ test("narrow/portrait viewports fit the full 16:9 global width with both houses 
       Math.abs(t.sy(GROUND_Y) - fit.groundScreenY) < 1e-6,
       `${w}x${h} global ground mismatch`,
     );
-    assert.ok(fit.groundScreenY <= h && fit.groundScreenY >= h * 0.9);
+    const minGroundFrac = h > w ? 0.8 : 0.9;
+    assert.ok(fit.groundScreenY <= h && fit.groundScreenY >= h * minGroundFrac);
   }
   const fp = computeGlobalFit(390, 844);
   assert.ok(Math.abs(fp.scale - 2.352) < 0.01, `portrait scale ${fp.scale}`);
-  assert.ok(Math.abs(fp.groundScreenY / 844 - 0.94) < 0.01, `portrait ground ${fp.groundScreenY}`);
+  assert.ok(
+    Math.abs(fp.groundScreenY / 844 - PORTRAIT_GROUND_FRACTION) < 0.01,
+    `portrait ground ${fp.groundScreenY}`,
+  );
   // Portrait global fallback camY must survive the boundary clamp (no valid y range).
   const kept = clampCameraCenter(0, fp.globalCamY, 1, 390, 844);
   assert.ok(Math.abs(kept.y - fp.globalCamY) < 1e-6);
+});
+
+test("flight follow keeps ground readable on landscape and centers subject on portrait", () => {
+  // Desktop 1600x900 flight follow at 1.6x keeps ground near bottom for normal arc heights.
+  const lowArc = frameCameraTarget(0, -18, 1.6, "follow", 1600, 900);
+  const tLow = makeSceneTransform(1600, 900, {
+    x: lowArc.x,
+    y: lowArc.y,
+    zoom: 1.6,
+    mode: "follow",
+  });
+  const lowGround = tLow.sy(GROUND_Y);
+  assert.ok(lowGround >= 780 && lowGround <= 900, `landscape low-arc ground ${lowGround}`);
+  assert.ok(
+    tLow.sy(-18) >= 150 && tLow.sy(-18) <= 780,
+    `landscape low-arc projectile ${tLow.sy(-18)}`,
+  );
+
+  // High altitude projectile releases vertical clamp so projectile stays below HUD.
+  const highArc = frameCameraTarget(0, 28, 1.6, "follow", 1600, 900);
+  const tHigh = makeSceneTransform(1600, 900, {
+    x: highArc.x,
+    y: highArc.y,
+    zoom: 1.6,
+    mode: "follow",
+  });
+  assert.ok(
+    tHigh.sy(28) >= 120 && tHigh.sy(28) <= 320,
+    `landscape high-arc projectile ${tHigh.sy(28)}`,
+  );
+
+  // Portrait 390x844 turn close-up (3.2x) centers character cleanly above bottom pills.
+  const pTarget = frameCameraTarget(-48, -38, 3.2, "target", 390, 844);
+  const tPortraitTarget = makeSceneTransform(390, 844, {
+    x: pTarget.x,
+    y: pTarget.y,
+    zoom: 3.2,
+    mode: "target",
+  });
+  const pGround = tPortraitTarget.sy(GROUND_Y);
+  const pCharY = tPortraitTarget.sy(-38);
+  assert.ok(pGround >= 844 * 0.63 && pGround <= 844 * 0.86, `portrait target ground ${pGround}`);
+  assert.ok(pCharY >= 844 * 0.35 && pCharY <= 844 * 0.72, `portrait target charY ${pCharY}`);
+
+  // Smooth log-zoom interpolation moves monotonically without jarring snaps.
+  let c: { x: number; y: number; zoom: number; mode?: string } = {
+    x: 0,
+    y: computeGlobalFit(1600, 900).globalCamY,
+    zoom: 1,
+    mode: "global",
+  };
+  let prevZoom = c.zoom;
+  for (let i = 0; i < 30; i++) {
+    c = stepCameraState(c, { x: -46, y: -38, zoom: 3.2, mode: "target" }, 0.016, 1600, 900);
+    assert.ok(c.zoom > prevZoom && c.zoom <= 3.2, `step ${i} zoom ${c.zoom}`);
+    assert.ok(c.zoom - prevZoom < 0.35, `step ${i} zoom jump too large: ${c.zoom - prevZoom}`);
+    prevZoom = c.zoom;
+  }
+  assert.ok(c.zoom > 2.8, `target zoom converged smoothly: ${c.zoom}`);
 });
 
 test("ultra-wide short viewports keep fixed height framing with ground near the bottom", () => {

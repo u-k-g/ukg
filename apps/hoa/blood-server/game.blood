@@ -38,6 +38,10 @@ pub struct TeamState {
     pub boost: bool = false
     pub layoutId: str = ""
     pub aliveCount: u64 = 6
+    pub zoneMinX: f64 = 0.0
+    pub zoneMaxX: f64 = 0.0
+    pub zoneMaxY: f64 = 0.0
+    pub zoneValid: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -97,6 +101,7 @@ pub struct Bullet {
     pub calmTimer: f64 = 0.0
     pub battleTeam: u64 = 0
     pub patrolX: f64 = 0.0
+    pub leftOwnZone: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -1052,6 +1057,7 @@ pub fn Game.start_round(mut g: Game) {
     // characters
     spawn_team_chars(mut g, 0u64, lA, ROOT_AX, ROOT_Y, 1.0, pool.clone())
     spawn_team_chars(mut g, 1u64, lB, ROOT_BX, ROOT_Y, -1.0, pool)
+    g.recompute_team_zones()
     // demolition rig
     if lC.hasRig {
         let rx = 0.5 * (lC.rigMinX + lC.rigMaxX)
@@ -1647,4 +1653,82 @@ pub fn Game.quit_match(mut g: Game) {
 
 pub fn Game.set_paused(mut g: Game, paused: bool) {
     g.paused = paused
+}
+
+/// Compute each team's house zone bounds from its spawned blocks and characters
+/// with a 1.2u horizontal and 1.5u vertical margin for phantom exit detection.
+pub fn Game.recompute_team_zones(mut g: Game) {
+    for t in 0..2u64 {
+        let hasAny = false
+        let minX = 1.0e9
+        let maxX = -1.0e9
+        let maxY = -1.0e9
+        let ti = t.to_i64()
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.alive || b.team != ti { continue }
+            if b.role != ROLE_BLOCK && b.role != ROLE_CHAR { continue }
+            let (ax0, _ay0, ax1, ay1) = body_aabb(b)
+            if ax0 < minX { minX = ax0 }
+            if ax1 > maxX { maxX = ax1 }
+            if ay1 > maxY { maxY = ay1 }
+            hasAny = true
+        }
+        if hasAny {
+            g.teams[t].zoneMinX = minX - 1.2
+            g.teams[t].zoneMaxX = maxX + 1.2
+            g.teams[t].zoneMaxY = maxY + 1.5
+            g.teams[t].zoneValid = true
+        } else {
+            g.teams[t].zoneMinX = 0.0
+            g.teams[t].zoneMaxX = 0.0
+            g.teams[t].zoneMaxY = 0.0
+            g.teams[t].zoneValid = false
+        }
+    }
+}
+
+/// Effective zone bounds (minX, maxX, maxY, valid) including active own fence panels.
+pub fn Game.team_zone_bounds(g: Game, team: i64) -> (f64, f64, f64, bool) {
+    if team != 0i64 && team != 1i64 { return (0.0, 0.0, 0.0, false) }
+    let t = team.to_u64()
+    if t >= g.teams.len() { return (0.0, 0.0, 0.0, false) }
+    let ts = g.teams[t]
+    if !ts.zoneValid { return (0.0, 0.0, 0.0, false) }
+    let minX = ts.zoneMinX
+    let maxX = ts.zoneMaxX
+    let maxY = ts.zoneMaxY
+    for ei in 0..g.effects.len() {
+        let e = g.effects[ei]
+        if e.id != POWERUP_FENCE || e.team != t { continue }
+        let bids: [u32; 3] = [e.bid0, e.bid1, e.bid2]
+        for k in 0..3u64 {
+            if bids[k] == 0u32 { continue }
+            let idx = g.world.find(bids[k])
+            if idx < 0 { continue }
+            let fb = g.world.bodies[idx.to_u64()]
+            if !fb.alive { continue }
+            let (fx0, _fy0, fx1, fy1) = body_aabb(fb)
+            if fx0 - 1.2 < minX { minX = fx0 - 1.2 }
+            if fx1 + 1.2 > maxX { maxX = fx1 + 1.2 }
+            if fy1 + 1.5 > maxY { maxY = fy1 + 1.5 }
+        }
+    }
+    (minX, maxX, maxY, true)
+}
+
+/// True while (x, y) lies inside team's house zone (plus any active own fence panels).
+pub fn Game.in_team_zone(g: Game, team: i64, x: f64, y: f64) -> bool {
+    let (minX, maxX, maxY, valid) = g.team_zone_bounds(team)
+    if !valid { return false }
+    x >= minX && x <= maxX && y <= maxY
+}
+
+/// True while any part of body's AABB still overlaps team's house zone, so wide/long
+/// projectiles clear own walls completely before collision and self-damage turn on.
+pub fn Game.body_in_team_zone(g: Game, team: i64, b: Body) -> bool {
+    let (minX, maxX, maxY, valid) = g.team_zone_bounds(team)
+    if !valid { return false }
+    let (bx0, by0, bx1, _by1) = body_aabb(b)
+    bx1 >= minX && bx0 <= maxX && by0 <= maxY
 }

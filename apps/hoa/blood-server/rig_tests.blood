@@ -100,7 +100,7 @@ test "demolition rig cart detonates early after cumulative bullet damage over 15
     g.sounds.clear()
     let cart = g.world.get(g.rigBid)
     // small explosion on the cart: 200 center damage pushes accumulated cart damage over 150
-    g.explode(cart.x, cart.y, 6.0, 1000.0, 200.0, 0i64, "")
+    g.explode(cart.x, cart.y, 6.0, 1000.0, 200.0, 0i64, "", false)
     assert !g.rigActive
     let sawDemolition = false
     let sawBig = false

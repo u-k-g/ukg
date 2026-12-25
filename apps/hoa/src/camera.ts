@@ -12,7 +12,7 @@
 // stay on screen, with the ground line near the bottom of the frame.
 
 import { clamp, type ViewTransform } from "./render/common";
-import { previewBannerBottom } from "./render/hud-layout";
+import { hudTopInset, previewBannerBottom } from "./render/hud-layout";
 
 export const GROUND_Y = -41.8;
 
@@ -37,6 +37,7 @@ export const CAMERA_BOUNDARY_CENTER_X = 0;
 export const CAMERA_BOUNDARY_CENTER_Y = 10;
 
 export const GLOBAL_FALLBACK_GROUND_FRACTION = 0.94;
+export const PORTRAIT_GROUND_FRACTION = 0.85;
 
 export interface CameraBounds {
   minX: number;
@@ -103,7 +104,8 @@ export function computeGlobalFit(cssW: number, cssH: number): GlobalFit {
     globalCamY = clamp(0, yLo, yHi);
     groundScreenY = h / 2 + (globalCamY - GROUND_Y) * scale;
   } else {
-    groundScreenY = h * GLOBAL_FALLBACK_GROUND_FRACTION;
+    const fallbackFrac = h > w ? PORTRAIT_GROUND_FRACTION : GLOBAL_FALLBACK_GROUND_FRACTION;
+    groundScreenY = h * fallbackFrac;
     globalCamY = GROUND_Y + (groundScreenY - h / 2) / scale;
   }
   return {
@@ -144,6 +146,98 @@ export function clampCameraCenter(
     x: xLo <= xHi ? clamp(x, xLo, xHi) : x,
     y: yLo <= yHi ? clamp(y, yLo, yHi) : y,
   };
+}
+
+/// Frame a camera target for the current mode and viewport so structures and
+/// ground stay readable during flight follow (landscape + portrait) and active
+/// characters stay centered cleanly on portrait viewports.
+export function frameCameraTarget(
+  x: number,
+  y: number,
+  zoom: number,
+  mode: string,
+  cssW: number,
+  cssH: number,
+): CameraCenter {
+  const w = Math.max(1, cssW);
+  const h = Math.max(1, cssH);
+  const fit = computeGlobalFit(w, h);
+  const z = clampCameraZoom(zoom);
+  const scale = fit.scale * z;
+  const portrait = h > w;
+  const targeting = mode === "target";
+  const followMode = mode === "follow" || mode === "blast";
+
+  if (!targeting && !followMode) {
+    return clampCameraCenter(0, fit.globalCamY, z, w, h);
+  }
+
+  if (targeting) {
+    if (portrait) {
+      const minGroundY = h * 0.64;
+      const maxGroundY = fit.groundScreenY;
+      const camYMin = GROUND_Y + (minGroundY - h / 2) / scale;
+      const camYMax = GROUND_Y + (maxGroundY - h / 2) / scale;
+      const rawCamY = y + (h * 0.52 - h / 2) / scale;
+      return clampCameraCenter(x, clamp(rawCamY, camYMin, camYMax), z, w, h);
+    }
+    return clampCameraCenter(x, y, z, w, h);
+  }
+
+  // Flight follow / blast framing.
+  if (z <= 1.02) {
+    return clampCameraCenter(x, fit.globalCamY, z, w, h);
+  }
+
+  const topSafeY = Math.max(hudTopInset(w, h) + 32, h * 0.25);
+  const minCamYForProjectile = y - (h / 2 - topSafeY) / scale;
+
+  if (portrait) {
+    const minGroundY = h * 0.68;
+    const maxGroundY = fit.groundScreenY;
+    const camYMin = GROUND_Y + (minGroundY - h / 2) / scale;
+    const camYMax = GROUND_Y + (maxGroundY - h / 2) / scale;
+    const rawCamY = y + (h * 0.52 - h / 2) / scale;
+    const framedY = Math.max(clamp(rawCamY, camYMin, camYMax), minCamYForProjectile);
+    return clampCameraCenter(x, framedY, z, w, h);
+  }
+
+  const groundBaseY = fit.groundScreenY;
+  const minGroundY = Math.min(groundBaseY, h * 0.88);
+  const maxGroundY = Math.min(h * 0.975, groundBaseY + 18);
+  const camYMin = GROUND_Y + (minGroundY - h / 2) / scale;
+  const camYMax = GROUND_Y + (maxGroundY - h / 2) / scale;
+  const camYForGround = GROUND_Y + (groundBaseY - h / 2) / scale;
+  const gentleLift = Math.max(0, y - (GROUND_Y + 14)) * 0.14;
+  const baseY = clamp(camYForGround + gentleLift, camYMin, camYMax);
+  const framedY = Math.max(baseY, minCamYForProjectile);
+  return clampCameraCenter(x, framedY, z, w, h);
+}
+
+/// Smoothly step camera position and log-space zoom toward a target mode.
+export function stepCameraState(
+  cur: CameraState,
+  target: { x: number; y: number; zoom: number; mode: string },
+  dt: number,
+  cssW: number,
+  cssH: number,
+): CameraState {
+  const stepDt = Math.max(0, Number.isFinite(dt) ? dt : 0);
+  const targeting = target.mode === "target";
+  const desiredZoom = clampCameraZoom(target.zoom);
+  const curZoom = clampCameraZoom(cur.zoom);
+  const posRate = targeting ? 7.5 : SPEED_POS_NORMAL;
+  const zoomRate = targeting ? 6.5 : SPEED_ZOOM_NORMAL;
+  const posK = 1 - Math.exp(-posRate * stepDt);
+  const zoomK = 1 - Math.exp(-zoomRate * stepDt);
+  const nextZoom = clampCameraZoom(
+    Math.exp(Math.log(curZoom) + (Math.log(desiredZoom) - Math.log(curZoom)) * zoomK),
+  );
+  const framed = frameCameraTarget(target.x, target.y, nextZoom, target.mode, cssW, cssH);
+  const nextX = cur.x + (framed.x - cur.x) * posK;
+  const nextY = cur.y + (framed.y - cur.y) * posK;
+  const clamped = clampCameraCenter(nextX, nextY, nextZoom, cssW, cssH);
+  return { x: clamped.x, y: clamped.y, zoom: nextZoom, mode: target.mode };
 }
 
 /// World -> screen transform about the screen center. No ground anchoring:

@@ -349,3 +349,84 @@ test "bridge assumptions: config ignores unknown bloodMode key and screen can st
     g2.remove_player("p1")
     assert g2.masterId == "p2"
 }
+
+test "real houses: shooting from deep inside White or Red at 20, 45, 70 deg and straight down deals zero self-damage" {
+    provide { std.sys.Host } {
+        let dir = layouts_dir()
+        let anglesW: [f64; 4] = [20.0, 45.0, 70.0, 270.0]
+        let anglesR: [f64; 4] = [160.0, 135.0, 110.0, 270.0]
+        for ai in 0..4u64 {
+            // Team 0 (White) deep inside condo-tower shooting Leafblower
+            let layoutsW = load_layouts_dir(dir)?
+            let gW = new_two_player_game(move layoutsW, "condo-tower", "split-level", "trampoline-park", 920u64 + ai)
+            gW.tick_to_ready(200u64)
+            assert gW.teams[0].zoneValid && gW.teams[1].zoneValid
+            // Pick the lowest/deepest character inside White's house
+            let deepSlotW = 0u64
+            let minYW = 1.0e9
+            for k in 0..6u64 {
+                let b = gW.world.get(gW.teams[0].chars[k].bid)
+                if b.alive && b.y < minYW { minYW = b.y; deepSlotW = k }
+            }
+            gW.activeChar = deepSlotW
+            gW.activeWeapon = 1u64
+            let ownIdsW: Vec<u32> = []
+            let ownHpW: Vec<f64> = []
+            for i in 0..gW.world.bodies.len() {
+                let b = gW.world.bodies[i]
+                if b.alive && b.role == ROLE_BLOCK && b.team == 0i64 {
+                    ownIdsW.push(b.id)
+                    ownHpW.push(b.hp)
+                }
+            }
+            assert ownIdsW.len() > 50u64
+            assert gW.fire_active(anglesW[ai], 0.9)
+            for _ in 0..60 {
+                gW.tick()
+                gW.sounds.clear()
+                gW.fx.clear()
+            }
+            assert gW.count_alive(0u64) == 6u64
+            for i in 0..ownIdsW.len() {
+                let b = gW.world.get(ownIdsW[i])
+                assert b.alive && (b.hp - ownHpW[i]).abs() < 0.001
+            }
+
+            // Team 1 (Red) deep inside condo-tower shooting Leafblower
+            let layoutsR = load_layouts_dir(dir)?
+            let gR = new_two_player_game(move layoutsR, "split-level", "condo-tower", "trampoline-park", 940u64 + ai)
+            gR.tick_to_ready(200u64)
+            gR.end_turn()
+            assert gR.activeTeam == 1u64
+            let deepSlotR = 0u64
+            let minYR = 1.0e9
+            for k in 0..6u64 {
+                let b = gR.world.get(gR.teams[1].chars[k].bid)
+                if b.alive && b.y < minYR { minYR = b.y; deepSlotR = k }
+            }
+            gR.activeChar = deepSlotR
+            gR.activeWeapon = 1u64
+            let ownIdsR: Vec<u32> = []
+            let ownHpR: Vec<f64> = []
+            for i in 0..gR.world.bodies.len() {
+                let b = gR.world.bodies[i]
+                if b.alive && b.role == ROLE_BLOCK && b.team == 1i64 {
+                    ownIdsR.push(b.id)
+                    ownHpR.push(b.hp)
+                }
+            }
+            assert ownIdsR.len() > 50u64
+            assert gR.fire_active(anglesR[ai], 0.9)
+            for _ in 0..60 {
+                gR.tick()
+                gR.sounds.clear()
+                gR.fx.clear()
+            }
+            assert gR.count_alive(1u64) == 6u64
+            for i in 0..ownIdsR.len() {
+                let b = gR.world.get(ownIdsR[i])
+                assert b.alive && (b.hp - ownHpR[i]).abs() < 0.001
+            }
+        }
+    }
+}

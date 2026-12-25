@@ -55,6 +55,7 @@ pub struct Body {
     pub sleepTicks: u32 = 0
     pub projectileCollide: bool = false
     pub pierceUid: u32 = 0
+    pub phantomOwnTeam: bool = false
 }
 
 /// True for solid structure bodies (blocks, fences, bounce bars, rig carts).
@@ -877,6 +878,11 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
             return proj.projectileCollide && other.projectileCollide
         }
         if other.role == ROLE_CHAR { return false }
+        if proj.phantomOwnTeam && proj.team >= 0 && other.team == proj.team {
+            if other.role == ROLE_BLOCK || other.role == ROLE_FENCE {
+                return false
+            }
+        }
         return true
     }
     let la = w.adj[ia].len()

@@ -11,7 +11,7 @@ test "blast rays are occluded by walls" {
     let wall = g.world.spawn(tk_static_block(0.0, -36.0, 2.0, 10.0, 8u64))
     let nearB = g.world.spawn(tk_static_block(-5.0, -37.0, 2.0, 2.0, 3u64))
     let farB = g.world.spawn(tk_static_block(5.0, -37.0, 2.0, 2.0, 3u64))
-    g.explode(-10.0, -37.0, 12.0, 6000.0, 200.0, 0i64, "leafblower_boom")
+    g.explode(-10.0, -37.0, 12.0, 6000.0, 200.0, 0i64, "leafblower_boom", false)
     assert blast_alive(g, wall)
     assert !blast_alive(g, nearB)
     assert blast_alive(g, farB)
@@ -25,13 +25,13 @@ test "character behind wall is shielded from blast; open character dies; rim is 
     // enemy dummy at x=2.5 standing; wall at x=0
     tk_move_char(mut g, 1u64, 0u64, 4.0, -40.0)
     let wall = g.world.spawn(tk_static_block(0.0, -38.0, 2.0, 8.0, 8u64))
-    g.explode(-3.0, -40.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    g.explode(-3.0, -40.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom", false)
     let c = g.teams[1].chars[0]
     assert c.alive
     let _ = wall
     // rim hit: hail-size blast (dmg 45, r 3) at 2.85 units: dmg 2.25 < 20 -> survives, pushed, afraid
     let cb0 = g.world.get(c.bid)
-    g.explode(cb0.x - 2.85, cb0.y, 3.0, 1200.0, 45.0, 0i64, "hail_impact")
+    g.explode(cb0.x - 2.85, cb0.y, 3.0, 1200.0, 45.0, 0i64, "hail_impact", false)
     let c1 = g.teams[1].chars[0]
     assert c1.alive
     assert c1.state == STATE_AFRAID
@@ -40,7 +40,7 @@ test "character behind wall is shielded from blast; open character dies; rim is 
     // now remove wall and hit directly: dies
     g.world.remove_body(wall)
     let cb2 = g.world.get(c1.bid)
-    g.explode(cb2.x - 1.0, cb2.y, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    g.explode(cb2.x - 1.0, cb2.y, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom", false)
     let c2 = g.teams[1].chars[0]
     assert !c2.alive
     assert c2.state == STATE_DEAD
@@ -89,7 +89,7 @@ test "explosion snaps joints of a nearby structure and knocks blocks" {
     for _ in 0..50 { g2.world.step(0.02) }
     assert g2.world.joints.len() == 4u64
     let x0 = g2.world.get(ids2[0]).x
-    g2.explode(-6.0, 1.0, 10.0, 9500.0, 50.0, 0i64, "skyrocket_boom")
+    g2.explode(-6.0, 1.0, 10.0, 9500.0, 50.0, 0i64, "skyrocket_boom", false)
     let _ = floor
     let broken = false
     for _ in 0..10 {
@@ -155,7 +155,7 @@ test "friendly fire hurts own team and credit goes to attacking team" {
     tk_move_char(mut g, 1u64, 0u64, 30.0, -40.7)
     // team 0's own shooter stands near its explosion
     tk_move_char(mut g, 0u64, 0u64, 0.0, -40.7)
-    g.explode(-1.0, -40.7, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    g.explode(-1.0, -40.7, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom", false)
     assert !g.teams[0].chars[0].alive
     assert g.teams[1].chars[0].alive
 }
@@ -168,7 +168,7 @@ test "own explosion damages and knocks own team structure" {
     own.team = 0i64
     let ownId = g.world.spawn(own)
     assert g.world.get(ownId).hp == 220.0
-    g.explode(-13.0, -36.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    g.explode(-13.0, -36.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom", false)
     let after = g.world.get(ownId)
     assert after.alive
     assert after.hp < 220.0

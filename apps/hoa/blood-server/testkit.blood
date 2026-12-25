@@ -40,6 +40,7 @@ priv fn tk_arena(seed: u64) -> Game {
             g.teams[t].chars[k] = Char { charIndex: ci, alive: true, state: STATE_IDLE, stateTimer: 0.0, bid, facing, kamikazeUsed: false, spawnIdx: k, weapon: ci }
         }
     }
+    g.recompute_team_zones()
     g.phase = PHASE_PLAYING
     g.round = 1u64
     g.scoreA = 0u64

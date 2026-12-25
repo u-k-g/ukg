@@ -142,9 +142,10 @@ export function drawBloodHud(
   snap: SnapshotMsg,
   time: number,
   weaponCalloutAlpha = 1,
+  isDragging = false,
 ): void {
   if (isCompactHudWidth(w)) {
-    drawCompactBloodHud(ctx, w, h, snap, time, weaponCalloutAlpha);
+    drawCompactBloodHud(ctx, w, h, snap, time, weaponCalloutAlpha, isDragging);
     return;
   }
   const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
@@ -555,17 +556,24 @@ export function drawBloodHud(
     ctx.fillStyle = "#0a0a0a";
     ctx.fillText(text, cx, by + bh / 2 + 1 * k);
     ctx.restore();
-  } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
+  } else if (
+    !isEndPhase &&
+    snap.phase === "aim" &&
+    !snap.paused &&
+    !snap.activeAim?.visible &&
+    !isDragging
+  ) {
     const text = "PULL BACK";
     const pullFont = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
     const tw = measureTextWidth(ctx, pullFont, text);
-    fillRoundRect(ctx, cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
+    const py = h - 52 * k;
+    fillRoundRect(ctx, cx - tw / 2 - 18 * k, py, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
     ctx.strokeStyle = rgba(activeColor, 0.65);
     ctx.lineWidth = 1.2 * k;
-    ctx.strokeRect(cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k);
+    ctx.strokeRect(cx - tw / 2 - 18 * k, py, tw + 36 * k, 25 * k);
     ctx.textAlign = "center";
     ctx.fillStyle = BLOOD_COLORS.offwhite;
-    ctx.fillText(text, cx, h - 26 * k);
+    ctx.fillText(text, cx, py + 13 * k);
   }
   ctx.restore();
 
@@ -841,11 +849,12 @@ function drawBloodPip(
   const accent = bloodTeamColor(activeTeam);
   const left = teamSideLeft(activeTeam, flipped);
   const x = box?.x ?? (left ? 22 * k : w - width - 22 * k);
-  const y = box?.y ?? 132 * k;
+  const y = box?.y ?? 148 * k;
   const charIdx = activeCharIndex(snap);
   const aim = snap.activeAim;
   const aimAngle = aim && aim.visible ? Number(aim.angle) : activeTeam === 0 ? 45 : 135;
-  const facing = Math.cos((aimAngle * Math.PI) / 180) >= 0 ? 1 : -1;
+  const aimRad = (aimAngle * Math.PI) / 180;
+  const facing = Math.cos(aimRad) >= 0 ? 1 : -1;
 
   ctx.save();
   // Frame drop shadow.
@@ -907,15 +916,23 @@ function drawBloodPip(
   ctx.fillStyle = BLOOD_COLORS.red;
   ctx.fillRect(x, skyY - 1.5 * k, width, 2.4 * k);
 
-  // Dotted arc hint: hollow crimson rings.
-  const ox = x + width * 0.52;
-  const oy = y + height * 0.54;
-  const tx = x + width * 0.83;
+  // Character + hand-anchored launcher + muzzle-to-reticle dotted arc.
+  const charH = height * 1.04;
+  const charUnit = charH / 2;
+  const charX = facing >= 0 ? x + width * 0.3 : x + width * 0.7;
+  const charY = y + height * 0.61;
+  const handX = charX + facing * charUnit * 0.56;
+  const handY = charY + charUnit * 0.02;
+  const launcherX = handX + Math.cos(aimRad) * height * 0.04;
+  const launcherY = handY - Math.sin(aimRad) * height * 0.03;
+  const ox = launcherX + Math.cos(aimRad) * height * 0.22;
+  const oy = launcherY - Math.sin(aimRad) * height * 0.18;
+  const tx = facing >= 0 ? x + width * 0.83 : x + width * 0.17;
   const ty = y + height * 0.31;
   for (let i = 1; i <= 6; i++) {
     const u = i / 6;
     const px = ox + (tx - ox) * u;
-    const py = oy + (ty - oy) * u - Math.sin(u * Math.PI) * height * 0.12;
+    const py = oy + (ty - oy) * u - Math.sin(u * Math.PI) * height * 0.11;
     ctx.beginPath();
     ctx.arc(px, py, 3.8 * k, 0, Math.PI * 2);
     ctx.strokeStyle = i % 2 === 0 ? BLOOD_COLORS.redBright : BLOOD_COLORS.red;
@@ -923,12 +940,11 @@ function drawBloodPip(
     ctx.stroke();
   }
   // Neighbor in blood palette (active, crimson irises).
-  const charH = height * 1.16;
   drawCharacter(ctx, charIdx, {
-    x: x + width * 0.31,
-    y: y + height * 0.57,
+    x: charX,
+    y: charY,
     heightWorld: 2.0,
-    pxPerWorld: charH / 2,
+    pxPerWorld: charUnit,
     angleDeg: 0,
     facing,
     stateIndex: 1,
@@ -938,14 +954,14 @@ function drawBloodPip(
     active: true,
     team: activeTeam,
   });
-  // Launcher prop.
+  // Launcher prop gripped in the character's aiming hand.
   drawLauncher(
     ctx,
     String(snap.weaponId ?? "flamingo"),
-    x + width * 0.56,
-    y + height * 0.5,
+    launcherX,
+    launcherY,
     aimAngle,
-    height / 4.4,
+    height / 4.8,
     time,
     true,
   );
@@ -978,20 +994,26 @@ function drawBloodPip(
       2.6 * k,
     );
   }
-  // Active player name tag: dark pill with team hairline.
-  const name = String(snap.activePlayerName ?? "PLAYER")
-    .toUpperCase()
-    .slice(0, 12);
-  const nameFont = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
-  const nw = measureTextWidth(ctx, nameFont, name) + 24 * k;
-  fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 26 * k, 4 * k, "#0c0c0c");
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 1.4 * k;
-  ctx.strokeRect(x + 10 * k, y + 10 * k, nw, 26 * k);
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = BLOOD_COLORS.offwhite;
-  ctx.fillText(name, x + 10 * k + nw / 2, y + 23.5 * k);
+  // Active player name tag inside desktop PiP only (compact PiP skips cramped tag).
+  if (width >= 150) {
+    const name = String(snap.activePlayerName ?? "PLAYER")
+      .toUpperCase()
+      .slice(0, 12);
+    const pillFontSize = Math.round(clamp(height * 0.085, 9, 12.5));
+    const pillH = Math.round(clamp(height * 0.15, 17, 24));
+    const nameFont = `700 ${pillFontSize}px ${BLOOD_FONTS.mono}`;
+    const nw = Math.min(width * 0.54, measureTextWidth(ctx, nameFont, name) + 20 * k);
+    const pillX = facing >= 0 ? x + 8 * k : x + width - nw - 8 * k;
+    const pillY = y + 8 * k;
+    fillRoundRect(ctx, pillX, pillY, nw, pillH, 4 * k, "#0c0c0c");
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.4 * k;
+    ctx.strokeRect(pillX, pillY, nw, pillH);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = BLOOD_COLORS.offwhite;
+    ctx.fillText(name, pillX + nw / 2, pillY + pillH / 2 + 0.5, nw - 10 * k);
+  }
   ctx.restore();
 
   // Bottom sign: rough red stamp bar with black bold uppercase mono weapon name.
@@ -1159,6 +1181,7 @@ function drawCompactBloodHud(
   snap: SnapshotMsg,
   time: number,
   weaponCalloutAlpha = 1,
+  isDragging = false,
 ): void {
   const L = compactHudLayout(w);
   const ck = L.ck;
@@ -1192,14 +1215,23 @@ function drawCompactBloodHud(
     const tx = left ? hx + padX : hx + L.headerW - padX;
     const headFg = team === 0 ? "#0a0a0a" : "#fbf3f0";
     const chars = teamChars(snap, team);
+    const teamLabel = bloodTeamName(team).toUpperCase();
     const pname = teamPlayerName(snap, team).toUpperCase();
+    const hasDistinctPlayer = pname.length > 0 && pname !== teamLabel;
     ctx.textAlign = left ? "left" : "right";
-    ctx.font = `${Math.round(clamp(L.headerW * 0.16, 13, 21))}px ${BLOOD_FONTS.display}`;
+    ctx.font = `${Math.round(clamp(L.headerW * (hasDistinctPlayer ? 0.16 : 0.195), 13, 24))}px ${BLOOD_FONTS.display}`;
     ctx.fillStyle = headFg;
-    ctx.fillText(bloodTeamName(team).toUpperCase(), tx, L.headerY + L.headerH * 0.35);
-    ctx.font = `700 ${Math.round(clamp(L.headerW * 0.08, 9, 11.5))}px ${BLOOD_FONTS.mono}`;
-    ctx.fillStyle = team === 0 ? "rgba(10,10,10,0.78)" : "rgba(251,243,240,0.88)";
-    ctx.fillText(pname, tx, L.headerY + L.headerH * 0.72, L.headerW - padX * 2 - 10);
+    ctx.fillText(
+      teamLabel,
+      tx,
+      L.headerY + L.headerH * (hasDistinctPlayer ? 0.35 : 0.54),
+      L.headerW - padX * 2 - 10,
+    );
+    if (hasDistinctPlayer) {
+      ctx.font = `700 ${Math.round(clamp(L.headerW * 0.08, 9, 11.5))}px ${BLOOD_FONTS.mono}`;
+      ctx.fillStyle = team === 0 ? "rgba(10,10,10,0.78)" : "rgba(251,243,240,0.88)";
+      ctx.fillText(pname, tx, L.headerY + L.headerH * 0.72, L.headerW - padX * 2 - 10);
+    }
     void chars;
     if (team === activeTeam) {
       const dotX = left ? hx + L.headerW - padX * 0.55 : hx + padX * 0.55;
@@ -1331,30 +1363,6 @@ function drawCompactBloodHud(
       timer <= 5 ? BLOOD_COLORS.redText : activeColor,
     );
   }
-
-  if (snap.activePlayerName && L.centerGapW > 44) {
-    const maxW = Math.min(L.centerGapW - 2, 112);
-    const nameFull = String(snap.activePlayerName).toUpperCase();
-    const fontSize = Math.round(clamp(maxW * 0.11, 8.5, 11));
-    const nameFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
-    let name = nameFull.slice(0, 14);
-    while (name.length > 1 && measureTextWidth(ctx, nameFont, name) > maxW - 12) {
-      name = name.slice(0, -1);
-    }
-    const tw = measureTextWidth(ctx, nameFont, name);
-    const pillW = Math.max(36, Math.min(maxW, tw + 12));
-    const pillH = Math.max(18, Math.round(22 * ck));
-    const pillX = cx - pillW / 2;
-    const pillY = L.badgeY - pillH / 2;
-    fillRoundRect(ctx, pillX, pillY + 2, pillW, pillH, 4, "rgba(0,0,0,0.4)");
-    fillRoundRect(ctx, pillX, pillY, pillW, pillH, 4, "#0c0c0c");
-    ctx.strokeStyle = activeColor;
-    ctx.lineWidth = 1.3;
-    ctx.strokeRect(pillX, pillY, pillW, pillH);
-    ctx.textAlign = "center";
-    ctx.fillStyle = activeColor;
-    ctx.fillText(name, cx, L.badgeY + 1);
-  }
   ctx.restore();
 
   const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
@@ -1445,20 +1453,27 @@ function drawCompactBloodHud(
     ctx.fillStyle = "#0a0a0a";
     ctx.fillText(text, cx, by + bh / 2 + 1);
     ctx.restore();
-  } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
+  } else if (
+    !isEndPhase &&
+    snap.phase === "aim" &&
+    !snap.paused &&
+    !snap.activeAim?.visible &&
+    !isDragging
+  ) {
     const text = "PULL BACK";
     const tw = measureTextWidth(ctx, `700 10px ${BLOOD_FONTS.mono}`, text);
     const bw = tw + 22;
     const bh = 24;
-    fillRoundRect(ctx, cx - bw / 2, h - 116, bw, bh, 3, "#0e0e0e");
+    const py = h - 76;
+    fillRoundRect(ctx, cx - bw / 2, py, bw, bh, 3, "#0e0e0e");
     ctx.save();
     ctx.strokeStyle = rgba(activeColor, 0.65);
     ctx.lineWidth = 1.2;
-    ctx.strokeRect(cx - bw / 2, h - 116, bw, bh);
+    ctx.strokeRect(cx - bw / 2, py, bw, bh);
     ctx.restore();
     ctx.textAlign = "center";
     ctx.fillStyle = BLOOD_COLORS.offwhite;
-    ctx.fillText(text, cx, h - 116 + bh / 2);
+    ctx.fillText(text, cx, py + bh / 2);
   }
   ctx.restore();
 
@@ -1531,16 +1546,20 @@ export function drawBloodAimAndTraj(
     const x1 = t.sx(pullX);
     const y1 = t.sy(pullY);
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
+    // Single clean character-anchored slingshot band with dark + off-white outline.
     ctx.save();
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(x0, y0);
     ctx.lineTo(x1, y1);
     ctx.strokeStyle = "#050505";
-    ctx.lineWidth = 10 * scaleK;
+    ctx.lineWidth = 11 * scaleK;
+    ctx.stroke();
+    ctx.strokeStyle = BLOOD_COLORS.offwhite;
+    ctx.lineWidth = 8 * scaleK;
     ctx.stroke();
     ctx.strokeStyle = red;
-    ctx.lineWidth = 6 * scaleK;
+    ctx.lineWidth = 5.4 * scaleK;
     ctx.stroke();
     ctx.restore();
     // Fork anchor ring at the launcher.
@@ -1563,69 +1582,7 @@ export function drawBloodAimAndTraj(
     ctx.stroke();
     fillCircle(ctx, x1, y1, knobR * 0.24, "#ffffff");
   }
-  if (localDrag) {
-    const scaleK = clamp(t.scale / 14, 0.7, 1.4);
-    const col = localDrag.cancelled ? BLOOD_COLORS.offwhite : red;
-    const { x0, y0, x1, y1 } = localDrag;
-    // Cancel threshold ring around touch origin.
-    ctx.beginPath();
-    ctx.arc(x0, y0, 20, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(227,225,221,0.75)";
-    ctx.lineWidth = 3.4 * scaleK;
-    ctx.stroke();
-    ctx.strokeStyle = rgba(col, 0.95);
-    ctx.lineWidth = 2.2 * scaleK;
-    ctx.stroke();
-    // Solid slingshot pull band from anchor toward the finger.
-    ctx.save();
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(x1, y1);
-    ctx.strokeStyle = "#050505";
-    ctx.lineWidth = 10 * scaleK;
-    ctx.stroke();
-    ctx.strokeStyle = localDrag.cancelled ? col : red;
-    ctx.lineWidth = 5.8 * scaleK;
-    ctx.stroke();
-    ctx.restore();
-    // Anchor knob at the touch origin.
-    fillCircle(ctx, x0, y0, 11 * scaleK, "#0a0a0a");
-    ctx.beginPath();
-    ctx.arc(x0, y0, 11 * scaleK, 0, Math.PI * 2);
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 3.8 * scaleK;
-    ctx.stroke();
-    fillCircle(ctx, x0, y0, 4.5 * scaleK, col);
-    // Smaller finger ring at the pull position.
-    fillCircle(ctx, x1, y1, 8 * scaleK, "#0a0a0a");
-    ctx.beginPath();
-    ctx.arc(x1, y1, 8 * scaleK, 0, Math.PI * 2);
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 3 * scaleK;
-    ctx.stroke();
-    fillCircle(ctx, x1, y1, 2.6 * scaleK, col);
-    if (localDrag.cancelled) {
-      strokeLine(
-        ctx,
-        x1 - 6 * scaleK,
-        y1 - 6 * scaleK,
-        x1 + 6 * scaleK,
-        y1 + 6 * scaleK,
-        BLOOD_COLORS.offwhite,
-        3.2 * scaleK,
-      );
-      strokeLine(
-        ctx,
-        x1 + 6 * scaleK,
-        y1 - 6 * scaleK,
-        x1 - 6 * scaleK,
-        y1 + 6 * scaleK,
-        BLOOD_COLORS.offwhite,
-        3.2 * scaleK,
-      );
-    }
-  }
+  void localDrag;
   void time;
 }
 
@@ -1708,36 +1665,86 @@ export function drawBloodWorldPrompts(
     );
     ctx.restore();
   }
+  // Floating crimson bounce countdown above bullets with optional 7th element counter > 0.
+  if (Array.isArray(snap.bullets) && snap.bullets.length > 0) {
+    const safeTop = cssW > 0 && cssH > 0 ? hudTopInset(cssW, cssH) + 22 : 28;
+    for (const row of snap.bullets) {
+      if (!Array.isArray(row) || row.length < 7) continue;
+      const counter = Math.round(Number(row[6]));
+      if (!Number.isFinite(counter) || counter <= 0) continue;
+      const rawX = t.sx(Number(row[1]));
+      const rawY = t.sy(Number(row[2])) - 30 * scaleK;
+      if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
+      const cx = cssW > 0 ? clamp(rawX, 24, cssW - 24) : rawX;
+      const cy = cssH > 0 ? clamp(rawY, safeTop, cssH - 36) : rawY;
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      const cFont = `${Math.round(38 * scaleK)}px ${BLOOD_FONTS.display}`;
+      ctx.font = cFont;
+      ctx.strokeStyle = "#0a0a0a";
+      ctx.lineWidth = 7 * scaleK;
+      ctx.strokeText(String(counter), cx, cy);
+      glowText(
+        ctx,
+        String(counter),
+        cx,
+        cy,
+        cFont,
+        BLOOD_COLORS.redBright,
+        "rgba(255,32,56,0.85)",
+        10 * scaleK,
+      );
+      ctx.restore();
+    }
+  }
   const tp = snap.tapPrompt;
   if (tp) {
-    const x = t.sx(Number(tp.x));
-    const y = t.sy(Number(tp.y));
-    const bounce = Math.abs(Math.sin(time * 6.2)) * 12 * scaleK;
-    const bw = 104 * scaleK;
-    const bh = 56 * scaleK;
+    const rawX = t.sx(Number(tp.x));
+    const rawY = t.sy(Number(tp.y));
+    const count =
+      typeof tp.count === "number" && Number.isFinite(tp.count) && tp.count > 0
+        ? Math.round(tp.count)
+        : 0;
+    const bounce = Math.abs(Math.sin(time * 6.2)) * 10 * scaleK;
+    const bw = 118 * scaleK;
+    const bh = count > 0 ? 80 * scaleK : 54 * scaleK;
+    const safeTop = cssW > 0 && cssH > 0 ? hudTopInset(cssW, cssH) + 12 : 12;
+    const x = cssW > 0 ? clamp(rawX, bw / 2 + 12, Math.max(bw / 2 + 12, cssW - bw / 2 - 12)) : rawX;
+    const rawBy = rawY - bh - 20 * scaleK - bounce;
+    const by = cssH > 0 ? clamp(rawBy, safeTop, Math.max(safeTop, cssH - bh - 68)) : rawBy;
     const bx = x - bw / 2;
-    const by = y - bh - 18 * scaleK - bounce;
     ctx.save();
-    ctx.translate(x, by + bh + bounce);
-    ctx.rotate(Math.sin(time * 4) * 0.05);
-    ctx.translate(-x, -(by + bh + bounce));
+    ctx.translate(x, by + bh + bounce * 0.35);
+    ctx.rotate(Math.sin(time * 4) * 0.04);
+    ctx.translate(-x, -(by + bh + bounce * 0.35));
     // Dark shadow + tail.
     fillRoundRect(ctx, bx + 4 * scaleK, by + 5 * scaleK, bw, bh, 6 * scaleK, "rgba(0,0,0,0.4)");
     fillPoly(
       ctx,
       [
-        [x - 13 * scaleK, by + bh - 2],
-        [x + 13 * scaleK, by + bh - 2],
-        [x + 2 * scaleK, by + bh + 20 * scaleK + bounce * 0.4],
+        [x - 12 * scaleK, by + bh - 2],
+        [x + 12 * scaleK, by + bh - 2],
+        [x + 2 * scaleK, by + bh + 16 * scaleK],
       ],
       BLOOD_COLORS.red,
     );
     drawStamp(ctx, bx, by, bw, bh, BLOOD_COLORS.red, 61, 2.6);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = `${Math.round(38 * scaleK)}px ${BLOOD_FONTS.display}`;
+    ctx.font = `${Math.round(34 * scaleK)}px ${BLOOD_FONTS.display}`;
     ctx.fillStyle = "#0a0a0a";
-    ctx.fillText("TAP!", x, by + bh / 2 + 2 * scaleK);
+    ctx.fillText("TAP !!", x, count > 0 ? by + 26 * scaleK : by + bh / 2 + 2 * scaleK);
+    if (count > 0) {
+      ctx.font = `${Math.round(32 * scaleK)}px ${BLOOD_FONTS.display}`;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#0a0a0a";
+      ctx.lineWidth = 4.5 * scaleK;
+      ctx.strokeText(String(count), x, by + 59 * scaleK);
+      ctx.fillStyle = BLOOD_COLORS.offwhite;
+      ctx.fillText(String(count), x, by + 59 * scaleK);
+    }
     ctx.restore();
   }
   void fillEllipse;

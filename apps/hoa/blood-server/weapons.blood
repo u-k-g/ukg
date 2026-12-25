@@ -85,6 +85,18 @@ pub fn Game.new_bullet(mut g: Game, kind: u64, bid: u32, team: u64, ownerChar: u
     let wd = weapon_def(weaponIndex)
     let bd = bullet_def(kind)
     let ttl = if bd.ttl > 0.0 { bd.ttl } else { 40.0 }
+    let leftOwnZone = true
+    let wbIdx = g.world.find(bid)
+    if kind != BK_HAIL && wbIdx >= 0 {
+        let iu = wbIdx.to_u64()
+        let body = g.world.bodies[iu]
+        if body.team >= 0 && g.body_in_team_zone(body.team, body) {
+            leftOwnZone = false
+            g.world.bodies[iu].phantomOwnTeam = true
+        } else {
+            g.world.bodies[iu].phantomOwnTeam = false
+        }
+    }
     let b = Bullet {
         uid,
         bid,
@@ -113,21 +125,26 @@ pub fn Game.new_bullet(mut g: Game, kind: u64, bid: u32, team: u64, ownerChar: u
         calmTimer: 0.0,
         battleTeam: team,
         patrolX: 0.0,
+        leftOwnZone,
     }
     g.bullets.push(b)
     g.bullets.len() - 1u64
 }
 
-/// Pull the launch point back toward the character if the finger offset lands inside solid structure.
+/// Pull the launch point back toward the character if the finger offset lands inside
+/// enemy/neutral solid structure or arena ground. Own-team house blocks and shields
+/// are phantom on initial exit and are ignored here so shots launch cleanly from muzzle.
 pub fn Game.clear_launch_point(g: Game, cx: f64, cy: f64, dirx: f64, diry: f64, fingerOffset: f64) -> (f64, f64) {
-    // Pre-filter structure bodies that could possibly lie within fingerOffset + 0.75 of (cx, cy).
+    // Pre-filter solid bodies that could possibly lie within fingerOffset + 0.75 of (cx, cy).
+    let ownTeam = g.activeTeam.to_i64()
     let maxReach = fingerOffset.abs() + 0.75
     let cands: Vec<u64> = []
     let n = g.world.bodies.len()
     for i in 0..n {
         let ob = g.world.bodies[i]
         if !ob.alive || ob.sensor { continue }
-        if !is_structure_body(ob) { continue }
+        if !is_structure_body(ob) && ob.role != ROLE_GROUND { continue }
+        if ob.team == ownTeam && (ob.role == ROLE_BLOCK || ob.role == ROLE_FENCE) { continue }
         let br = if ob.shape == SHAPE_CIRCLE { ob.w } else { 0.5 * (ob.w + ob.h) }
         let reach = maxReach + br
         if (ob.x - cx).abs() > reach || (ob.y - cy).abs() > reach { continue }
@@ -287,7 +304,7 @@ pub fn bullet_can_trigger(b: Bullet, body: Body) -> bool {
         BK_TRI_MAIN => b.tapsUsed < 1u64,
         BK_GRAN_MAIN => b.tapsUsed < 1u64,
         BK_SQUIRREL => b.tapsUsed < 3u64,
-        BK_DRONE => b.state == 1u64 && b.dropsUsed < b.maxDrops,
+        BK_DRONE => b.state == 0u64 || (b.state == 1u64 && b.dropsUsed < b.maxDrops),
         _ => false,
     }
 }
@@ -303,8 +320,35 @@ pub fn keep_camera_far_kind(kind: u64) -> bool {
         BK_SQUIRREL => true,
         BK_SQUIRREL_MINI => true,
         BK_DRONE => true,
+        BK_DRONE_BOMB => true,
         _ => false,
     }
+}
+
+/// Switch a drone out of its ballistic launch arc into steady horizontal patrol hover.
+pub fn Game.drone_enter_hover(mut g: Game, bi: u64) {
+    let b = g.bullets[bi]
+    if b.bid == 0u32 || b.kind != BK_DRONE || b.state != 0u64 { return }
+    let wb = g.world.find(b.bid)
+    if wb < 0 { return }
+    let iu = wb.to_u64()
+    let body = g.world.bodies[iu]
+    let b2 = b
+    b2.state = 1u64
+    let centerLo = -BULLET_OUT_OF_BOUNDS_X + DRONE_DISTANCE
+    let centerHi = BULLET_OUT_OF_BOUNDS_X - DRONE_DISTANCE
+    b2.patrolX = clampf(body.x, centerLo, centerHi)
+    b2.patrolDir = if body.vx >= 0.0 { 1.0 } else { -1.0 }
+    b2.aux = body.y
+    b2.timer = 0.0
+    body.vy = 0.0
+    body.gravityScale = 0.0
+    body.linDrag = 0.0
+    body.vx = b2.patrolDir * DRONE_PATROL_SPEED
+    body.angle = 0.0
+    body.angVel = 0.0
+    g.world.bodies[iu] = body
+    g.bullets[bi] = b2
 }
 
 /// Bullet index the follow camera should track: primary first, then a non-mini
@@ -387,6 +431,7 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         let wIdx = b.weaponIndex
         let boosted = b.boosted
         let facing = b.facing
+        let parentLeft = b.leftOwnZone
         g.kill_bullet(bi)
         let base = vy.atan2(vx)
         let count: u64 = if boosted { 5u64 } else { 3u64 }
@@ -397,7 +442,12 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
             let svx = th.cos() * TRIPLE_MINI_FORCE
             let svy = th.sin() * TRIPLE_MINI_FORCE
             let bid = spawn_projectile_body(mut g, BK_TRI_MINI, bx, by, svx, svy, team, th)
-            let _ = g.new_bullet(BK_TRI_MINI, bid, team.to_u64(), owner, wIdx, boosted, false, facing)
+            let ci = g.new_bullet(BK_TRI_MINI, bid, team.to_u64(), owner, wIdx, boosted, false, facing)
+            if parentLeft {
+                g.bullets[ci].leftOwnZone = true
+                let cwb = g.world.find(bid)
+                if cwb >= 0 { g.world.bodies[cwb.to_u64()].phantomOwnTeam = false }
+            }
         }
         g.push_fx(2u64, bx, by, 3.0, 0.0, 0.0, 0.0)
         g.push_sound("triples_split", 0.8, 1.0)
@@ -414,6 +464,7 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         let wIdx = b.weaponIndex
         let boosted = b.boosted
         let facing = b.facing
+        let parentLeft = b.leftOwnZone
         g.kill_bullet(bi)
         let count: u64 = if boosted { 15u64 } else { 10u64 }
         for i in 0..count {
@@ -421,10 +472,15 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
             let svx = ang.cos() * GRANOLA_MINI_FORCE
             let svy = ang.sin() * GRANOLA_MINI_FORCE
             let bid = spawn_projectile_body(mut g, BK_GRAN_MINI, bx, by, svx, svy, team, ang)
-            let _ = g.new_bullet(BK_GRAN_MINI, bid, team.to_u64(), owner, wIdx, boosted, false, facing)
+            let ci = g.new_bullet(BK_GRAN_MINI, bid, team.to_u64(), owner, wIdx, boosted, false, facing)
+            if parentLeft {
+                g.bullets[ci].leftOwnZone = true
+                let cwb = g.world.find(bid)
+                if cwb >= 0 { g.world.bodies[cwb.to_u64()].phantomOwnTeam = false }
+            }
         }
         g.push_sound("granola_split", 0.8, 1.0)
-        g.explode(bx, by, 3.0, 850.0, 0.0, team, "granola_boom")
+        g.explode(bx, by, 3.0, 850.0, 0.0, team, "granola_boom", !parentLeft && team >= 0)
         return true
     }
     if b.kind == BK_SQUIRREL {
@@ -449,6 +505,13 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         return true
     }
     if b.kind == BK_DRONE {
+        if b.state == 0u64 {
+            // Tap #1 stops the ballistic launch arc and switches to steady horizontal hover patrol.
+            g.drone_enter_hover(bi)
+            g.push_fx(5u64, body.x, body.y, 1.2, 0.0, 0.0, 0.0)
+            g.push_sound("ui_pop", 0.5, 1.1)
+            return true
+        }
         let b2 = b
         b2.dropsUsed += 1u64
         if b2.dropsUsed >= b2.maxDrops {
@@ -458,7 +521,12 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         let dx = body.x
         let dy = body.y - (body.h * 0.5 + 0.3)
         let bid = spawn_projectile_body(mut g, BK_DRONE_BOMB, dx, dy, 0.0, 0.0, b.team, 0.0)
-        let _ = g.new_bullet(BK_DRONE_BOMB, bid, b.team.to_u64(), b.ownerChar, b.weaponIndex, b.boosted, false, b.facing)
+        let ci = g.new_bullet(BK_DRONE_BOMB, bid, b.team.to_u64(), b.ownerChar, b.weaponIndex, b.boosted, false, b.facing)
+        if b.leftOwnZone {
+            g.bullets[ci].leftOwnZone = true
+            let cwb = g.world.find(bid)
+            if cwb >= 0 { g.world.bodies[cwb.to_u64()].phantomOwnTeam = false }
+        }
         g.push_sound("drone_drop", 0.7, 1.0)
         return true
     }
@@ -546,7 +614,7 @@ pub fn raycast_first_obstacle(w: World, ox: f64, oy: f64, ux: f64, uy: f64, maxT
     best
 }
 
-pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg: f64, team: i64, soundId: str) {
+pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg: f64, team: i64, soundId: str, ignoreOwnTeam: bool) {
     if radius <= 0.0 && dmg <= 0.0 { return }
     g.world.wake_all()
     let fxKind: u64 = if radius <= 4.0 { 2u64 } else { 1u64 }
@@ -559,7 +627,7 @@ pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg:
         g.blastTimer = 0.4
         let keepFar = soundId == "skyrocket_boom" || soundId == "squirrel_boom"
         g.blastKeepFar = keepFar
-        g.blastZoom = if keepFar { 1.0 } else { 2.0 }
+        g.blastZoom = if keepFar { 1.0 } else { 1.6 }
     }
     // ---- obstacle rays (broadphase pre-filter + precomputed trig) ----
     let hitIdx: Vec<u64> = []
@@ -618,11 +686,13 @@ pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg:
         }
     }
     let triggerRig = false
+    let skipOwn = ignoreOwnTeam && (team == 0i64 || team == 1i64)
     for h in 0..hitIdx.len() {
         let idx = hitIdx[h]
         let d = hitT[h]
         let b = g.world.bodies[idx]
         if !b.alive { continue }
+        if skipOwn && b.team == team && (b.role == ROLE_BLOCK || b.role == ROLE_FENCE) { continue }
         let fall = 1.0 - d / radius
         if fall <= 0.0 { continue }
         if (b.flags & FLAG_FENCE) != 0u64 {
@@ -661,6 +731,7 @@ pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg:
     // ---- characters (LOS-checked, linear falloff) ----
     let anyPanic = false
     for t in 0..2u64 {
+        if skipOwn && t.to_i64() == team { continue }
         for k in 0..6u64 {
             let c = g.teams[t].chars[k]
             if !c.alive { continue }
@@ -717,7 +788,7 @@ pub fn Game.rig_explode(mut g: Game) {
     }
     g.rigBid = 0u32
     // Neutral field hazard: the rig blast damages both houses and characters.
-    g.explode(cx, cy, 32.0, 4850.0, 600.0, -1i64, "demolition_boom")
+    g.explode(cx, cy, 32.0, 4850.0, 600.0, -1i64, "demolition_boom", false)
 }
 
 // ---------------------------------------------------------------------------
@@ -833,13 +904,14 @@ pub fn Game.detonate_bullet(mut g: Game, bi: u64, px: f64, py: f64) {
     let boosted = b.boosted
     let team = b.team
     let kind = b.kind
+    let ignoreOwn = !b.leftOwnZone && team >= 0
     g.kill_bullet(bi)
     if kind == BK_FLAMINGO {
-        g.explode(px, py, 10.0, 8500.0, 180.0, team, "flamingo_boom")
+        g.explode(px, py, 10.0, 8500.0, 180.0, team, "flamingo_boom", ignoreOwn)
     } else if kind == BK_LEAFBLOWER {
-        g.explode(px, py, 7.0, 7500.0, 160.0, team, "leafblower_boom")
+        g.explode(px, py, 7.0, 7500.0, 160.0, team, "leafblower_boom", ignoreOwn)
     } else if kind == BK_SKYROCKET {
-        g.explode(px, py, 10.0, 9500.0, 210.0, team, "skyrocket_boom")
+        g.explode(px, py, 10.0, 9500.0, 210.0, team, "skyrocket_boom", ignoreOwn)
     } else if kind == BK_TRI_MAIN {
         g.push_fx(2u64, px, py, 2.0, 0.0, 0.0, 0.0)
         g.push_sound("triples_hit", 0.6, 1.0)
@@ -847,19 +919,19 @@ pub fn Game.detonate_bullet(mut g: Game, bi: u64, px: f64, py: f64) {
         g.push_fx(2u64, px, py, 2.0, 0.0, 0.0, 0.0)
         g.push_sound("triples_hit", 0.65, 1.0)
     } else if kind == BK_GRAN_MAIN {
-        g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom")
+        g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom", ignoreOwn)
     } else if kind == BK_GRAN_MINI {
-        g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom")
+        g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
     } else if kind == BK_SQUIRREL {
-        g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom")
+        g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom", ignoreOwn)
     } else if kind == BK_SQUIRREL_MINI {
-        g.explode(px, py, 6.0, 5000.0, 120.0, team, "squirrel_boom")
+        g.explode(px, py, 6.0, 5000.0, 120.0, team, "squirrel_boom", ignoreOwn)
     } else if kind == BK_DRONE_BOMB {
-        g.explode(px, py, 4.0, 2500.0, 150.0, team, "drone_boom")
+        g.explode(px, py, 4.0, 2500.0, 150.0, team, "drone_boom", ignoreOwn)
     } else if kind == BK_HAIL {
-        g.explode(px, py, 3.0, 1200.0, 45.0, team, "hail_impact")
+        g.explode(px, py, 3.0, 1200.0, 45.0, team, "hail_impact", false)
     } else if kind == BK_LAWNCHAIR {
-        g.explode(px, py, 20.0, 10000.0, 400.0, team, "lawnchair_boom")
+        g.explode(px, py, 20.0, 10000.0, 400.0, team, "lawnchair_boom", ignoreOwn)
     } else if kind == BK_DRONE || kind == BK_BOULDER || kind == BK_CITATION {
         g.push_fx(3u64, px, py, 1.2, 0.0, 0.0, 0.0)
     } else {
@@ -884,16 +956,17 @@ fn contact_flamingo_bounce(mut g: Game, bi: u64, b: Bullet, body: Body, emitBoun
     let b2 = b
     b2.bounces += 1u64
     b2.timer = 0.04
+    let ignoreOwn = !b.leftOwnZone && b.team >= 0
     if b2.bounces > 3u64 {
         let team = b.team
         g.kill_bullet(bi)
-        g.explode(body.x, body.y, 10.0, 8500.0, 180.0, team, "flamingo_boom")
+        g.explode(body.x, body.y, 10.0, 8500.0, 180.0, team, "flamingo_boom", ignoreOwn)
     } else {
         g.bullets[bi] = b2
         if emitBounceSound { g.push_sound("flamingo_bounce", 0.6, 1.0) }
         if b2.boosted {
             // Weapon Boost adds a mini-explosion on each of the first three bounces.
-            g.explode(body.x, body.y, COW_BOUNCE_BLAST_RADIUS, COW_BOUNCE_BLAST_FORCE, 0.0, b.team, "flamingo_boom")
+            g.explode(body.x, body.y, COW_BOUNCE_BLAST_RADIUS, COW_BOUNCE_BLAST_FORCE, 0.0, b.team, "flamingo_boom", ignoreOwn)
         }
     }
 }
@@ -903,8 +976,9 @@ fn contact_gran_mini_bounce(mut g: Game, bi: u64, b: Bullet, body: Body) {
     b2.bounces += 1u64
     if b2.bounces > 1u64 {
         let team = b.team
+        let ignoreOwn = !b.leftOwnZone && team >= 0
         g.kill_bullet(bi)
-        g.explode(body.x, body.y, 3.0, 4500.0, 0.0, team, "granola_mini_boom")
+        g.explode(body.x, body.y, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
     } else {
         g.bullets[bi] = b2
     }
@@ -1062,6 +1136,7 @@ pub fn Game.process_boulder_overlaps(mut g: Game) {
             if !ob.alive || ob.sensor { continue }
             if ob.role == ROLE_GROUND { continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR { continue }
+            if !b.leftOwnZone && b.team >= 0 && ob.team == b.team && (ob.role == ROLE_BLOCK || ob.role == ROLE_FENCE) { continue }
             if !circle_overlaps_body(body.x, body.y, body.w, ob) { continue }
             if ob.role == ROLE_BOUNCE {
                 if b.timer <= 0.0 {
@@ -1132,6 +1207,7 @@ pub fn Game.process_citation_overlaps(mut g: Game) {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { i += 1u64; continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR || ob.role == ROLE_BOUNCE { i += 1u64; continue }
+            if !b.leftOwnZone && b.team >= 0 && ob.team == b.team && (ob.role == ROLE_BLOCK || ob.role == ROLE_FENCE) { i += 1u64; continue }
             if ob.pierceUid == b.uid { i += 1u64; continue }
             if !circle_overlaps_body(body.x, body.y, reach, ob) { i += 1u64; continue }
             if (ob.flags & FLAG_FENCE) != 0u64 {
@@ -1181,6 +1257,7 @@ pub fn Game.process_bullet_char_hits(mut g: Game) {
         if !body.alive { bi += 1u64; continue }
         let hitSomething = false
         for t in 0..2u64 {
+            if !b.leftOwnZone && b.team >= 0 && t.to_i64() == b.team { continue }
             for k in 0..6u64 {
                 let c = g.teams[t].chars[k]
                 if !c.alive { continue }
@@ -1240,6 +1317,23 @@ pub fn Game.process_bullet_expiry(mut g: Game, dt: f64) {
         b.ttl -= dt
         if b.kind == BK_FLAMINGO {
             if b.timer > 0.0 { b.timer -= dt }
+            if b.bounces >= 1u64 {
+                let sp2 = body.vx * body.vx + body.vy * body.vy
+                if sp2 < 1.5 * 1.5 {
+                    b.calmTimer += dt
+                } else {
+                    b.calmTimer = 0.0
+                }
+                if b.calmTimer > 1.2 {
+                    let px = body.x
+                    let py = body.y
+                    let team = b.team
+                    let ignoreOwn = !b.leftOwnZone && team >= 0
+                    g.kill_bullet(bi)
+                    g.explode(px, py, 10.0, 8500.0, 180.0, team, "flamingo_boom", ignoreOwn)
+                    continue
+                }
+            }
             g.bullets[bi] = b
         }
         if b.kind == BK_BOULDER {
@@ -1263,8 +1357,9 @@ pub fn Game.process_bullet_expiry(mut g: Game, dt: f64) {
                 let px = body.x
                 let py = body.y
                 let team = b.team
+                let ignoreOwn = !b.leftOwnZone && team >= 0
                 g.kill_bullet(bi)
-                g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom")
+                g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom", ignoreOwn)
                 continue
             }
             g.bullets[bi] = b
@@ -1284,21 +1379,22 @@ pub fn Game.process_bullet_expiry(mut g: Game, dt: f64) {
             let px = body.x
             let py = body.y
             let team = b.team
+            let ignoreOwn = !b.leftOwnZone && team >= 0
             if kind == BK_SQUIRREL {
                 g.kill_bullet(bi)
-                g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom")
+                g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom", ignoreOwn)
             } else if kind == BK_SQUIRREL_MINI {
                 g.kill_bullet(bi)
-                g.explode(px, py, 6.0, 5000.0, 120.0, team, "squirrel_boom")
+                g.explode(px, py, 6.0, 5000.0, 120.0, team, "squirrel_boom", ignoreOwn)
             } else if kind == BK_GRAN_MAIN {
                 g.kill_bullet(bi)
-                g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom")
+                g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom", ignoreOwn)
             } else if kind == BK_GRAN_MINI {
                 g.kill_bullet(bi)
-                g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom")
+                g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
             } else if bd.radius > 0.0 && bd.centerDamage > 0.0 {
                 g.kill_bullet(bi)
-                g.explode(px, py, bd.radius, bd.force, bd.centerDamage, team, bd.soundBoom)
+                g.explode(px, py, bd.radius, bd.force, bd.centerDamage, team, bd.soundBoom, kind != BK_HAIL && ignoreOwn)
             } else {
                 g.kill_bullet(bi)
             }
@@ -1367,6 +1463,7 @@ pub fn Game.update_storms(mut g: Game, dt: f64) {
             let bid = spawn_projectile_body(mut g, BK_HAIL, x, 60.0, 0.0, 0.0, -1i64, 0.0)
             let bi = g.new_bullet(BK_HAIL, bid, s.team, 0u64, 8u64, false, false, 1.0)
             g.bullets[bi].team = -1i64
+            g.bullets[bi].leftOwnZone = true
             s.spawned += 1u64
         }
         if s.elapsed >= s.duration && s.spawned >= s.total {
@@ -1380,6 +1477,24 @@ pub fn Game.update_storms(mut g: Game, dt: f64) {
 // ---------------------------------------------------------------------------
 // Per-tick bullet steering (skyrocket, drone)
 // ---------------------------------------------------------------------------
+
+/// Latch leftOwnZone = true once a projectile exits its own team's house zone,
+/// turning collision and self-damage with own structures and teammates back on.
+pub fn Game.update_bullet_zones(mut g: Game) {
+    for bi in 0..g.bullets.len() {
+        let b = g.bullets[bi]
+        if b.bid == 0u32 || b.leftOwnZone { continue }
+        let bidx = g.world.find(b.bid)
+        if bidx < 0 { continue }
+        let iu = bidx.to_u64()
+        let body = g.world.bodies[iu]
+        if !body.alive { continue }
+        if !g.body_in_team_zone(b.team, body) {
+            g.bullets[bi].leftOwnZone = true
+            g.world.bodies[iu].phantomOwnTeam = false
+        }
+    }
+}
 
 pub fn Game.bullets_pre_tick(mut g: Game, dt: f64) {
     let nb = g.bullets.len()
@@ -1430,20 +1545,13 @@ pub fn Game.bullets_pre_tick(mut g: Game, dt: f64) {
             body.angVel = 0.0
             if b2.state == 0u64 {
                 b2.timer += dt
+                g.world.bodies[iu] = body
+                g.bullets[bi] = b2
                 if (body.vy <= 0.0 && b2.timer > 0.08) || b2.timer >= 2.2 {
-                    // Enter patrol mode at the current height (no synthetic lift).
-                    b2.state = 1u64
-                    let centerLo = -BULLET_OUT_OF_BOUNDS_X + DRONE_DISTANCE
-                    let centerHi = BULLET_OUT_OF_BOUNDS_X - DRONE_DISTANCE
-                    b2.patrolX = clampf(body.x, centerLo, centerHi)
-                    b2.patrolDir = if body.vx >= 0.0 { 1.0 } else { -1.0 }
-                    b2.aux = body.y
-                    body.vy = 0.0
-                    body.gravityScale = 0.0
-                    body.linDrag = 0.0
-                    body.vx = b2.patrolDir * DRONE_PATROL_SPEED
-                    b2.timer = 0.0
+                    // Fallback apex entry into patrol hover if the player did not tap first.
+                    g.drone_enter_hover(bi)
                 }
+                continue
             } else {
                 // Patrol horizontally around the captured patrol center within arena bounds.
                 let loX = b2.patrolX - DRONE_PATROL_DISTANCE
@@ -1501,6 +1609,7 @@ pub fn Game.process_sensor_bullet_overlaps(mut g: Game) {
             let ob = g.world.bodies[i]
             if !ob.alive || ob.sensor { continue }
             if ob.role == ROLE_PROJECTILE || ob.role == ROLE_CHAR || ob.role == ROLE_BOUNCE { continue }
+            if !b.leftOwnZone && b.team >= 0 && ob.team == b.team && (ob.role == ROLE_BLOCK || ob.role == ROLE_FENCE) { continue }
             let (h, _) = contact_pair(body, ob)
             if h { hit = true }
         }
@@ -1642,8 +1751,10 @@ pub fn Game.update_calming(mut g: Game, dt: f64) {
 pub fn Game.simulate_world(mut g: Game, dt: f64) {
     g.update_kinematics(dt)
     g.update_storms(dt)
+    g.update_bullet_zones()
     g.bullets_pre_tick(dt)
     g.world.step(dt)
+    g.update_bullet_zones()
     g.process_world_events()
     g.process_boulder_overlaps()
     g.process_citation_overlaps()

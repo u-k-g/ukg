@@ -862,6 +862,18 @@ body {
   line-height: 1.05;
 }
 
+.weapon-tile .w-desc {
+  font-size: 9.5px;
+  color: var(--muted);
+  font-weight: 700;
+  line-height: 1.12;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .weapon-tile .w-char {
   font-size: 10px;
   color: var(--muted);
@@ -1646,7 +1658,11 @@ body {
   }
 
   .weapon-tile .w-name {
-    font-size: 15px;
+    font-size: 14px;
+  }
+
+  .weapon-tile .w-desc {
+    font-size: 10.5px;
   }
 
   .weapon-tile .w-char {
@@ -2234,6 +2250,13 @@ body.blood-mode .weapon-tile .w-name {
   font-family: "HoaMono", monospace;
   font-weight: 700;
   font-size: 11.5px;
+}
+
+body.blood-mode .weapon-tile .w-desc {
+  color: #9a9294;
+  font-family: "HoaMono", monospace;
+  font-weight: 400;
+  font-size: 9px;
 }
 
 body.blood-mode .weapon-tile .w-char {

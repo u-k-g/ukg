@@ -52,16 +52,13 @@ import { drawQrToCanvas } from "./qr";
 import { AimThrottle, angleDelta, computeAim } from "./aim-core";
 import {
   GROUND_Y,
-  SPEED_POS_NORMAL,
-  SPEED_POS_TARGETING,
-  SPEED_ZOOM_NORMAL,
-  SPEED_ZOOM_TARGETING,
-  clampCameraCenter,
   clampCameraZoom,
   computeGlobalFit,
+  frameCameraTarget,
   makePreviewTransform,
   makeSceneTransform,
   mirrorSceneTransform,
+  stepCameraState,
 } from "./camera";
 import {
   PreviewLoader,
@@ -686,6 +683,22 @@ function renderLobbyOverlay(l: LobbyMsg): void {
   const bloodDrop = blood
     ? `<canvas class="blood-drop-logo" width="60" height="60" data-blood-drop data-drop-color="#dc1f3a" aria-hidden="true"></canvas>`
     : "";
+  const humans = l.players.filter((p) => !p.ai);
+  const whiteCount = humans.filter((p) => p.team === 0).length;
+  const redCount = humans.filter((p) => p.team === 1).length;
+  const waitCount = humans.length - whiteCount - redCount;
+  const joinedHtml =
+    humans.length > 0
+      ? `<div class="lobby-joined" id="lobby-joined" aria-live="polite">
+          <span class="joined-team white">WHITE <b>${whiteCount}</b></span>
+          <span class="joined-sep">·</span>
+          <span class="joined-team red">RED <b>${redCount}</b></span>${
+            waitCount > 0
+              ? `<span class="joined-sep">·</span><span class="joined-team wait">+${waitCount}</span>`
+              : ""
+          }
+        </div>`
+      : "";
   lobbyOverlay.innerHTML = `
     <div class="qr-board qr-board-single">
       <div class="qr-board-head">
@@ -701,6 +714,7 @@ function renderLobbyOverlay(l: LobbyMsg): void {
       <div class="qr-single">
         <canvas id="qr-join" aria-label="QR code to join room ${esc(room)}"></canvas>
         <div class="qr-single-label">SCAN</div>
+        ${joinedHtml}
       </div>
     </div>
     <button id="lobby-menu-btn" class="float-pill lobby-menu-btn" type="button" aria-haspopup="dialog">MENU</button>
@@ -836,8 +850,26 @@ menuOverlay?.addEventListener("click", (ev) => {
 
 // ---------- Audio UI ----------
 
+function isCompactOrTouchScreen(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.innerWidth <= 760) return true;
+  try {
+    if (window.matchMedia("(pointer: coarse)").matches) return true;
+  } catch {
+    // ignore matchMedia failures
+  }
+  return "ontouchstart" in window || (navigator?.maxTouchPoints ?? 0) > 0;
+}
+
 function updateAudioUi(state: AudioState, muted: boolean): void {
-  muteBtn.textContent = muted ? "SOUND OFF (M)" : "SOUND ON (M)";
+  const hideKeyHint = isCompactOrTouchScreen();
+  muteBtn.textContent = muted
+    ? hideKeyHint
+      ? "SOUND OFF"
+      : "SOUND OFF (M)"
+    : hideKeyHint
+      ? "SOUND ON"
+      : "SOUND ON (M)";
   const showBadge = state === "locked" || state === "suspended";
   soundBadge.classList.toggle("hidden", !showBadge);
   if (menuSound) menuSound.textContent = muted ? "SOUND OFF" : "SOUND ON";
@@ -995,8 +1027,13 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
-window.addEventListener("resize", invalidateCanvasRect);
-window.addEventListener("orientationchange", invalidateCanvasRect);
+function onViewportResize(): void {
+  invalidateCanvasRect();
+  updateAudioUi(audio.getState(), audio.isMuted());
+}
+
+window.addEventListener("resize", onViewportResize);
+window.addEventListener("orientationchange", onViewportResize);
 window.addEventListener("scroll", invalidateCanvasRect, { passive: true });
 
 // ---------- Canvas rendering ----------
@@ -1262,13 +1299,26 @@ function drawPreviewSpawns(
 ): void {
   const spawns = layout.spawnPoints ?? [];
   if (spawns.length === 0) return;
-  const base = blood
-    ? BLOOD_COLORS.redBright
-    : slot === "teamA"
-      ? "#3fae3a"
+  const isWhite = slot === "teamA";
+  const fillCol = blood
+    ? isWhite
+      ? BLOOD_COLORS.offwhite
+      : BLOOD_COLORS.redBright
+    : isWhite
+      ? "#f7f3ea"
       : slot === "teamB"
-        ? "#8e3cc9"
+        ? "#d21f33"
         : "#d9a520";
+  const strokeCol = blood
+    ? isWhite
+      ? BLOOD_COLORS.offwhite
+      : BLOOD_COLORS.redBright
+    : isWhite
+      ? "#232a33"
+      : slot === "teamB"
+        ? "#d21f33"
+        : "#d9a520";
+  const dotCol = blood ? strokeCol : isWhite ? "#232a33" : strokeCol;
   ctx.save();
   for (const sp of spawns) {
     const x = Number(sp.x) || 0;
@@ -1278,12 +1328,12 @@ function drawPreviewSpawns(
     const r = Math.max(3, 0.42 * t.scale);
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fillStyle = rgba(base, blood ? 0.32 : 0.24);
+    ctx.fillStyle = rgba(fillCol, blood ? 0.32 : isWhite ? 0.82 : 0.24);
     ctx.fill();
-    ctx.lineWidth = Math.max(1.2, 0.1 * t.scale);
-    ctx.strokeStyle = rgba(base, blood ? 0.9 : 0.8);
+    ctx.lineWidth = Math.max(1.4, 0.11 * t.scale);
+    ctx.strokeStyle = rgba(strokeCol, blood ? 0.9 : 0.92);
     ctx.stroke();
-    fillCircle(ctx, sx, sy, Math.max(1.4, r * 0.34), rgba(base, 0.95));
+    fillCircle(ctx, sx, sy, Math.max(1.5, r * 0.34), rgba(dotCol, 0.95));
   }
   ctx.restore();
 }
@@ -1322,27 +1372,42 @@ function drawPreviewBanner(
   const subW = ctx.measureText(sub).width;
   const padX = Math.max(18, 28 * k);
   const padY = Math.max(8, 12 * k);
-  const gap = Math.max(3, 5 * k);
+  const gap = sub ? Math.max(3, 5 * k) : 0;
   const panelW = Math.min(cssW * 0.86, Math.max(titleW, subW) + padX * 2);
-  const panelH = titleSize + subSize + gap + padY * 2;
+  const panelH = titleSize + (sub ? subSize + gap : 0) + padY * 2;
   const x = (cssW - panelW) / 2;
   const y = clamp(cssH * 0.022, 8, 24);
+  const isWhite = slot === "teamA";
   const border = blood
-    ? BLOOD_COLORS.red
-    : slot === "teamA"
-      ? "#3fae3a"
+    ? isWhite
+      ? BLOOD_COLORS.offwhite
+      : BLOOD_COLORS.red
+    : isWhite
+      ? "#232a33"
       : slot === "teamB"
-        ? "#8e3cc9"
+        ? "#d21f33"
         : "#d9a520";
-  const panel = blood ? "rgba(5,5,5,0.92)" : "rgba(18,26,22,0.88)";
+  const panel = blood
+    ? "rgba(5,5,5,0.92)"
+    : isWhite
+      ? "rgba(247,243,234,0.96)"
+      : "rgba(35,42,51,0.92)";
   fillRoundRect(ctx, x, y, panelW, panelH, 14 * k, border);
-  fillRoundRect(ctx, x + 2, y + 2, panelW - 4, panelH - 4, 12 * k, panel);
-  ctx.fillStyle = blood ? BLOOD_COLORS.redBright : "#fff7e8";
+  fillRoundRect(ctx, x + 2.5, y + 2.5, panelW - 5, panelH - 5, 11.5 * k, panel);
+  ctx.fillStyle = blood
+    ? isWhite
+      ? BLOOD_COLORS.offwhite
+      : BLOOD_COLORS.redBright
+    : isWhite
+      ? "#232a33"
+      : "#fffaf0";
   ctx.font = titleFont;
   ctx.fillText(title, cssW / 2, y + padY + titleSize * 0.5, panelW - padX * 2);
-  ctx.fillStyle = blood ? BLOOD_COLORS.offwhite : "#dbe8dd";
-  ctx.font = subFont;
-  ctx.fillText(sub, cssW / 2, y + padY + titleSize + gap + subSize * 0.5, panelW - padX * 2);
+  if (sub) {
+    ctx.fillStyle = blood ? BLOOD_COLORS.offwhite : isWhite ? "#52606d" : "#fde3e6";
+    ctx.font = subFont;
+    ctx.fillText(sub, cssW / 2, y + padY + titleSize + gap + subSize * 0.5, panelW - padX * 2);
+  }
   ctx.restore();
 }
 
@@ -1371,27 +1436,22 @@ function renderFrame(nowMs: number, dt: number): void {
   const targetX = serverCam ? num(serverCam.x, 0) : 0;
   const targetY = serverCam ? num(serverCam.y, -14) : -14;
   const targetZoom = serverCam ? clampCameraZoom(num(serverCam.zoom, 1)) : 1;
-  const targeting = camMode === "target";
-  const followMode = camMode === "follow" || camMode === "blast";
-  // Target/follow/blast use the server camera target; global/storm/preview use
-  // the original fixed global overview (0, globalCamY) clamped by the boundary.
-  const desiredX = targeting || followMode ? targetX : 0;
-  const desiredY = targeting || followMode ? targetY : fit.globalCamY;
-  const posSpeed = targeting ? SPEED_POS_TARGETING : SPEED_POS_NORMAL;
-  const zoomSpeed = targeting ? SPEED_ZOOM_TARGETING : SPEED_ZOOM_NORMAL;
   if (!camInit) {
-    cam = { x: desiredX, y: desiredY, zoom: targetZoom };
+    const initCenter = frameCameraTarget(targetX, targetY, targetZoom, camMode, cssW, cssH);
+    cam = { x: initCenter.x, y: initCenter.y, zoom: targetZoom };
     camInit = true;
   } else {
-    const posK = clamp(dt * posSpeed, 0, 1);
-    const zoomK = clamp(dt * zoomSpeed, 0, 1);
-    cam.x += (desiredX - cam.x) * posK;
-    cam.y += (desiredY - cam.y) * posK;
-    cam.zoom += (targetZoom - cam.zoom) * zoomK;
+    const nextCam = stepCameraState(
+      cam,
+      { x: targetX, y: targetY, zoom: targetZoom, mode: camMode },
+      dt,
+      cssW,
+      cssH,
+    );
+    cam.x = nextCam.x;
+    cam.y = nextCam.y;
+    cam.zoom = nextCam.zoom;
   }
-  const clampedCenter = clampCameraCenter(cam.x, cam.y, cam.zoom, cssW, cssH);
-  cam.x = clampedCenter.x;
-  cam.y = clampedCenter.y;
 
   const blood = bloodMode;
   const t = makeSceneTransform(cssW, cssH, {
@@ -1459,7 +1519,7 @@ function renderFrame(nowMs: number, dt: number): void {
     drawSceneBullets(ctx, tWorld, nowMs, time);
     fx.draw(ctx, tWorld);
     drawWorldPrompts(ctx, tWorld, snap, time, blood, cssW, cssH);
-    drawHud(ctx, cssW, cssH, snap, time, blood, lastWeaponCallout.alpha);
+    drawHud(ctx, cssW, cssH, snap, time, blood, lastWeaponCallout.alpha, Boolean(localDrag));
   } else {
     fx.draw(ctx, t);
   }

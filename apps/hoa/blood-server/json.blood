@@ -302,6 +302,17 @@ pub fn Game.controller_hud_json(g: Game) -> str {
 // World snapshot JSON (drains pending fx & sounds)
 // ---------------------------------------------------------------------------
 
+/// Remaining action/bounce counter shown on active projectiles and tap prompts.
+pub fn bullet_counter(bu: Bullet) -> u64 {
+    match bu.kind {
+        BK_FLAMINGO => if bu.bounces >= 3u64 { 1u64 } else { 4u64 - bu.bounces },
+        BK_SKYROCKET => if bu.state == 1u64 && bu.tapsUsed < 3u64 { 3u64 - bu.tapsUsed } else { 0u64 },
+        BK_SQUIRREL => if bu.tapsUsed < 3u64 { 3u64 - bu.tapsUsed } else { 0u64 },
+        BK_DRONE => if bu.state == 1u64 && bu.dropsUsed < bu.maxDrops { bu.maxDrops - bu.dropsUsed } else { 0u64 },
+        _ => 0u64,
+    }
+}
+
 pub fn Game.snapshot_json(mut g: Game) -> str {
     let fxRows = std.mem.take(mut g.fx)
     let sndRows = std.mem.take(mut g.sounds)
@@ -362,11 +373,17 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.bool(canK)
     b.raw(",\"tapPrompt\":")
     if actionable >= 0 {
-        let tb = g.world.get(g.bullets[actionable.to_u64()].bid)
+        let abu = g.bullets[actionable.to_u64()]
+        let tb = g.world.get(abu.bid)
+        let cnt = bullet_counter(abu)
         b.raw("{\"x\":")
         b.num(tb.x, 2u64)
         b.raw(",\"y\":")
         b.num(tb.y, 2u64)
+        if cnt > 0u64 {
+            b.raw(",\"count\":")
+            b.uint(cnt)
+        }
         b.ch('}')
     } else {
         b.raw("null")
@@ -421,7 +438,7 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
                 camMode = "target"
                 camX = cb.x
                 camY = cb.y - def.height * 0.5 + 3.25
-                camZoom = 10.0
+                camZoom = 3.2
                 camPip = false
             } else {
                 camMode = "global"
@@ -440,7 +457,7 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
             camMode = "blast"
             camX = g.blastX
             camY = g.blastY
-            camZoom = if g.blastKeepFar { 1.0 } else { 2.0 }
+            camZoom = if g.blastKeepFar { 1.0 } else { 1.6 }
             camPip = g.aimStarted
         } else if g.subphase == SUB_FLIGHT {
             let ti = g.tracked_bullet()
@@ -450,7 +467,7 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
                 camMode = "follow"
                 camX = tb.x
                 camY = tb.y
-                camZoom = if keep_camera_far_kind(bu.kind) { 1.0 } else { 2.0 }
+                camZoom = if keep_camera_far_kind(bu.kind) { 1.0 } else { 1.6 }
             } else {
                 camMode = "global"
                 camX = 0.0
@@ -652,6 +669,8 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
         b.num(1.0, 2u64)
         b.ch(',')
         b.uint(if bu.boosted { 1u64 } else { 0u64 })
+        b.ch(',')
+        b.uint(bullet_counter(bu))
         b.ch(']')
     }
     b.raw("]")
@@ -729,12 +748,13 @@ pub fn Game.apply_aim_input(mut g: Game, distance: f64, degree: f64, cancelled: 
     let wd = weapon_def(g.activeWeapon)
     let lo = if wd.maxPower > 0.0 { wd.minPower / wd.maxPower } else { 0.0 }
     if cancelled {
+        g.aimVisible = false
         return false
     }
     if distance > 0.0 {
         g.aimStarted = true
         g.aimVisible = true
-        let ratio = clampf(distance / 340.0, lo, 1.0)
+        let ratio = clampf(distance / 170.0, lo, 1.0)
         let deg = wrap360(degree)
         if g.sides_flipped() { deg = wrap360(180.0 - deg) }
         g.aimAngle = deg
@@ -743,6 +763,7 @@ pub fn Game.apply_aim_input(mut g: Game, distance: f64, degree: f64, cancelled: 
     if !touch {
         if distance < 20.0 {
             // release too close to origin: cancel shot, keep aiming
+            g.aimVisible = false
             return false
         }
         return g.fire_active(g.aimAngle, g.aimPower)

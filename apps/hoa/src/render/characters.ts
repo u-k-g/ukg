@@ -1544,9 +1544,11 @@ export function drawLauncher(
 ): void {
   const u = pxPerWorld * 1.35;
   if (blood) ctx = bloodCtx(ctx);
+  const rad = (angleDeg * Math.PI) / 180;
   ctx.save();
   ctx.translate(x, y);
-  ctx.rotate((-angleDeg * Math.PI) / 180);
+  ctx.rotate(-rad);
+  if (Math.cos(rad) < 0) ctx.scale(1, -1);
   ctx.scale(u, u);
   const wood = "#a86a3d";
   const woodDark = "#7f4b28";

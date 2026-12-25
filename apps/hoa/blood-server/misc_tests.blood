@@ -105,7 +105,7 @@ test "character states: aim on turn start, fire then idle, angry/taunt on kill" 
     tk_two_chars(mut g2)
     tk_move_char(mut g2, 0u64, 0u64, -30.0, -40.5)
     tk_move_char(mut g2, 1u64, 0u64, 10.0, -40.5)
-    g2.explode(10.0, -40.5, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    g2.explode(10.0, -40.5, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom", false)
     assert !g2.teams[1].chars[0].alive
     let kc = g2.teams[0].chars[0]
     assert kc.alive && (kc.state == STATE_TAUNT || kc.state == STATE_ANGRY)

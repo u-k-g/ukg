@@ -7,6 +7,7 @@ import {
   WEAPONS,
   WEAPON_IDS,
   layoutName,
+  weaponDesc,
   type LayoutSlot,
   type PreviewDir,
   type ServerMsg,
@@ -427,6 +428,7 @@ function weaponsHtml(): string {
   const selected = new Set(lobby.weapons);
   const tiles = WEAPON_IDS.map((id, i) => {
     const w = WEAPONS[id]!;
+    const hint = weaponDesc(id);
     const charIdx = WEAPON_CHAR_INDEX[i] ?? 0;
     const isSel = selected.has(id);
     return `
@@ -434,6 +436,7 @@ function weaponsHtml(): string {
         <span class="tick">✓</span>
         <canvas class="w-icon" data-char="${charIdx}" width="44" height="44"></canvas>
         <span class="w-name">${esc(w.name)}</span>
+        ${hint ? `<span class="w-desc">${esc(hint)}</span>` : ""}
       </button>
     `;
   }).join("");
@@ -478,10 +481,6 @@ function structuresHtml(): string {
         <button class="arrow-btn" data-dir="right" type="button" aria-label="Next layout" ${disabled}>
           <span class="arrow-glyph">▶</span><span class="arrow-label">Next</span>
         </button>
-      </div>
-      <div class="arrow-row">
-        <button class="mini-arrow" data-dir="up" type="button" ${disabled}>▲ Prev</button>
-        <button class="mini-arrow" data-dir="down" type="button" ${disabled}>▼ Next</button>
       </div>
     </main>
   `;
@@ -787,6 +786,15 @@ function bindTopbar(): void {
   });
 }
 
+function sendCurrentSlotPreview(targetSlot: LayoutSlot): void {
+  if (!state.isMaster || !state.lobby) return;
+  const currentId = state.lobby.layouts[targetSlot];
+  net.send(previewDirMsg(targetSlot, "right"));
+  if (currentId) {
+    net.send({ t: "set_layouts", [targetSlot]: currentId });
+  }
+}
+
 function bindCommon(): void {
   eachEl<HTMLButtonElement>("[data-nav]", (el) => {
     el.addEventListener("click", () => {
@@ -794,6 +802,7 @@ function bindCommon(): void {
       const res = openSubpage(state, page);
       state = res.state;
       net.send(res.msg);
+      if (page === "structures") sendCurrentSlotPreview(slot);
       render();
     });
   });
@@ -963,6 +972,7 @@ function bindStructures(): void {
       const s = el.dataset.slot as LayoutSlot;
       if (s === "teamA" || s === "teamB" || s === "central") {
         slot = s;
+        sendCurrentSlotPreview(slot);
         render();
       }
     });
@@ -1034,15 +1044,18 @@ function setupAimPad(): void {
   } | null = null;
   let raf = 0;
   let disposed = false;
-  const throttle = new AimThrottle((u) => {
-    net.send({
-      t: "aim",
-      distance: u.distance,
-      degree: u.degree,
-      cancelled: u.cancelled,
-      touch: u.touch,
-    });
-  });
+  const throttle = new AimThrottle(
+    (u) => {
+      net.send({
+        t: "aim",
+        distance: u.distance,
+        degree: u.degree,
+        cancelled: u.cancelled,
+        touch: u.touch,
+      });
+    },
+    { minIntervalMs: 16 },
+  );
 
   let cachedRect: DOMRect | null = null;
   const invalidateRect = (): void => {
@@ -1232,9 +1245,9 @@ function setupAimPad(): void {
         ctx.stroke();
       }
     } else {
-      // Idle invitation: pulsing ring in the lower-middle of the pad.
+      // Idle invitation: pulsing ring in upper-middle of pad for plenty of pull-back room.
       const cx = w / 2;
-      const cy = h * 0.66;
+      const cy = h * 0.45;
       const pulse = (Math.sin(time * 0.004) + 1) / 2;
       ctx.beginPath();
       ctx.arc(cx, cy, 48 + pulse * 12, 0, Math.PI * 2);

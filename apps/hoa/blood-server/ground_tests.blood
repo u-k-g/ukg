@@ -66,7 +66,7 @@ test "arena ground collider spans arena at ROOT_Y and stays out of snapshots" {
     assert cam.str_or("mode", "")? == "target"
     let _ = cam.f64_or("x", 0.0)?
     let _ = cam.f64_or("y", 0.0)?
-    assert (cam.f64_or("zoom", 0.0)? - 10.0).abs() < 0.001
+    assert (cam.f64_or("zoom", 0.0)? - 3.2).abs() < 0.001
     assert cam.bool_or("pip", true)? == false
 }
 

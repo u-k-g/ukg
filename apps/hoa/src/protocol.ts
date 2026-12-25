@@ -402,7 +402,7 @@ export interface SnapshotMsg {
   tutorialText?: string;
   triggerHint?: boolean;
   canKamikaze?: boolean;
-  tapPrompt?: { x: number; y: number } | null;
+  tapPrompt?: { x: number; y: number; count?: number } | null;
   banner?: BannerInfo;
   teams?: TeamCharsHud[];
   cam?: { mode?: string; x: number; y: number; zoom: number; shake?: number; pip?: boolean };

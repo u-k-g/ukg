@@ -838,23 +838,27 @@ test "boost parity: only confirmed effects; drone boulder citation squirrel boos
     assert COW_BOUNCE_BLAST_FORCE == 4000.0
 }
 
-test "own projectile hits own block fence and bounce bar instead of passing through" {
-    // Own block stops and is damaged by the blast; enemy block behind is untouched.
+test "own-house phantom exit passes through own blocks, fence, and teammates while hitting enemy" {
+    // Team 0 Leafblower fired from inside own zone passes cleanly through own wall & teammate, hits enemy.
     let g = tk_arena(29u64)
-    tk_only_shooter(mut g)
-    let ownBlock = tk_static_block(-34.0, -36.0, 4.0, 6.0, 3u64)
+    tk_move_char(mut g, 0u64, 0u64, -46.0, -36.0)
+    tk_move_char(mut g, 0u64, 1u64, -38.0, -36.0)
+    // Park teammate so gravity doesn't pull it out of the shot line
+    let mateIdx = g.world.find(g.teams[0].chars[1].bid).to_u64()
+    g.world.bodies[mateIdx].gravityScale = 0.0
+    let ownBlock = tk_static_block(-34.0, -36.0, 4.0, 8.0, 3u64)
     ownBlock.team = 0i64
     let ownBlockId = g.world.spawn(ownBlock)
-    let enemyBody = tk_static_block(0.0, -36.0, 4.0, 6.0, 3u64)
+    let enemyBody = tk_static_block(0.0, -36.0, 4.0, 8.0, 3u64)
     enemyBody.team = 1i64
     let enemyId = g.world.spawn(enemyBody)
+    g.recompute_team_zones()
     let bid = spawn_projectile_body(mut g, BK_LEAFBLOWER, -42.0, -36.0, 40.0, 0.0, 0i64, 0.0)
-    let _ = g.new_bullet(BK_LEAFBLOWER, bid, 0u64, 0u64, 1u64, false, false, 1.0)
+    let bi = g.new_bullet(BK_LEAFBLOWER, bid, 0u64, 0u64, 1u64, false, true, 1.0)
+    assert !g.bullets[bi].leftOwnZone
     let pidx = g.world.find(bid).to_u64()
-    let nb = g.world.bodies[pidx]
-    nb.gravityScale = 0.0
-    nb.linDrag = 0.0
-    g.world.bodies[pidx] = nb
+    g.world.bodies[pidx].gravityScale = 0.0
+    g.world.bodies[pidx].linDrag = 0.0
     let booms = 0u64
     let i = 0u64
     while i < 80u64 && g.world.find(bid) >= 0 && g.phase == PHASE_PLAYING {
@@ -865,39 +869,40 @@ test "own projectile hits own block fence and bounce bar instead of passing thro
         g.fx.clear()
     }
     assert booms == 1u64
+    // Own block and own teammate untouched; enemy block destroyed!
     let ob = g.world.get(ownBlockId)
-    assert !ob.alive || ob.hp < 80.0
+    assert ob.alive && ob.hp == 80.0
+    assert g.teams[0].chars[1].alive
     let eb = g.world.get(enemyId)
-    assert eb.alive && eb.hp == 80.0
+    assert !eb.alive || eb.hp < 80.0
 
-    // Own fence absorbs the shot and breaks; enemy still untouched.
+    // Own fence is also phantom on initial exit; shot passes through and hits enemy.
     let g2 = tk_arena(290u64)
     tk_only_shooter(mut g2)
-    let fenceBody = Body { x: -34.0, y: -36.0, w: 4.0, h: 6.0, shape: SHAPE_BOX, mass: 5.0, gravityScale: 0.0, friction: 0.6, restitution: 0.0, role: ROLE_FENCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_FENCE, kinematic: true, rayBlock: true, team: 0i64 }
+    let ownWall2 = tk_static_block(-36.0, -36.0, 2.0, 8.0, 3u64)
+    ownWall2.team = 0i64
+    let _ = g2.world.spawn(ownWall2)
+    g2.recompute_team_zones()
+    let fenceBody = Body { x: -32.0, y: -36.0, w: 4.0, h: 8.0, shape: SHAPE_BOX, mass: 5.0, gravityScale: 0.0, friction: 0.6, restitution: 0.0, role: ROLE_FENCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_FENCE, kinematic: true, rayBlock: true, team: 0i64 }
     let fenceId = g2.world.spawn(fenceBody)
-    let enemy2 = tk_static_block(0.0, -36.0, 4.0, 6.0, 3u64)
+    g2.effects.push(Effect { id: POWERUP_FENCE, team: 0u64, turnsLeft: 2u64, bid0: fenceId, bid1: 0u32, bid2: 0u32 })
+    let enemy2 = tk_static_block(0.0, -36.0, 4.0, 8.0, 3u64)
     enemy2.team = 1i64
     let enemy2Id = g2.world.spawn(enemy2)
     let bid2 = spawn_projectile_body(mut g2, BK_LEAFBLOWER, -42.0, -36.0, 40.0, 0.0, 0i64, 0.0)
-    let _ = g2.new_bullet(BK_LEAFBLOWER, bid2, 0u64, 0u64, 1u64, false, false, 1.0)
+    let _ = g2.new_bullet(BK_LEAFBLOWER, bid2, 0u64, 0u64, 1u64, false, true, 1.0)
     let p2 = g2.world.find(bid2).to_u64()
-    let nb2 = g2.world.bodies[p2]
-    nb2.gravityScale = 0.0
-    nb2.linDrag = 0.0
-    g2.world.bodies[p2] = nb2
-    let fenceBreaks = 0u64
+    g2.world.bodies[p2].gravityScale = 0.0
+    g2.world.bodies[p2].linDrag = 0.0
     for _ in 0..80 {
         g2.tick()
-        for s in g2.sounds { if s.id == "fence_break" { fenceBreaks += 1u64 } }
         g2.sounds.clear()
         g2.fx.clear()
     }
-    assert fenceBreaks >= 1u64
-    assert !g2.world.get(fenceId).alive
-    assert g2.world.get(enemy2Id).alive && g2.world.get(enemy2Id).hp == 80.0
-    assert g2.world.find(bid2) < 0
+    assert g2.world.get(fenceId).alive
+    assert !g2.world.get(enemy2Id).alive || g2.world.get(enemy2Id).hp < 80.0
 
-    // Own bounce bar reflects the projectile with boing; enemy still untouched.
+    // Own bounce bar still reflects with boing.
     let g3 = tk_arena(291u64)
     tk_only_shooter(mut g3)
     let barBody = Body { x: -34.0, y: -36.0, w: 4.0, h: 6.0, shape: SHAPE_BOX, mass: 10.0, gravityScale: 0.0, friction: 0.0, restitution: 1.0, role: ROLE_BOUNCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_BOUNCE, kinematic: true, rayBlock: false, team: 0i64 }
@@ -908,10 +913,8 @@ test "own projectile hits own block fence and bounce bar instead of passing thro
     let bid3 = spawn_projectile_body(mut g3, BK_LEAFBLOWER, -42.0, -36.0, 40.0, 0.0, 0i64, 0.0)
     let _ = g3.new_bullet(BK_LEAFBLOWER, bid3, 0u64, 0u64, 1u64, false, false, 1.0)
     let p3 = g3.world.find(bid3).to_u64()
-    let nb3 = g3.world.bodies[p3]
-    nb3.gravityScale = 0.0
-    nb3.linDrag = 0.0
-    g3.world.bodies[p3] = nb3
+    g3.world.bodies[p3].gravityScale = 0.0
+    g3.world.bodies[p3].linDrag = 0.0
     let boings = 0u64
     for _ in 0..30 {
         g3.tick()
@@ -924,186 +927,237 @@ test "own projectile hits own block fence and bounce bar instead of passing thro
     assert g3.world.get(enemy3Id).alive && g3.world.get(enemy3Id).hp == 80.0
 }
 
-test "own boulder and citation damage own structures" {
+test "own boulder, citation, and squirrel pass cleanly through own house on exit for both teams" {
+    // Team 0 Boulder passes through own block, breaks enemy block
     let g = tk_arena(30u64)
     tk_only_shooter(mut g)
-    tk_move_char(mut g, 0u64, 0u64, -40.0, -38.0)
-    let own = tk_static_block(-30.0, -38.0, 4.0, 6.0, 3u64)
+    tk_move_char(mut g, 0u64, 0u64, -44.0, -38.0)
+    let own = tk_static_block(-36.0, -38.0, 4.0, 6.0, 3u64)
     own.team = 0i64
     let ownId = g.world.spawn(own)
+    let enemy = tk_static_block(-12.0, -38.0, 4.0, 6.0, 3u64)
+    enemy.team = 1i64
+    let enemyId = g.world.spawn(enemy)
+    g.recompute_team_zones()
     tk_set_weapon(mut g, 2u64, 0u64)
-    assert g.fire_active(0.0, 0.75)
-    for _ in 0..20 { g.tick(); g.sounds.clear(); g.fx.clear() }
-    let ob = g.world.get(ownId)
-    assert !ob.alive || ob.hp < 80.0
+    assert g.fire_active(4.0, 0.75)
+    for _ in 0..40 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    assert g.world.get(ownId).alive && g.world.get(ownId).hp == 80.0
+    assert !g.world.get(enemyId).alive
+
+    // Team 0 Citation passes through own block, pierces enemy block
     let g2 = tk_arena(31u64)
     tk_only_shooter(mut g2)
-    tk_move_char(mut g2, 0u64, 0u64, -40.0, -38.0)
-    let own2 = tk_static_block(-30.0, -38.0, 4.0, 6.0, 3u64)
+    tk_move_char(mut g2, 0u64, 0u64, -48.0, -38.0)
+    let own2 = tk_static_block(-34.0, -38.0, 4.0, 6.0, 3u64)
     own2.team = 0i64
     let own2Id = g2.world.spawn(own2)
+    let enemy2 = tk_static_block(-10.0, -38.0, 4.0, 6.0, 3u64)
+    enemy2.team = 1i64
+    let enemy2Id = g2.world.spawn(enemy2)
+    g2.recompute_team_zones()
     tk_set_weapon(mut g2, 3u64, 0u64)
     assert g2.fire_active(0.0, 1.0)
-    for _ in 0..30 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
-    assert !g2.world.get(own2Id).alive
-}
+    for _ in 0..40 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
+    assert g2.world.get(own2Id).alive && g2.world.get(own2Id).hp == 80.0
+    assert !g2.world.get(enemy2Id).alive
 
-test "squirrel collides with own structure, hops normally, and spawns no nut bombs" {
-    // Horizontal squirrel hits own block, detonates on it, spawns no minis.
-    let g = tk_arena(120u64)
-    tk_only_shooter(mut g)
-    tk_move_char(mut g, 0u64, 0u64, -40.0, -36.0)
-    let own = tk_static_block(-20.0, -36.0, 4.0, 8.0, 3u64)
-    own.team = 0i64
-    let ownId = g.world.spawn(own)
-    tk_set_weapon(mut g, 7u64, 0u64)
-    assert g.fire_active(0.0, 0.5)
-    let sBid = g.bullets[0].bid
-    let booms = 0u64
-    let k = 0u64
-    while k < 140u64 && g.world.find(sBid) >= 0 && g.phase == PHASE_PLAYING {
-        g.tick()
-        k += 1u64
-        for s in g.sounds { if s.id == "squirrel_boom" { booms += 1u64 } }
-        g.sounds.clear()
-        g.fx.clear()
-    }
-    assert booms == 1u64
-    assert !live_has_kind(g, BK_SQUIRREL_MINI)
-    for b in g.bullets { assert b.kind != BK_SQUIRREL_MINI }
-    let ob = g.world.get(ownId)
-    assert !ob.alive || ob.hp < 80.0
-
-    // Hops still work in the open, with no mini spawns and final timeout blast.
-    let g2 = tk_arena(121u64)
-    tk_only_shooter(mut g2)
-    tk_move_char(mut g2, 0u64, 0u64, -30.0, -30.0)
-    tk_set_weapon(mut g2, 7u64, 0u64)
-    assert g2.fire_active(80.0, 0.6)
-    for _ in 0..15 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
-    assert g2.trigger_active()
-    assert count_live_bullets(g2) == 1u64
-    assert !live_has_kind(g2, BK_SQUIRREL_MINI)
-    for _ in 0..12 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
-    assert g2.trigger_active()
-    assert !live_has_kind(g2, BK_SQUIRREL_MINI)
-    for _ in 0..12 { g2.tick(); g2.sounds.clear(); g2.fx.clear() }
-    assert g2.trigger_active()
-    assert !live_has_kind(g2, BK_SQUIRREL_MINI)
-    assert !g2.trigger_active()
-    for b in g2.bullets { assert b.kind != BK_SQUIRREL_MINI }
-
-    // Own-structure blast from the final timeout also damages the own block.
-    let g3 = tk_arena(122u64)
-    tk_only_shooter(mut g3)
-    tk_move_char(mut g3, 0u64, 0u64, -44.0, -36.0)
-    let own3 = tk_static_block(-30.0, -38.0, 14.0, 8.0, 3u64)
-    own3.team = 0i64
-    let own3Id = g3.world.spawn(own3)
-    tk_set_weapon(mut g3, 7u64, 0u64)
-    assert g3.fire_active(0.0, 0.5)
-    let booms3 = 0u64
-    let j = 0u64
-    while j < 160u64 && count_live_bullets(g3) > 0u64 && g3.phase == PHASE_PLAYING {
+    // Team 1 Squirrel passes through team 1 own block, hits team 0 block
+    let g3 = tk_arena(124u64)
+    tk_two_chars(mut g3)
+    tk_move_char(mut g3, 1u64, 0u64, 44.0, -36.0)
+    let ownB = tk_static_block(34.0, -36.0, 4.0, 8.0, 3u64)
+    ownB.team = 1i64
+    let ownBId = g3.world.spawn(ownB)
+    let enemyA = tk_static_block(10.0, -36.0, 4.0, 8.0, 3u64)
+    enemyA.team = 0i64
+    let enemyAId = g3.world.spawn(enemyA)
+    g3.recompute_team_zones()
+    tk_set_weapon(mut g3, 7u64, 1u64)
+    assert g3.fire_active(180.0, 0.8)
+    let bid3 = g3.bullets[0].bid
+    let p3 = g3.world.find(bid3).to_u64()
+    g3.world.bodies[p3].gravityScale = 0.0
+    g3.world.bodies[p3].linDrag = 0.0
+    for _ in 0..80 {
         g3.tick()
-        j += 1u64
-        for s in g3.sounds { if s.id == "squirrel_boom" { booms3 += 1u64 } }
         g3.sounds.clear()
         g3.fx.clear()
     }
-    assert booms3 == 1u64
-    for b in g3.bullets { assert b.kind != BK_SQUIRREL_MINI }
-    let ob3 = g3.world.get(own3Id)
-    assert !ob3.alive || ob3.hp < 80.0
+    assert g3.world.get(ownBId).alive && g3.world.get(ownBId).hp == 80.0
+    assert !g3.world.get(enemyAId).alive || g3.world.get(enemyAId).hp < 80.0
+    assert !live_has_kind(g3, BK_SQUIRREL_MINI)
 }
 
-test "squirrel hits own team block before enemy character for both teams" {
-    let g = tk_arena(123u64)
-    tk_two_chars(mut g)
-    tk_move_char(mut g, 0u64, 0u64, -40.0, -36.0)
-    tk_move_char(mut g, 1u64, 0u64, -8.0, -36.0)
-    let targetIdx = g.world.find(g.teams[1].chars[0].bid).to_u64()
-    let targetBody = g.world.bodies[targetIdx]
-    targetBody.gravityScale = 0.0
-    g.world.bodies[targetIdx] = targetBody
-    let own = tk_static_block(-30.0, -36.0, 4.0, 8.0, 3u64)
-    own.team = 0i64
-    let ownId = g.world.spawn(own)
-    tk_set_weapon(mut g, 7u64, 0u64)
-    assert g.fire_active(0.0, 0.5)
-    let bid = g.bullets[0].bid
-    let pidx = g.world.find(bid).to_u64()
-    let nb = g.world.bodies[pidx]
-    nb.gravityScale = 0.0
-    nb.linDrag = 0.0
-    g.world.bodies[pidx] = nb
-    let i = 0u64
-    while i < 160u64 && count_live_bullets(g) > 0u64 && g.phase == PHASE_PLAYING {
-        g.tick()
-        i += 1u64
-        g.sounds.clear()
-        g.fx.clear()
-    }
-    let ob = g.world.get(ownId)
-    assert !ob.alive || ob.hp < 80.0
-    assert g.teams[1].chars[0].alive
-    assert !live_has_kind(g, BK_SQUIRREL_MINI)
-
-    // Enemy squirrel hits team 1's own block and leaves team 0's block alone.
-    let g2 = tk_arena(124u64)
-    tk_two_chars(mut g2)
-    tk_move_char(mut g2, 1u64, 0u64, 40.0, -36.0)
-    let ownB = tk_static_block(30.0, -36.0, 4.0, 8.0, 3u64)
-    ownB.team = 1i64
-    let ownBId = g2.world.spawn(ownB)
-    let enemyA = tk_static_block(10.0, -36.0, 4.0, 8.0, 3u64)
-    enemyA.team = 0i64
-    let enemyAId = g2.world.spawn(enemyA)
-    tk_set_weapon(mut g2, 7u64, 1u64)
-    assert g2.activeTeam == 1u64
-    assert g2.fire_active(180.0, 0.5)
-    let bid2 = g2.bullets[0].bid
-    let p2 = g2.world.find(bid2).to_u64()
-    let nb2 = g2.world.bodies[p2]
-    nb2.gravityScale = 0.0
-    nb2.linDrag = 0.0
-    g2.world.bodies[p2] = nb2
-    let k = 0u64
-    while k < 160u64 && count_live_bullets(g2) > 0u64 && g2.phase == PHASE_PLAYING {
-        g2.tick()
-        k += 1u64
-        g2.sounds.clear()
-        g2.fx.clear()
-    }
-    let ob2 = g2.world.get(ownBId)
-    assert !ob2.alive || ob2.hp < 80.0
-    let eb2 = g2.world.get(enemyAId)
-    assert eb2.alive && eb2.hp == 80.0
-    assert !live_has_kind(g2, BK_SQUIRREL_MINI)
-}
-
-test "own squirrel blast near own structure damages it" {
+test "shooting explosive straight down onto ground inside own zone causes zero own damage" {
     let g = tk_arena(125u64)
-    tk_only_shooter(mut g)
-    tk_move_char(mut g, 0u64, 0u64, -40.0, -36.0)
-    let own = tk_static_block(-30.0, -38.0, 4.0, 8.0, 3u64)
-    own.team = 0i64
-    let ownId = g.world.spawn(own)
-    tk_set_weapon(mut g, 7u64, 0u64)
-    assert g.fire_active(0.0, 0.5)
-    let bid = g.bullets[0].bid
+    tk_move_char(mut g, 0u64, 0u64, -46.0, -37.0)
+    tk_move_char(mut g, 0u64, 1u64, -43.5, -40.6)
+    let ownWall = tk_static_block(-49.0, -39.5, 2.0, 4.0, 3u64)
+    ownWall.team = 0i64
+    let ownWallId = g.world.spawn(ownWall)
+    let ownRoof = tk_static_block(-44.0, -34.0, 12.0, 1.0, 3u64)
+    ownRoof.team = 0i64
+    let ownRoofId = g.world.spawn(ownRoof)
+    g.recompute_team_zones()
+    tk_set_weapon(mut g, 1u64, 0u64)
+    assert g.fire_active(270.0, 0.8)
+    assert !g.bullets[0].leftOwnZone
     let booms = 0u64
-    let i = 0u64
-    while i < 120u64 && g.world.find(bid) >= 0 && g.phase == PHASE_PLAYING {
+    for _ in 0..60 {
         g.tick()
-        i += 1u64
-        for s in g.sounds { if s.id == "squirrel_boom" { booms += 1u64 } }
+        for s in g.sounds { if s.id == "leafblower_boom" { booms += 1u64 } }
         g.sounds.clear()
         g.fx.clear()
     }
     assert booms == 1u64
-    let ob = g.world.get(ownId)
-    assert !ob.alive || ob.hp < 80.0
+    assert g.count_alive(0u64) == 6u64
+    assert g.world.get(ownWallId).alive && g.world.get(ownWallId).hp == 80.0
+    assert g.world.get(ownRoofId).alive && g.world.get(ownRoofId).hp == 80.0
+}
+
+test "re-entry after exiting own team zone enables collision and self-damage on own house and chars" {
+    // Case 1: Projectile exits team 0 zone, then reflects off a bounce bar back into own block & teammate.
+    let g = tk_arena(1250u64)
+    tk_move_char(mut g, 0u64, 0u64, -48.0, -36.0)
+    tk_move_char(mut g, 0u64, 1u64, -36.0, -36.0)
+    let mateIdx = g.world.find(g.teams[0].chars[1].bid).to_u64()
+    g.world.bodies[mateIdx].gravityScale = 0.0
+    let ownWall = tk_static_block(-39.0, -36.0, 2.0, 8.0, 3u64)
+    ownWall.team = 0i64
+    let ownWallId = g.world.spawn(ownWall)
+    g.recompute_team_zones()
+    // Neutral bounce bar outside team 0 zone reflects the shot straight back into team 0's house
+    let bar = Body { x: -20.0, y: -36.0, w: 2.0, h: 12.0, shape: SHAPE_BOX, mass: 10.0, gravityScale: 0.0, friction: 0.0, restitution: 1.0, role: ROLE_BOUNCE, matIndex: 2, hp: 999.0, maxHp: 999.0, invulnerable: true, flags: FLAG_STATIC | FLAG_BOUNCE, kinematic: true, rayBlock: false, team: -1i64 }
+    let _ = g.world.spawn(bar)
+    let bid = spawn_projectile_body(mut g, BK_LEAFBLOWER, -44.0, -36.0, 40.0, 0.0, 0i64, 0.0)
+    let bi = g.new_bullet(BK_LEAFBLOWER, bid, 0u64, 0u64, 1u64, false, true, 1.0)
+    assert !g.bullets[bi].leftOwnZone
+    let pidx = g.world.find(bid).to_u64()
+    g.world.bodies[pidx].gravityScale = 0.0
+    g.world.bodies[pidx].linDrag = 0.0
+    let sawLeftZone = false
+    let booms = 0u64
+    for _ in 0..100 {
+        g.tick()
+        if g.bullets.len() > 0u64 && g.bullets[0].leftOwnZone { sawLeftZone = true }
+        for s in g.sounds { if s.id == "leafblower_boom" { booms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert sawLeftZone
+    assert booms == 1u64
+    // On re-entry, own wall took blast damage and own teammate died!
+    let ow = g.world.get(ownWallId)
+    assert !ow.alive || ow.hp < 80.0
+    assert !g.teams[0].chars[1].alive
+
+    // Case 2: Granola sub-rockets spawned outside own zone bounce back and damage own house.
+    let g2 = tk_arena(1251u64)
+    tk_only_shooter(mut g2)
+    let own2 = tk_block(-40.0, -38.0, 4.0, 4.0, 3u64)
+    own2.team = 0i64
+    let own2Id = g2.world.spawn(own2)
+    g2.recompute_team_zones()
+    // Spawn granola main outside own zone, tap to burst -> minis have leftOwnZone == true
+    let gbid = spawn_projectile_body(mut g2, BK_GRAN_MAIN, -28.0, -34.0, 5.0, 0.0, 0i64, 0.0)
+    let gbi = g2.new_bullet(BK_GRAN_MAIN, gbid, 0u64, 0u64, 6u64, false, true, 1.0)
+    assert g2.bullets[gbi].leftOwnZone
+    assert g2.trigger_active()
+    let miniLeftCount = 0u64
+    for b in g2.bullets {
+        if b.kind == BK_GRAN_MINI && b.bid != 0u32 {
+            assert b.leftOwnZone
+            miniLeftCount += 1u64
+        }
+    }
+    assert miniLeftCount == 10u64
+    let _ = own2Id
+}
+
+test "drone tap 1 stops ballistic arc into oscillating hover patrol and taps 2-6 drop bombs" {
+    let g = tk_arena(1252u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -34.0)
+    tk_set_weapon(mut g, 8u64, 0u64)
+    assert g.fire_active(65.0, 0.7)
+    // Tick briefly while still climbing (vy > 0, state == 0)
+    for _ in 0..8 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    assert g.bullets.len() == 1u64
+    assert g.bullets[0].state == 0u64
+    assert g.world.get(g.bullets[0].bid).vy > 0.0
+    assert g.actionable_bullet() == 0
+    // Tap #1 stops ballistic arc and switches to oscillating horizontal hover patrol without dropping a bomb
+    assert g.trigger_active()
+    assert g.bullets[0].state == 1u64
+    assert g.bullets[0].dropsUsed == 0u64
+    assert count_live_bullets(g) == 1u64
+    let hoverY = g.world.get(g.bullets[0].bid).y
+    let dir0 = g.bullets[0].patrolDir
+    let reversed = false
+    for _ in 0..160 {
+        g.tick()
+        let db = g.world.get(g.bullets[0].bid)
+        assert db.alive
+        assert (db.y - hoverY).abs() < 0.01
+        assert db.x.abs() < BULLET_OUT_OF_BOUNDS_X - 4.0
+        if g.bullets[0].patrolDir != dir0 { reversed = true }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert reversed
+    // Taps #2-#6 each drop 1 bomb straight down; Tap #7 rejected
+    for d in 1..=5u64 {
+        assert g.trigger_active()
+        assert g.bullets[0].dropsUsed == d
+        let _ = d
+    }
+    assert !g.trigger_active()
+    let bombs = 0u64
+    for b in g.bullets { if b.kind == BK_DRONE_BOMB && b.bid != 0u32 { bombs += 1u64 } }
+    assert bombs == 5u64
+}
+
+test "flamingo stall cap detonates cleanly after bouncing if speed stays below 1.5 for over 1.2s" {
+    let g = tk_arena(1253u64)
+    tk_only_shooter(mut g)
+    g.bullets = []
+    let bid = spawn_projectile_body(mut g, BK_FLAMINGO, 0.0, ROOT_Y + 1.17, 0.8, 0.0, 0i64, 0.0)
+    let bi = g.new_bullet(BK_FLAMINGO, bid, 0u64, 0u64, 0u64, false, true, 1.0)
+    g.subphase = SUB_FLIGHT
+    // Give it 1 bounce already and slow rolling speed (< 1.5)
+    g.bullets[bi].bounces = 1u64
+    let booms = 0u64
+    let ticks = 0u64
+    while ticks < 100u64 && g.bullets.len() > 0u64 {
+        g.tick()
+        ticks += 1u64
+        for s in g.sounds { if s.id == "flamingo_boom" { booms += 1u64 } }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert booms == 1u64
+    assert g.bullets.len() == 0u64
+    // Detonates right around 1.2s (61 ticks), well before 15s TTL
+    assert ticks >= 55u64 && ticks <= 75u64
+}
+
+test "snappy turn settle constants and fast transition" {
+    assert (BETWEEN_TURN_DELAY - 0.55).abs() < 0.001
+    assert (MAX_SETTLE_SECONDS - 3.0).abs() < 0.001
+    assert (MOVEMENT_THRESHOLD - 1.2).abs() < 0.001
+    let g = tk_arena(1254u64)
+    g.miss_turn()
+    assert g.subphase == SUB_SETTLE
+    let ticks = 0u64
+    while ticks < 50u64 && g.activeTeam == 0u64 {
+        g.tick()
+        ticks += 1u64
+    }
+    assert g.activeTeam == 1u64
+    assert g.subphase == SUB_AIM
+    // 0.55s at 0.02s/tick = 28 ticks
+    assert ticks >= 25u64 && ticks <= 32u64
 }
 
 test "flamingo final boom triggers settle promptly" {

@@ -60,7 +60,6 @@ interface BloodSceneryCache {
   flipped: boolean;
   sky: HTMLCanvasElement;
   fg: HTMLCanvasElement;
-  full: HTMLCanvasElement;
 }
 
 interface GroundTileCache {
@@ -92,7 +91,7 @@ const ATLAS_SIZE = 1024;
 // by world dimensions (not screen zoom) and scaled when drawn, so camera pans
 // and zooms never churn the atlas or re-render block art every frame.
 const BLOCK_SPRITE_SCALE = 12;
-const BLOCK_SPRITE_MAX_UPSCALE = 2.4;
+const BLOCK_SPRITE_MAX_UPSCALE = 3.4;
 const blockSpriteCache = new Map<string, BlockSpriteEntry>();
 let atlasCanvas: HTMLCanvasElement | null = null;
 let atlasCtx: Ctx | null = null;
@@ -113,44 +112,11 @@ function resetBlockAtlas(dpr: number): void {
   }
 }
 
-interface WorldLayerState {
-  key: string;
-  prevKey: string;
-  w: number;
-  h: number;
-  dpr: number;
-  solidCanvas: HTMLCanvasElement | null;
-  solidCtx: Ctx | null;
-  ghostCanvas: HTMLCanvasElement | null;
-  ghostCtx: Ctx | null;
-  hasSolid: boolean;
-  hasGhost: boolean;
-  baked: boolean;
-}
-
-const worldLayer: WorldLayerState = {
-  key: "",
-  prevKey: "",
-  w: 0,
-  h: 0,
-  dpr: 1,
-  solidCanvas: null,
-  solidCtx: null,
-  ghostCanvas: null,
-  ghostCtx: null,
-  hasSolid: false,
-  hasGhost: false,
-  baked: false,
-};
-
 export function clearWorldCaches(): void {
   resetBlockAtlas(0);
   normalSceneryCache = null;
   bloodSceneryCache = null;
   groundTileCache = null;
-  worldLayer.baked = false;
-  worldLayer.key = "";
-  worldLayer.prevKey = "";
 }
 
 function cloud(ctx: Ctx, x: number, y: number, s: number, alpha: number): void {
@@ -302,11 +268,25 @@ function paintBloodScenerySky(ctx: Ctx, w: number, h: number, hy: number): void 
   bloodGlowPool(ctx, w * 0.5, hy * 0.62, w * 0.26, h * 0.26, BLOOD_COLORS.redBright, 0.1);
 }
 
-function paintBloodSceneryFg(ctx: Ctx, w: number, hy: number, sidesFlipped: boolean): void {
-  // Crimson halftone blood moon high in the sky.
-  const moonX = w * 0.82;
-  const moonY = Math.max(70, Math.min(hy * 0.23, 176));
-  const moonD = clamp(w * 0.088, 76, 176);
+function drawBloodMoon(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  horizonY: number,
+  refHy: number,
+  sidesFlipped: boolean,
+  view?: SceneryView,
+): void {
+  const camX = view && Number.isFinite(view.camX) ? view.camX : 0;
+  const baseScale = view && Number.isFinite(view.baseScale) ? view.baseScale : 1;
+  const shakeX = view && Number.isFinite(view.shakeX) ? view.shakeX! : 0;
+  const moonD = clamp(w * 0.088, 68, 168);
+  const panX = clamp(-camX * baseScale * 0.06, -w * 0.1, w * 0.1) + shakeX * 0.25;
+  const baseX = (sidesFlipped ? 0.18 : 0.82) * w;
+  const moonX = clamp(baseX + panX, moonD * 0.6, w - moonD * 0.6);
+  const baseY = Math.max(66, Math.min(h * 0.22, 168));
+  const shiftY = clamp((horizonY - refHy) * 0.06, -h * 0.05, h * 0.1);
+  const moonY = clamp(baseY + shiftY, Math.max(52, moonD * 0.55), h * 0.38);
   drawGlow(ctx, moonX, moonY, moonD * 2.5, BLOOD_COLORS.red, 0.55);
   ctx.save();
   ctx.globalAlpha = 0.42;
@@ -317,7 +297,9 @@ function paintBloodSceneryFg(ctx: Ctx, w: number, hy: number, sidesFlipped: bool
   ctx.stroke();
   ctx.restore();
   drawHalftoneOrb(ctx, moonX, moonY, moonD, 0, 1);
+}
 
+function paintBloodSceneryFg(ctx: Ctx, w: number, hy: number, sidesFlipped: boolean): void {
   ctx.save();
   if (sidesFlipped) {
     ctx.translate(w, 0);
@@ -417,13 +399,10 @@ function getBloodSceneryCache(
   }
   const skyOff = makeOffscreen(w, h, dpr);
   const fgOff = makeOffscreen(w, h, dpr);
-  const fullOff = makeOffscreen(w, h, dpr);
-  if (!skyOff || !fgOff || !fullOff) return null;
+  if (!skyOff || !fgOff) return null;
   const hy = Math.round(horizonY);
   paintBloodScenerySky(skyOff.ctx, w, h, hy);
   paintBloodSceneryFg(fgOff.ctx, w, hy, sidesFlipped);
-  fullOff.ctx.drawImage(skyOff.canvas, 0, 0, w, h);
-  fullOff.ctx.drawImage(fgOff.canvas, 0, 0, w, h);
   bloodSceneryCache = {
     w,
     h,
@@ -432,7 +411,6 @@ function getBloodSceneryCache(
     flipped: sidesFlipped,
     sky: skyOff.canvas,
     fg: fgOff.canvas,
-    full: fullOff.canvas,
   };
   return bloodSceneryCache;
 }
@@ -445,9 +423,9 @@ export interface SceneryView {
   shakeX?: number;
 }
 
-/// Background transform: anchored to the world ground line (no independent
-/// vertical drift or gaps), reduced zoom and mild horizontal parallax so the
-/// cached scenery stays painted and stable while the whole world pans/zooms.
+/// Foreground scenery (hills, skyline, horizon) transform: anchored to the
+/// world ground line with reduced zoom and clamped horizontal parallax so hills
+/// track the ground coherently without exposing canvas edges.
 function applySceneryTransform(
   ctx: Ctx,
   w: number,
@@ -456,11 +434,13 @@ function applySceneryTransform(
   refHy: number,
 ): void {
   const zoom = view && Number.isFinite(view.zoom) ? clamp(view.zoom, 0.1, 20) : 1;
-  const bgZoom = 1 + (zoom - 1) * 0.35;
+  const bgZoom = Math.max(1, 1 + (zoom - 1) * 0.35);
   const camX = view && Number.isFinite(view.camX) ? view.camX : 0;
   const baseScale = view && Number.isFinite(view.baseScale) ? view.baseScale : 1;
   const shakeX = view && Number.isFinite(view.shakeX) ? view.shakeX! : 0;
-  const panX = -camX * baseScale * 0.15 * bgZoom + shakeX;
+  const maxPan = (bgZoom - 1) * w * 0.5;
+  const rawPanX = -camX * baseScale * 0.15 * bgZoom + shakeX;
+  const panX = maxPan > 0 ? clamp(rawPanX, -maxPan, maxPan) : 0;
   ctx.translate(w / 2 + panX, horizonY);
   ctx.scale(bgZoom, bgZoom);
   ctx.translate(-w / 2, -refHy);
@@ -508,21 +488,11 @@ function drawBloodScenery(
   const refHy = view && Number.isFinite(view.refHorizonY) ? view.refHorizonY : horizonY;
   ctx.fillStyle = "#090909";
   ctx.fillRect(0, 0, w, h);
-  const hasRipples = Boolean(ripples && ripples.length > 0);
   const cache = getBloodSceneryCache(w, h, refHy, sidesFlipped);
   if (cache) {
-    if (!hasRipples) {
-      ctx.save();
-      applySceneryTransform(ctx, w, horizonY, view, refHy);
-      ctx.drawImage(cache.full, 0, 0, w, h);
-      ctx.restore();
-      void time;
-      return;
-    }
-    ctx.save();
-    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    // Screen-anchored dark sky gradient.
     ctx.drawImage(cache.sky, 0, 0, w, h);
-    ctx.restore();
+    drawBloodMoon(ctx, w, h, horizonY, refHy, sidesFlipped, view);
     paintBloodRipples(ctx, w, h, ripples);
     ctx.save();
     applySceneryTransform(ctx, w, horizonY, view, refHy);
@@ -534,38 +504,65 @@ function drawBloodScenery(
   const hy = horizonY;
   ctx.save();
   paintBloodScenerySky(ctx, w, h, hy);
+  drawBloodMoon(ctx, w, h, horizonY, refHy, sidesFlipped, view);
   paintBloodRipples(ctx, w, h, ripples);
   paintBloodSceneryFg(ctx, w, hy, sidesFlipped);
   ctx.restore();
   void time;
 }
 
-function paintNormalScenerySky(
-  ctx: Ctx,
-  w: number,
-  h: number,
-  hy: number,
-  sidesFlipped: boolean,
-): void {
-  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(hy + 60, 100));
+function paintNormalScenerySky(ctx: Ctx, w: number, h: number, hy: number): void {
+  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(hy + 60, h * 0.7, 100));
   sky.addColorStop(0, "#9fdcf7");
   sky.addColorStop(0.65, "#c6ecfb");
   sky.addColorStop(1, "#dff6ff");
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, w, h);
+}
 
-  ctx.save();
-  if (sidesFlipped) {
-    ctx.translate(w, 0);
-    ctx.scale(-1, 1);
-  }
-  const sunX = w * 0.8;
-  const sunY = Math.max(66, Math.min(hy * 0.24, 170));
-  const sunR = clamp(w * 0.042, 34, 86);
+function drawNormalSunAndClouds(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  horizonY: number,
+  refHy: number,
+  sidesFlipped: boolean,
+  time: number,
+  view?: SceneryView,
+): void {
+  const camX = view && Number.isFinite(view.camX) ? view.camX : 0;
+  const baseScale = view && Number.isFinite(view.baseScale) ? view.baseScale : 1;
+  const shakeX = view && Number.isFinite(view.shakeX) ? view.shakeX! : 0;
+
+  // Sun stays cleanly in the upper sky with gentle horizontal parallax only.
+  const sunR = clamp(w * 0.042, 30, 82);
+  const sunPanX = clamp(-camX * baseScale * 0.06, -w * 0.1, w * 0.1) + shakeX * 0.25;
+  const sunBaseX = (sidesFlipped ? 0.2 : 0.8) * w;
+  const sunX = clamp(sunBaseX + sunPanX, sunR * 1.4, w - sunR * 1.4);
+  const sunBaseY = Math.max(66, Math.min(h * 0.22, 168));
+  const sunShiftY = clamp((horizonY - refHy) * 0.06, -h * 0.05, h * 0.1);
+  const sunY = clamp(sunBaseY + sunShiftY, Math.max(52, sunR + 14), h * 0.38);
   fillCircle(ctx, sunX, sunY, sunR * 1.7, "rgba(255,244,180,0.28)");
   fillCircle(ctx, sunX, sunY, sunR * 1.28, "rgba(255,236,140,0.42)");
   fillCircle(ctx, sunX, sunY, sunR, "#ffe066");
   fillCircle(ctx, sunX - sunR * 0.25, sunY - sunR * 0.25, sunR * 0.55, "#fff3ad");
+
+  // Upper clouds stay in upper sky with gentle horizontal parallax & clamped shift.
+  const cloudPanX = clamp(-camX * baseScale * 0.09, -w * 0.18, w * 0.18) + shakeX * 0.35;
+  const cloudShiftY = clamp((horizonY - refHy) * 0.12, -h * 0.08, h * 0.12);
+  const skyBand = Math.min(h * 0.85, Math.max(refHy, h * 0.55));
+  ctx.save();
+  ctx.translate(cloudPanX, cloudShiftY);
+  if (sidesFlipped) {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
+  const drift = (time * 6) % (w + 320);
+  cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, skyBand * 0.17), 0.9, 0.9);
+  cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, skyBand * 0.29), 0.72, 0.82);
+  cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, skyBand * 0.12), 0.55, 0.75);
+  cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(132, skyBand * 0.4), 0.6, 0.68);
+  cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(140, skyBand * 0.37), 0.5, 0.62);
   ctx.restore();
 }
 
@@ -679,7 +676,7 @@ function getNormalSceneryCache(
   const fgOff = makeOffscreen(w, h, dpr);
   if (!skyOff || !fgOff) return null;
   const hy = Math.round(horizonY);
-  paintNormalScenerySky(skyOff.ctx, w, h, hy, sidesFlipped);
+  paintNormalScenerySky(skyOff.ctx, w, h, hy);
   paintNormalSceneryFg(fgOff.ctx, w, hy, sidesFlipped);
   normalSceneryCache = {
     w,
@@ -715,22 +712,9 @@ export function drawScenery(
   ctx.fillRect(0, 0, w, h);
   const cache = getNormalSceneryCache(w, h, refHy, sidesFlipped);
   if (cache) {
-    ctx.save();
-    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    // Screen-anchored sky gradient, upper-sky sun & clouds, horizon-anchored hills.
     ctx.drawImage(cache.sky, 0, 0, w, h);
-    ctx.save();
-    if (sidesFlipped) {
-      ctx.translate(w, 0);
-      ctx.scale(-1, 1);
-    }
-    const drift = (time * 6) % (w + 320);
-    cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, refHy * 0.18), 0.9, 0.9);
-    cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, refHy * 0.32), 0.72, 0.82);
-    cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, refHy * 0.13), 0.55, 0.75);
-    cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, refHy * 0.46), 0.6, 0.68);
-    cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, refHy * 0.42), 0.5, 0.62);
-    ctx.restore();
-    ctx.restore();
+    drawNormalSunAndClouds(ctx, w, h, horizonY, refHy, sidesFlipped, time, view);
     ctx.save();
     applySceneryTransform(ctx, w, horizonY, view, refHy);
     ctx.drawImage(cache.fg, 0, 0, w, h);
@@ -739,19 +723,8 @@ export function drawScenery(
   }
   const hy = horizonY;
   ctx.save();
-  paintNormalScenerySky(ctx, w, h, hy, sidesFlipped);
-  ctx.save();
-  if (sidesFlipped) {
-    ctx.translate(w, 0);
-    ctx.scale(-1, 1);
-  }
-  const drift = (time * 6) % (w + 320);
-  cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, hy * 0.18), 0.9, 0.9);
-  cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, hy * 0.32), 0.72, 0.82);
-  cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, hy * 0.13), 0.55, 0.75);
-  cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, hy * 0.46), 0.6, 0.68);
-  cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, hy * 0.42), 0.5, 0.62);
-  ctx.restore();
+  paintNormalScenerySky(ctx, w, h, hy);
+  drawNormalSunAndClouds(ctx, w, h, horizonY, refHy, sidesFlipped, time, view);
   paintNormalSceneryFg(ctx, w, hy, sidesFlipped);
   ctx.restore();
 }
@@ -2215,81 +2188,6 @@ function drawSingleBlock(
   ctx.restore();
 }
 
-function computeStaticBodiesKey(
-  bodies: ReadonlyArray<readonly unknown[]>,
-  t: ViewTransform,
-  cssW: number,
-  cssH: number,
-  dpr: number,
-  blood: boolean,
-  ghostTeam: number | null,
-): string {
-  let h1 = 2166136261 | 0;
-  let h2 = 33554467 | 0;
-  let n = 0;
-  for (let i = 0; i < bodies.length; i++) {
-    const b = bodies[i];
-    if (!Array.isArray(b) || b.length < 10) continue;
-    const flags = Math.round(Number(b[9]));
-    if (flags & 16) continue;
-    const id = Number(b[0]) | 0;
-    const wx = Math.round(Number(b[1]) * 100) | 0;
-    const wy = Math.round(Number(b[2]) * 100) | 0;
-    const ang = Math.round(Number(b[3]) * 50) | 0;
-    const w = Math.round(Number(b[4]) * 100) | 0;
-    const h = Math.round(Number(b[5]) * 100) | 0;
-    const shape = Number(b[6]) | 0;
-    const mat = clamp(Math.round(Number(b[7])), 0, 8) | 0;
-    const dmg = blockDamageBucket(clamp(Number(b[8]), 0, 1), blood);
-    const team = b.length >= 11 ? Number(b[10]) | 0 : -1;
-    h1 = Math.imul(h1 ^ id, 16777619);
-    h1 = Math.imul(h1 ^ wx, 16777619);
-    h1 = Math.imul(h1 ^ wy, 16777619);
-    h1 = Math.imul(h1 ^ ang, 16777619);
-    h2 = Math.imul(h2 ^ w, 16777619);
-    h2 = Math.imul(h2 ^ h, 16777619);
-    h2 = Math.imul(
-      h2 ^ ((flags << 12) ^ (mat << 6) ^ (dmg << 4) ^ (shape << 2) ^ (team + 2)),
-      16777619,
-    );
-    n++;
-  }
-  const scaleQ = Math.round(t.scale * 1000);
-  const oxQ = Math.round(t.ox * 10);
-  const oyQ = Math.round(t.oy * 10);
-  return `${cssW}|${cssH}|${dpr}|${blood ? 1 : 0}|${ghostTeam ?? -1}|${scaleQ}|${oxQ}|${oyQ}|${n}|${h1 >>> 0}|${h2 >>> 0}`;
-}
-
-function ensureLayerCanvas(
-  which: "solid" | "ghost",
-  cssW: number,
-  cssH: number,
-  dpr: number,
-): Ctx | null {
-  if (typeof document === "undefined") return null;
-  const pw = Math.max(1, Math.ceil(cssW * dpr));
-  const ph = Math.max(1, Math.ceil(cssH * dpr));
-  let canvas = which === "solid" ? worldLayer.solidCanvas : worldLayer.ghostCanvas;
-  let g = which === "solid" ? worldLayer.solidCtx : worldLayer.ghostCtx;
-  if (!canvas) {
-    canvas = document.createElement("canvas");
-    if (which === "solid") worldLayer.solidCanvas = canvas;
-    else worldLayer.ghostCanvas = canvas;
-  }
-  if (canvas.width !== pw || canvas.height !== ph || !g) {
-    canvas.width = pw;
-    canvas.height = ph;
-    g = canvas.getContext("2d");
-    if (which === "solid") worldLayer.solidCtx = g;
-    else worldLayer.ghostCtx = g;
-  }
-  if (!g) return null;
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.clearRect(0, 0, pw, ph);
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return g;
-}
-
 export function drawBodies(
   ctx: Ctx,
   bodies: ReadonlyArray<readonly unknown[]>,
@@ -2301,153 +2199,14 @@ export function drawBodies(
   ghostTeam: number | null = null,
 ): void {
   const dpr = worldDpr();
-  const canCacheLayer = typeof document !== "undefined" && bodies.length >= 16;
-  const bounceIndices: number[] = [];
-
-  if (canCacheLayer) {
-    const sceneKey = computeStaticBodiesKey(bodies, t, cssW, cssH, dpr, blood, ghostTeam);
-    if (worldLayer.baked && worldLayer.key === sceneKey) {
-      // Fast path: static scene — blit 1–2 pre-composited layers + live bounce bars.
-      if (worldLayer.hasSolid && worldLayer.solidCanvas) {
-        ctx.drawImage(worldLayer.solidCanvas, 0, 0, cssW, cssH);
-      }
-      if (worldLayer.hasGhost && worldLayer.ghostCanvas) {
-        ctx.save();
-        ctx.globalAlpha *= GHOST_ALPHA;
-        ctx.drawImage(worldLayer.ghostCanvas, 0, 0, cssW, cssH);
-        ctx.restore();
-      }
-      for (let i = 0; i < bodies.length; i++) {
-        const b = bodies[i];
-        if (!Array.isArray(b) || b.length < 10) continue;
-        if ((Math.round(Number(b[9])) & 16) !== 0) bounceIndices.push(i);
-      }
-      if (bounceIndices.length > 0) {
-        drawBouncePass(ctx, bodies, bounceIndices, t, cssW, cssH, time, blood, ghostTeam);
-      }
-      return;
-    }
-
-    // Bake into offscreen layers once the scene has settled for 2 consecutive frames
-    // so actively zooming/panning/exploding frames do not pay double-blit cost.
-    if (worldLayer.prevKey === sceneKey) {
-      const solidG = ensureLayerCanvas("solid", cssW, cssH, dpr);
-      const ghostG =
-        ghostTeam === 0 || ghostTeam === 1 ? ensureLayerCanvas("ghost", cssW, cssH, dpr) : null;
-      if (solidG) {
-        let hasSolid = false;
-        let hasGhost = false;
-        for (let i = 0; i < bodies.length; i++) {
-          const b = bodies[i];
-          if (!Array.isArray(b) || b.length < 10) continue;
-          const flags = Math.round(Number(b[9]));
-          if (flags & 16) {
-            bounceIndices.push(i);
-            continue;
-          }
-          const id = Number(b[0]);
-          const wx = Number(b[1]);
-          const wy = Number(b[2]);
-          const angle = Number(b[3]);
-          const w = Number(b[4]);
-          const h = Number(b[5]);
-          const shape = Number(b[6]);
-          const mat = clamp(Math.round(Number(b[7])), 0, 8);
-          const hpFrac = clamp(Number(b[8]), 0, 1);
-          const team = b.length >= 11 ? Number(b[10]) : -1;
-          const sx = t.sx(wx);
-          const sy = t.sy(wy);
-          const margin = Math.max(w, h) * t.scale + 30;
-          if (
-            sx < -margin * 2 ||
-            sx > cssW + margin * 2 ||
-            sy < -margin * 2 ||
-            sy > cssH + margin * 2
-          ) {
-            continue;
-          }
-          const wpx = w * t.scale;
-          const hpx = h * t.scale;
-          if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
-          const ghost = (ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam;
-          if (ghost && ghostG) {
-            hasGhost = true;
-            drawSingleBlock(
-              ghostG,
-              id,
-              sx,
-              sy,
-              angle,
-              wpx,
-              hpx,
-              w,
-              h,
-              shape,
-              mat,
-              hpFrac,
-              flags,
-              team,
-              blood,
-              time,
-              dpr,
-            );
-          } else {
-            hasSolid = true;
-            drawSingleBlock(
-              solidG,
-              id,
-              sx,
-              sy,
-              angle,
-              wpx,
-              hpx,
-              w,
-              h,
-              shape,
-              mat,
-              hpFrac,
-              flags,
-              team,
-              blood,
-              time,
-              dpr,
-            );
-          }
-        }
-        worldLayer.key = sceneKey;
-        worldLayer.prevKey = sceneKey;
-        worldLayer.w = cssW;
-        worldLayer.h = cssH;
-        worldLayer.dpr = dpr;
-        worldLayer.hasSolid = hasSolid;
-        worldLayer.hasGhost = hasGhost;
-        worldLayer.baked = true;
-        if (hasSolid && worldLayer.solidCanvas) {
-          ctx.drawImage(worldLayer.solidCanvas, 0, 0, cssW, cssH);
-        }
-        if (hasGhost && worldLayer.ghostCanvas) {
-          ctx.save();
-          ctx.globalAlpha *= GHOST_ALPHA;
-          ctx.drawImage(worldLayer.ghostCanvas, 0, 0, cssW, cssH);
-          ctx.restore();
-        }
-        if (bounceIndices.length > 0) {
-          drawBouncePass(ctx, bodies, bounceIndices, t, cssW, cssH, time, blood, ghostTeam);
-        }
-        return;
-      }
-    }
-    worldLayer.prevKey = sceneKey;
-    worldLayer.baked = false;
-  }
-
-  // Dynamic / moving frame: draw per-block sprites directly with batched ghost alpha.
+  const hasGhostFilter = ghostTeam === 0 || ghostTeam === 1;
   const ghostIndices: number[] = [];
+
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
     if (!Array.isArray(b) || b.length < 10) continue;
     const team = b.length >= 11 ? Number(b[10]) : -1;
-    if ((ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam) {
+    if (hasGhostFilter && team === ghostTeam) {
       ghostIndices.push(i);
       continue;
     }
@@ -2463,13 +2222,13 @@ export function drawBodies(
     const flags = Math.round(Number(b[9]));
     const sx = t.sx(wx);
     const sy = t.sy(wy);
-    const margin = Math.max(w, h) * t.scale + 30;
-    if (sx < -margin * 2 || sx > cssW + margin * 2 || sy < -margin * 2 || sy > cssH + margin * 2) {
-      continue;
-    }
     const wpx = w * t.scale;
     const hpx = h * t.scale;
     if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+    const cullR = (shape === 1 ? wpx : Math.hypot(wpx, hpx) * 0.5) + 8;
+    if (sx + cullR < 0 || sx - cullR > cssW || sy + cullR < 0 || sy - cullR > cssH) {
+      continue;
+    }
     drawSingleBlock(
       ctx,
       id,
@@ -2490,6 +2249,7 @@ export function drawBodies(
       dpr,
     );
   }
+
   if (ghostIndices.length > 0) {
     ctx.save();
     ctx.globalAlpha *= GHOST_ALPHA;
@@ -2508,18 +2268,13 @@ export function drawBodies(
       const team = b.length >= 11 ? Number(b[10]) : -1;
       const sx = t.sx(wx);
       const sy = t.sy(wy);
-      const margin = Math.max(w, h) * t.scale + 30;
-      if (
-        sx < -margin * 2 ||
-        sx > cssW + margin * 2 ||
-        sy < -margin * 2 ||
-        sy > cssH + margin * 2
-      ) {
-        continue;
-      }
       const wpx = w * t.scale;
       const hpx = h * t.scale;
       if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+      const cullR = (shape === 1 ? wpx : Math.hypot(wpx, hpx) * 0.5) + 8;
+      if (sx + cullR < 0 || sx - cullR > cssW || sy + cullR < 0 || sy - cullR > cssH) {
+        continue;
+      }
       drawSingleBlock(
         ctx,
         id,
@@ -2545,47 +2300,4 @@ export function drawBodies(
   void segH;
   void fillEllipse;
   void strokeLine;
-}
-
-function drawBouncePass(
-  ctx: Ctx,
-  bodies: ReadonlyArray<readonly unknown[]>,
-  indices: number[],
-  t: ViewTransform,
-  cssW: number,
-  cssH: number,
-  time: number,
-  blood: boolean,
-  ghostTeam: number | null,
-): void {
-  for (let i = 0; i < indices.length; i++) {
-    const b = bodies[indices[i]!]!;
-    const id = Number(b[0]);
-    const wx = Number(b[1]);
-    const wy = Number(b[2]);
-    const angle = Number(b[3]);
-    const w = Number(b[4]);
-    const h = Number(b[5]);
-    const shape = Number(b[6]);
-    const mat = clamp(Math.round(Number(b[7])), 0, 8);
-    const hpFrac = clamp(Number(b[8]), 0, 1);
-    const flags = Math.round(Number(b[9]));
-    const team = b.length >= 11 ? Number(b[10]) : -1;
-    const ghost = (ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam;
-    const sx = t.sx(wx);
-    const sy = t.sy(wy);
-    const margin = Math.max(w, h) * t.scale + 30;
-    if (sx < -margin * 2 || sx > cssW + margin * 2 || sy < -margin * 2 || sy > cssH + margin * 2) {
-      continue;
-    }
-    const wpx = w * t.scale;
-    const hpx = h * t.scale;
-    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
-    ctx.save();
-    if (ghost) ctx.globalAlpha *= GHOST_ALPHA;
-    ctx.translate(sx, sy);
-    if (Math.abs(angle) >= 0.01) ctx.rotate((-angle * Math.PI) / 180);
-    drawBlockGeometry(ctx, id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, time);
-    ctx.restore();
-  }
 }
