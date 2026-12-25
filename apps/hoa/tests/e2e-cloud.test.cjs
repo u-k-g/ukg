@@ -1336,18 +1336,28 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       15000,
       "host lobby has 2 humans on 2 teams and no host player",
     );
+    // Wait for the host's updated lobby to reach the master phone UI before
+    // asserting the Start button state (host core updates before WS delivery).
+    const masterReady = await waitEval(
+      phoneB.sessionId,
+      `(() => {
+        const btn = document.getElementById("start-match");
+        const hint = document.getElementById("start-hint");
+        if (!btn || btn.disabled) return null;
+        if (hint && hint.textContent.trim()) return null;
+        return {
+          b: true,
+          bDisabled: false,
+          bHint: hint ? hint.textContent.trim() : "",
+          bSolo: Boolean(document.getElementById("start-solo")),
+        };
+      })()`,
+      15000,
+      "master phone Start enabled after both teams join",
+    );
     const masterInfo = {
-      b: await evalJs(phoneB.sessionId, "Boolean(document.getElementById('start-match'))"),
+      ...masterReady,
       c: await evalJs(phoneC.sessionId, "Boolean(document.getElementById('start-match'))"),
-      bDisabled: await evalJs(
-        phoneB.sessionId,
-        'document.getElementById("start-match")?.disabled === true',
-      ),
-      bHint: await evalJs(
-        phoneB.sessionId,
-        'document.getElementById("start-hint")?.textContent?.trim() || ""',
-      ),
-      bSolo: await evalJs(phoneB.sessionId, 'Boolean(document.getElementById("start-solo"))'),
       cStart: await evalJs(phoneC.sessionId, 'Boolean(document.getElementById("start-match"))'),
     };
     assert.equal(masterInfo.b, true, "phone B should be master (first controller)");
@@ -2814,6 +2824,17 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         })()`,
         15000,
         "fresh phones can start after pass lobby cleanup",
+      );
+      // Wait for the lobby broadcast to reach the master phone before clicking
+      // Start; the host core can flip canStart before phone B's UI updates.
+      await waitEval(
+        phonePassB.sessionId,
+        `(() => {
+          const btn = document.getElementById("start-match");
+          return Boolean(btn && !btn.disabled);
+        })()`,
+        15000,
+        "fresh master phone Start enabled after Red joins",
       );
       await clickSelector(phonePassB.sessionId, "#start-match", "fresh master Start");
       const freshMatch = await waitEval(
