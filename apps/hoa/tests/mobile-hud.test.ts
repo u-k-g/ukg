@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   COMPACT_HUD_WIDTH,
   compactHudLayout,
+  compactPipBox,
   hudTopInset,
   isCompactHudWidth,
   previewBannerBottom,
@@ -83,8 +84,7 @@ test("compact camera safe-top and preview band clear the compact HUD", () => {
       assert.ok(Math.abs(preview - Math.max(60, Math.min(126, 104 * k))) < 1e-6);
     }
   }
-  const bounds = { minX: -84, maxX: 84, minY: -41.8, maxY: -18 };
-  const fit = computeGlobalFit(bounds, 390, 844);
+  const fit = computeGlobalFit(390, 844);
   assert.ok(fit.scale > 0);
   assert.ok(fit.groundScreenY > hudTopInset(390, 844));
 });
@@ -102,6 +102,31 @@ function aimSnap(overrides: Partial<SnapshotMsg> = {}): SnapshotMsg {
     ...overrides,
   };
 }
+
+test("compact PiP clears banner and callout cards without overlap", () => {
+  for (const w of [320, 360, 390, 430]) {
+    const L = compactHudLayout(w);
+    const withBannerAndCallout = compactPipBox(
+      w,
+      844,
+      L.hudBottom,
+      0,
+      false,
+      true,
+      false,
+      true,
+      false,
+    );
+    const bannerBottom = L.hudBottom + 10 + 66;
+    const calloutTop = bannerBottom + 8;
+    const calloutBottom = calloutTop + 30;
+    assert.ok(withBannerAndCallout.y >= calloutBottom + 8 - 1e-6, `${w} PiP overlaps callout`);
+    assert.ok(withBannerAndCallout.y + withBannerAndCallout.height <= 844, `${w} PiP off bottom`);
+    const calloutOnly = compactPipBox(w, 844, L.hudBottom, 1, true, false, false, true, false);
+    assert.ok(calloutOnly.y >= L.hudBottom + 10 + 30 + 8 - 1e-6, `${w} callout-only PiP overlap`);
+    assert.ok(calloutOnly.x >= 0 && calloutOnly.x + calloutOnly.width <= w, `${w} PiP off side`);
+  }
+});
 
 test("weapon callout stays visible then auto-hides after 5 seconds", () => {
   const state = createWeaponCalloutState();

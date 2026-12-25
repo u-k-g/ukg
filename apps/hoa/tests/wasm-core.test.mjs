@@ -507,6 +507,9 @@ function since(name) {
       const view2 = JSON.parse(viewJson(h, "p2"));
       const activePid = view1.view === "yourturn" ? "p1" : view2.view === "yourturn" ? "p2" : null;
       assert.ok(activePid, `no active human (p1=${view1.view}, p2=${view2.view})`);
+      assert.equal(snap.activeAim.visible, false, "aim preview hidden before first drag");
+      assert.equal(snap.activeAim.angle, 0, "hidden aim reports zero angle");
+      assert.equal(snap.traj.length, 0, "no preview dots before first drag");
 
       const touch = { t: "aim", distance: 150, degree: 50, cancelled: false, touch: true };
       assert.equal(onMessage(h, activePid, touch), "");

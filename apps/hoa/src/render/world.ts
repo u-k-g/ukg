@@ -1,6 +1,7 @@
 // Scenery background and destructible house blocks.
 
 import { BLOOD_COLORS, BLOOD_FONTS, stampPolygon } from "../blood-core";
+import { GROUND_Y, computeGlobalFit } from "../camera";
 import {
   clamp,
   fillCircle,
@@ -62,20 +63,18 @@ interface BloodSceneryCache {
   full: HTMLCanvasElement;
 }
 
-interface GroundCache {
-  w: number;
-  h: number;
+interface GroundTileCache {
   dpr: number;
-  gy: number;
   blood: boolean;
   canvas: HTMLCanvasElement;
-  topY: number;
-  cssH: number;
 }
+
+const GROUND_TILE_W = 512;
+const GROUND_TILE_H = 256;
 
 let normalSceneryCache: NormalSceneryCache | null = null;
 let bloodSceneryCache: BloodSceneryCache | null = null;
-let groundCache: GroundCache | null = null;
+let groundTileCache: GroundTileCache | null = null;
 
 interface BlockSpriteEntry {
   sx: number;
@@ -89,6 +88,11 @@ interface BlockSpriteEntry {
 }
 
 const ATLAS_SIZE = 1024;
+// Canonical block sprite resolution in CSS px per world unit. Sprites are keyed
+// by world dimensions (not screen zoom) and scaled when drawn, so camera pans
+// and zooms never churn the atlas or re-render block art every frame.
+const BLOCK_SPRITE_SCALE = 12;
+const BLOCK_SPRITE_MAX_UPSCALE = 2.4;
 const blockSpriteCache = new Map<string, BlockSpriteEntry>();
 let atlasCanvas: HTMLCanvasElement | null = null;
 let atlasCtx: Ctx | null = null;
@@ -143,7 +147,7 @@ export function clearWorldCaches(): void {
   resetBlockAtlas(0);
   normalSceneryCache = null;
   bloodSceneryCache = null;
-  groundCache = null;
+  groundTileCache = null;
   worldLayer.baked = false;
   worldLayer.key = "";
   worldLayer.prevKey = "";
@@ -407,7 +411,7 @@ function getBloodSceneryCache(
     c.h === h &&
     c.dpr === dpr &&
     c.flipped === sidesFlipped &&
-    Math.abs(horizonY - c.hy) <= 18
+    Math.abs(horizonY - c.hy) <= 1
   ) {
     return c;
   }
@@ -433,6 +437,64 @@ function getBloodSceneryCache(
   return bloodSceneryCache;
 }
 
+export interface SceneryView {
+  zoom: number;
+  camX: number;
+  baseScale: number;
+  refHorizonY: number;
+  shakeX?: number;
+}
+
+/// Background transform: anchored to the world ground line (no independent
+/// vertical drift or gaps), reduced zoom and mild horizontal parallax so the
+/// cached scenery stays painted and stable while the whole world pans/zooms.
+function applySceneryTransform(
+  ctx: Ctx,
+  w: number,
+  horizonY: number,
+  view: SceneryView | undefined,
+  refHy: number,
+): void {
+  const zoom = view && Number.isFinite(view.zoom) ? clamp(view.zoom, 0.1, 20) : 1;
+  const bgZoom = 1 + (zoom - 1) * 0.35;
+  const camX = view && Number.isFinite(view.camX) ? view.camX : 0;
+  const baseScale = view && Number.isFinite(view.baseScale) ? view.baseScale : 1;
+  const shakeX = view && Number.isFinite(view.shakeX) ? view.shakeX! : 0;
+  const panX = -camX * baseScale * 0.15 * bgZoom + shakeX;
+  ctx.translate(w / 2 + panX, horizonY);
+  ctx.scale(bgZoom, bgZoom);
+  ctx.translate(-w / 2, -refHy);
+}
+
+function paintBloodRipples(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  ripples?: ReadonlyArray<BloodRipple>,
+): void {
+  if (!ripples) return;
+  for (const rp of ripples) {
+    if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
+    const cx = rp.x * w;
+    const cy = rp.y * h;
+    const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
+    const ry = rx * 0.36;
+    ctx.save();
+    ctx.globalAlpha = rp.alpha;
+    ctx.strokeStyle = "#8f1c2b";
+    ctx.lineWidth = Math.max(2, rx * 0.012);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(220,31,58,0.45)";
+    ctx.lineWidth = Math.max(1, rx * 0.005);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function drawBloodScenery(
   ctx: Ctx,
   w: number,
@@ -441,70 +503,38 @@ function drawBloodScenery(
   sidesFlipped: boolean,
   time: number,
   ripples?: ReadonlyArray<BloodRipple>,
+  view?: SceneryView,
 ): void {
+  const refHy = view && Number.isFinite(view.refHorizonY) ? view.refHorizonY : horizonY;
+  ctx.fillStyle = "#090909";
+  ctx.fillRect(0, 0, w, h);
   const hasRipples = Boolean(ripples && ripples.length > 0);
-  const cache = getBloodSceneryCache(w, h, horizonY, sidesFlipped);
+  const cache = getBloodSceneryCache(w, h, refHy, sidesFlipped);
   if (cache) {
-    const dy = horizonY - cache.hy;
-    if (dy > 0.25) {
-      ctx.fillStyle = "#090909";
-      ctx.fillRect(0, 0, w, dy + 2);
-    }
     if (!hasRipples) {
-      ctx.drawImage(cache.full, 0, dy, w, h);
+      ctx.save();
+      applySceneryTransform(ctx, w, horizonY, view, refHy);
+      ctx.drawImage(cache.full, 0, 0, w, h);
+      ctx.restore();
       void time;
       return;
     }
-    ctx.drawImage(cache.sky, 0, dy, w, h);
-    for (const rp of ripples!) {
-      if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
-      const cx = rp.x * w;
-      const cy = rp.y * h;
-      const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
-      const ry = rx * 0.36;
-      ctx.save();
-      ctx.globalAlpha = rp.alpha;
-      ctx.strokeStyle = "#8f1c2b";
-      ctx.lineWidth = Math.max(2, rx * 0.012);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(220,31,58,0.45)";
-      ctx.lineWidth = Math.max(1, rx * 0.005);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-    ctx.drawImage(cache.fg, 0, dy, w, h);
+    ctx.save();
+    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    ctx.drawImage(cache.sky, 0, 0, w, h);
+    ctx.restore();
+    paintBloodRipples(ctx, w, h, ripples);
+    ctx.save();
+    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    ctx.drawImage(cache.fg, 0, 0, w, h);
+    ctx.restore();
     void time;
     return;
   }
   const hy = horizonY;
   ctx.save();
   paintBloodScenerySky(ctx, w, h, hy);
-  if (ripples) {
-    for (const rp of ripples) {
-      if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
-      const cx = rp.x * w;
-      const cy = rp.y * h;
-      const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
-      const ry = rx * 0.36;
-      ctx.save();
-      ctx.globalAlpha = rp.alpha;
-      ctx.strokeStyle = "#8f1c2b";
-      ctx.lineWidth = Math.max(2, rx * 0.012);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(220,31,58,0.45)";
-      ctx.lineWidth = Math.max(1, rx * 0.005);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
+  paintBloodRipples(ctx, w, h, ripples);
   paintBloodSceneryFg(ctx, w, hy, sidesFlipped);
   ctx.restore();
   void time;
@@ -641,7 +671,7 @@ function getNormalSceneryCache(
     c.h === h &&
     c.dpr === dpr &&
     c.flipped === sidesFlipped &&
-    Math.abs(horizonY - c.hy) <= 18
+    Math.abs(horizonY - c.hy) <= 1
   ) {
     return c;
   }
@@ -672,35 +702,42 @@ export function drawScenery(
   time: number,
   blood = false,
   ripples?: ReadonlyArray<BloodRipple>,
+  view?: SceneryView,
 ): void {
   if (blood) {
-    drawBloodScenery(ctx, w, h, horizonY, sidesFlipped, time, ripples);
+    drawBloodScenery(ctx, w, h, horizonY, sidesFlipped, time, ripples, view);
     return;
   }
-  const cache = getNormalSceneryCache(w, h, horizonY, sidesFlipped);
-  const hy = horizonY;
+  const refHy = view && Number.isFinite(view.refHorizonY) ? view.refHorizonY : horizonY;
+  // Fill sky behind edges so reduced zoom / wide aspect panning never exposes
+  // transparent canvas.
+  ctx.fillStyle = "#9fdcf7";
+  ctx.fillRect(0, 0, w, h);
+  const cache = getNormalSceneryCache(w, h, refHy, sidesFlipped);
   if (cache) {
-    const dy = horizonY - cache.hy;
-    if (dy > 0.25) {
-      ctx.fillStyle = "#9fdcf7";
-      ctx.fillRect(0, 0, w, dy + 2);
-    }
-    ctx.drawImage(cache.sky, 0, dy, w, h);
+    ctx.save();
+    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    ctx.drawImage(cache.sky, 0, 0, w, h);
     ctx.save();
     if (sidesFlipped) {
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
     }
     const drift = (time * 6) % (w + 320);
-    cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, hy * 0.18), 0.9, 0.9);
-    cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, hy * 0.32), 0.72, 0.82);
-    cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, hy * 0.13), 0.55, 0.75);
-    cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, hy * 0.46), 0.6, 0.68);
-    cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, hy * 0.42), 0.5, 0.62);
+    cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, refHy * 0.18), 0.9, 0.9);
+    cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, refHy * 0.32), 0.72, 0.82);
+    cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, refHy * 0.13), 0.55, 0.75);
+    cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, refHy * 0.46), 0.6, 0.68);
+    cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, refHy * 0.42), 0.5, 0.62);
     ctx.restore();
-    ctx.drawImage(cache.fg, 0, dy, w, h);
+    ctx.restore();
+    ctx.save();
+    applySceneryTransform(ctx, w, horizonY, view, refHy);
+    ctx.drawImage(cache.fg, 0, 0, w, h);
+    ctx.restore();
     return;
   }
+  const hy = horizonY;
   ctx.save();
   paintNormalScenerySky(ctx, w, h, hy, sidesFlipped);
   ctx.save();
@@ -719,15 +756,70 @@ export function drawScenery(
   ctx.restore();
 }
 
-function paintStaticGround(ctx: Ctx, w: number, h: number, gy: number, blood: boolean): void {
+function paintGroundTile(ctx: Ctx, blood: boolean): void {
+  const w = GROUND_TILE_W;
+  const h = GROUND_TILE_H;
+  if (blood) {
+    ctx.fillStyle = BLOOD_COLORS.ground;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#0f0c0e";
+    for (let y = 0; y < h; y += 32) ctx.fillRect(0, y, w, 7);
+    for (let i = 0; i < 22; i++) {
+      const px = hash01(i * 37 + 5) * w;
+      const py = hash01(i * 91 + 3) * h;
+      const rr = 2 + hash01(i * 17) * 4;
+      const color = i % 3 === 0 ? "#2a1d22" : "#1a1215";
+      for (const dx of [-w, 0, w]) {
+        for (const dy of [-h, 0, h]) fillEllipse(ctx, px + dx, py + dy, rr * 1.5, rr, color);
+      }
+    }
+    return;
+  }
+  ctx.fillStyle = "#8a5a3b";
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = "#7c4d31";
+  for (let y = 0; y < h; y += 32) ctx.fillRect(0, y, w, 7);
+  for (let i = 0; i < 22; i++) {
+    const px = hash01(i * 37 + 5) * w;
+    const py = hash01(i * 91 + 3) * h;
+    const rr = 2 + hash01(i * 17) * 4;
+    const color = i % 3 === 0 ? "#9c6a48" : "#73462c";
+    for (const dx of [-w, 0, w]) {
+      for (const dy of [-h, 0, h]) fillEllipse(ctx, px + dx, py + dy, rr * 1.5, rr, color);
+    }
+  }
+}
+
+function getGroundTileCache(blood: boolean): GroundTileCache | null {
+  const dpr = worldDpr();
+  const c = groundTileCache;
+  if (c && c.dpr === dpr && c.blood === blood) return c;
+  const off = makeOffscreen(GROUND_TILE_W, GROUND_TILE_H, dpr);
+  if (!off) return null;
+  paintGroundTile(off.ctx, blood);
+  groundTileCache = {
+    dpr,
+    blood,
+    canvas: off.canvas,
+  };
+  return groundTileCache;
+}
+
+function paintStaticGroundFallback(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  gy: number,
+  blood: boolean,
+  detailZoom: number,
+): void {
+  const d = detailZoom;
   if (blood) {
     ctx.fillStyle = BLOOD_COLORS.ground;
     ctx.fillRect(0, gy, w, Math.max(0, h - gy + 24));
     ctx.fillStyle = "#0f0c0e";
     const bandH = 26;
-    for (let y = gy + 26; y < h + bandH + 24; y += bandH) {
-      ctx.fillRect(0, y, w, 7);
-    }
+    for (let y = gy + 26; y < h + bandH + 24; y += bandH) ctx.fillRect(0, y, w, 7);
     const soilTop = Math.max(0, gy);
     const soilH = Math.max(1, h - soilTop);
     for (let i = 0; i < 46; i++) {
@@ -736,22 +828,21 @@ function paintStaticGround(ctx: Ctx, w: number, h: number, gy: number, blood: bo
       const rr = 2 + hash01(i * 17) * 4;
       fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#2a1d22" : "#1a1215");
     }
-    const lipH = clamp(Math.min(w, h) * 0.006, 5, 10);
+    const lipH = clamp(Math.min(w, h) * 0.006, 5, 10) * d;
+    const lipTop = gy - 3 * d;
     ctx.fillStyle = "#0a0809";
-    ctx.fillRect(0, gy - 3, w, lipH);
+    ctx.fillRect(0, lipTop, w, lipH);
     ctx.fillStyle = BLOOD_COLORS.red;
-    ctx.fillRect(0, gy - 3, w, Math.max(2, lipH * 0.32));
+    ctx.fillRect(0, lipTop, w, Math.max(2, lipH * 0.32));
     ctx.fillStyle = "rgba(255,64,87,0.18)";
-    ctx.fillRect(0, gy + lipH - 4, w, 5);
+    ctx.fillRect(0, lipTop + lipH - 4 * d, w, 5 * d);
     return;
   }
   ctx.fillStyle = "#8a5a3b";
   ctx.fillRect(0, gy, w, Math.max(0, h - gy + 24));
   ctx.fillStyle = "#7c4d31";
   const bandH = 26;
-  for (let y = gy + 26; y < h + bandH + 24; y += bandH) {
-    ctx.fillRect(0, y, w, 7);
-  }
+  for (let y = gy + 26; y < h + bandH + 24; y += bandH) ctx.fillRect(0, y, w, 7);
   const soilTop = Math.max(0, gy);
   const soilH = Math.max(1, h - soilTop);
   for (let i = 0; i < 46; i++) {
@@ -760,44 +851,12 @@ function paintStaticGround(ctx: Ctx, w: number, h: number, gy: number, blood: bo
     const rr = 2 + hash01(i * 17) * 4;
     fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#9c6a48" : "#73462c");
   }
-  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18);
+  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18) * d;
+  const lipTop = gy - 3 * d;
   ctx.fillStyle = "#7fc45a";
-  ctx.fillRect(0, gy - 3, w, lipH);
+  ctx.fillRect(0, lipTop, w, lipH);
   ctx.fillStyle = "#5fa33f";
-  ctx.fillRect(0, gy + lipH - 3, w, 4);
-}
-
-function getGroundCache(w: number, h: number, gy: number, blood: boolean): GroundCache | null {
-  const dpr = worldDpr();
-  const c = groundCache;
-  if (
-    c &&
-    c.w === w &&
-    c.h === h &&
-    c.dpr === dpr &&
-    c.blood === blood &&
-    Math.abs(gy - c.gy) <= 18
-  ) {
-    return c;
-  }
-  const gyR = Math.round(gy);
-  const topPad = 6;
-  const cssH = Math.max(32, Math.ceil(h - gyR + topPad + 24));
-  const off = makeOffscreen(w, cssH, dpr);
-  if (!off) return null;
-  off.ctx.translate(0, -(gyR - topPad));
-  paintStaticGround(off.ctx, w, h, gyR, blood);
-  groundCache = {
-    w,
-    h,
-    dpr,
-    gy: gyR,
-    blood,
-    canvas: off.canvas,
-    topY: gyR - topPad,
-    cssH,
-  };
-  return groundCache;
+  ctx.fillRect(0, lipTop + lipH - 3 * d, w, 4 * d);
 }
 
 export function drawGround(
@@ -808,39 +867,77 @@ export function drawGround(
   time: number,
   blood = false,
 ): void {
-  const gy = t.sy(-41.8);
+  const gy = t.sy(GROUND_Y);
   if (gy > h + 40) return;
-  const cache = getGroundCache(w, h, gy, blood);
-  if (cache) {
-    ctx.drawImage(cache.canvas, 0, cache.topY + (gy - cache.gy), w, cache.cssH);
+  const fitScale = computeGlobalFit(w, h).scale;
+  const detailZoom = clamp(t.scale / Math.max(0.001, fitScale), 0.55, 3.2);
+  const d = detailZoom;
+  const ox = t.sx(0);
+  const tile = getGroundTileCache(blood);
+  if (tile) {
+    const baseColor = blood ? BLOOD_COLORS.ground : "#8a5a3b";
+    const topY = Math.max(0, gy);
+    if (topY < h) {
+      ctx.fillStyle = baseColor;
+      ctx.fillRect(0, topY, w, h - topY);
+    }
+    const tileW = GROUND_TILE_W * d;
+    const tileH = GROUND_TILE_H * d;
+    const patternTop = gy + 22 * d;
+    const kStart = Math.floor((0 - ox) / tileW) - 1;
+    const kEnd = Math.ceil((w - ox) / tileW) + 1;
+    for (let row = 0; row < 64; row++) {
+      const y = patternTop + row * tileH;
+      if (y >= h) break;
+      for (let k = kStart; k <= kEnd; k++) {
+        const x = ox + k * tileW;
+        ctx.drawImage(tile.canvas, 0, 0, tile.canvas.width, tile.canvas.height, x, y, tileW, tileH);
+      }
+    }
   } else {
-    paintStaticGround(ctx, w, h, gy, blood);
+    paintStaticGroundFallback(ctx, w, h, gy, blood, d);
   }
-  if (blood) return;
-  // Grass blades along the lip, gently swaying (2 batched fills instead of 70 fillPoly calls).
+
+  // Scaled ground lip. Top edge follows t.sy(GROUND_Y) so it moves/zooms with
+  // the whole world (no anchored baseline).
+  const lipTop = gy - 3 * d;
+  if (blood) {
+    const lipH = clamp(Math.min(w, h) * 0.006, 5, 10) * d;
+    ctx.fillStyle = "#0a0809";
+    ctx.fillRect(0, lipTop, w, lipH);
+    ctx.fillStyle = BLOOD_COLORS.red;
+    ctx.fillRect(0, lipTop, w, Math.max(2, lipH * 0.32));
+    ctx.fillStyle = "rgba(255,64,87,0.18)";
+    ctx.fillRect(0, lipTop + lipH - 4 * d, w, 5 * d);
+    return;
+  }
+  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18) * d;
+  ctx.fillStyle = "#7fc45a";
+  ctx.fillRect(0, lipTop, w, lipH);
+  ctx.fillStyle = "#5fa33f";
+  ctx.fillRect(0, lipTop + lipH - 3 * d, w, 4 * d);
+
+  // Grass blades anchored to the same world-x tile, gently swaying.
   const tPhase = time * 1.6;
-  ctx.fillStyle = "#6db24b";
-  ctx.beginPath();
-  for (let i = 0; i < 70; i += 2) {
-    const gx = (((i * 241 + 13) % 1000) / 1000) * w;
-    const sway = Math.sin(tPhase + i * 0.7) * 1.6;
-    ctx.moveTo(gx, gy + 1);
-    ctx.lineTo(gx + 3 + sway, gy - 7);
-    ctx.lineTo(gx + 6, gy + 1);
-    ctx.closePath();
+  const span = GROUND_TILE_W * d;
+  const gkStart = Math.floor((0 - ox) / span) - 1;
+  const gkEnd = Math.ceil((w - ox) / span) + 1;
+  const bladeH = 7 * d;
+  for (let phase = 0; phase < 2; phase++) {
+    ctx.fillStyle = phase === 0 ? "#6db24b" : "#93d86c";
+    ctx.beginPath();
+    for (let k = gkStart; k <= gkEnd; k++) {
+      for (let i = phase; i < 24; i += 2) {
+        const baseX = ox + k * span + (((i * 241 + 13) % 1000) / 1000) * span;
+        const sway = Math.sin(tPhase + k * 0.7 + i * 0.7) * 1.6 * d;
+        ctx.moveTo(baseX, gy + 1 * d);
+        ctx.lineTo(baseX + 3 * d + sway, gy - bladeH);
+        ctx.lineTo(baseX + 6 * d, gy + 1 * d);
+        ctx.closePath();
+      }
+    }
+    ctx.fill();
   }
-  ctx.fill();
-  ctx.fillStyle = "#93d86c";
-  ctx.beginPath();
-  for (let i = 1; i < 70; i += 2) {
-    const gx = (((i * 241 + 13) % 1000) / 1000) * w;
-    const sway = Math.sin(tPhase + i * 0.7) * 1.6;
-    ctx.moveTo(gx, gy + 1);
-    ctx.lineTo(gx + 3 + sway, gy - 7);
-    ctx.lineTo(gx + 6, gy + 1);
-    ctx.closePath();
-  }
-  ctx.fill();
 }
 
 function crackPath(ctx: Ctx, pts: Array<[number, number]>, color: string, width: number): void {
@@ -1950,8 +2047,8 @@ function drawBlockGeometry(
 
 function getBlockSprite(
   id: number,
-  wpx: number,
-  hpx: number,
+  worldW: number,
+  worldH: number,
   shape: number,
   mat: number,
   hpFrac: number,
@@ -1969,8 +2066,12 @@ function getBlockSprite(
       : blockDamageBucket(hpFrac, blood);
   if (dmgBucket > 0) return null;
 
-  const effH = flags & 128 && !(flags & 64) ? Math.max(2, hpx) : hpx;
-  const wQ = Math.max(1, Math.round(wpx * 2) / 2);
+  const wWorld = Math.max(0.05, Math.round(worldW * 20) / 20);
+  const hWorld = Math.max(0.05, Math.round(worldH * 20) / 20);
+  const wBase = wWorld * BLOCK_SPRITE_SCALE;
+  const hBase = shape === 1 ? wBase : hWorld * BLOCK_SPRITE_SCALE;
+  const effH = flags & 128 && !(flags & 64) ? Math.max(2, hBase) : hBase;
+  const wQ = Math.max(1, Math.round(wBase * 2) / 2);
   const hQ = Math.max(1, Math.round(effH * 2) / 2);
   let variantId = 0;
   if (flags & 128 && !(flags & 64)) {
@@ -2049,6 +2150,8 @@ function drawSingleBlock(
   angle: number,
   wpx: number,
   hpx: number,
+  worldW: number,
+  worldH: number,
   shape: number,
   mat: number,
   hpFrac: number,
@@ -2058,25 +2161,20 @@ function drawSingleBlock(
   time: number,
   dpr: number,
 ): void {
-  const sprite = getBlockSprite(id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, dpr);
+  const rotated = Math.abs(angle) >= 0.01;
+  const sprite = getBlockSprite(id, worldW, worldH, shape, mat, hpFrac, flags, team, blood, dpr);
   if (sprite && atlasCanvas) {
-    const scaleX = shape === 1 ? wpx / Math.max(0.5, (sprite.drawW - 4) / 2) : 1;
-    if (Math.abs(angle) < 0.01) {
-      if (scaleX === 1) {
-        ctx.drawImage(
-          atlasCanvas,
-          sprite.sx,
-          sprite.sy,
-          sprite.sw,
-          sprite.sh,
-          sx - sprite.halfW,
-          sy - sprite.halfH,
-          sprite.drawW,
-          sprite.drawH,
-        );
-      } else {
-        const dw = sprite.drawW * scaleX;
-        const dh = sprite.drawH * scaleX;
+    const baseW = Math.max(0.5, sprite.drawW - 4);
+    const baseH = Math.max(0.5, sprite.drawH - 4);
+    const desiredW = shape === 1 ? wpx * 2 : wpx;
+    const desiredH = shape === 1 ? hpx * 2 : hpx;
+    const scaleX = desiredW / baseW;
+    const scaleY = desiredH / baseH;
+    const maxScale = Math.max(scaleX, scaleY);
+    if (maxScale <= BLOCK_SPRITE_MAX_UPSCALE && maxScale >= 0.02) {
+      const dw = sprite.drawW * scaleX;
+      const dh = sprite.drawH * scaleY;
+      if (!rotated) {
         ctx.drawImage(
           atlasCanvas,
           sprite.sx,
@@ -2088,45 +2186,31 @@ function drawSingleBlock(
           dw,
           dh,
         );
+      } else {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate((-angle * Math.PI) / 180);
+        ctx.drawImage(
+          atlasCanvas,
+          sprite.sx,
+          sprite.sy,
+          sprite.sw,
+          sprite.sh,
+          -dw / 2,
+          -dh / 2,
+          dw,
+          dh,
+        );
+        ctx.restore();
       }
       return;
     }
-    ctx.save();
-    ctx.translate(sx, sy);
-    ctx.rotate((-angle * Math.PI) / 180);
-    if (scaleX === 1) {
-      ctx.drawImage(
-        atlasCanvas,
-        sprite.sx,
-        sprite.sy,
-        sprite.sw,
-        sprite.sh,
-        -sprite.halfW,
-        -sprite.halfH,
-        sprite.drawW,
-        sprite.drawH,
-      );
-    } else {
-      const dw = sprite.drawW * scaleX;
-      const dh = sprite.drawH * scaleX;
-      ctx.drawImage(
-        atlasCanvas,
-        sprite.sx,
-        sprite.sy,
-        sprite.sw,
-        sprite.sh,
-        -dw / 2,
-        -dh / 2,
-        dw,
-        dh,
-      );
-    }
-    ctx.restore();
-    return;
   }
+  // High zoom (or oversized sprite): draw the crisp vector block directly.
+  // Only a few blocks are visible at high zoom.
   ctx.save();
   ctx.translate(sx, sy);
-  if (Math.abs(angle) >= 0.01) ctx.rotate((-angle * Math.PI) / 180);
+  if (rotated) ctx.rotate((-angle * Math.PI) / 180);
   drawBlockGeometry(ctx, id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, time);
   ctx.restore();
 }
@@ -2296,6 +2380,8 @@ export function drawBodies(
               angle,
               wpx,
               hpx,
+              w,
+              h,
               shape,
               mat,
               hpFrac,
@@ -2315,6 +2401,8 @@ export function drawBodies(
               angle,
               wpx,
               hpx,
+              w,
+              h,
               shape,
               mat,
               hpFrac,
@@ -2390,6 +2478,8 @@ export function drawBodies(
       angle,
       wpx,
       hpx,
+      w,
+      h,
       shape,
       mat,
       hpFrac,
@@ -2438,6 +2528,8 @@ export function drawBodies(
         angle,
         wpx,
         hpx,
+        w,
+        h,
         shape,
         mat,
         hpFrac,

@@ -63,10 +63,11 @@ test "arena ground collider spans arena at ROOT_Y and stays out of snapshots" {
     assert !snap.contains("\"layout\":\"gt-team\"") == false
     let c = std.json.Cursor.new(snap)
     let cam = c.field("cam")?
-    assert cam.str_or("mode", "")? == "global"
-    assert cam.f64_or("x", 9.0)?.abs() < 0.001
-    assert (cam.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
-    assert (cam.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert cam.str_or("mode", "")? == "target"
+    let _ = cam.f64_or("x", 0.0)?
+    let _ = cam.f64_or("y", 0.0)?
+    assert (cam.f64_or("zoom", 0.0)? - 10.0).abs() < 0.001
+    assert cam.bool_or("pip", true)? == false
 }
 
 test "arena ground catches characters crates and falling dynamic blocks" {
@@ -150,21 +151,18 @@ test "projectiles bounce and explode on arena ground; preview clips at ground" {
         g2.fx.clear()
     }
     assert bounces >= 3u64
-    assert pops == 4u64
+    assert pops == 1u64
     assert g2.bullets.len() == 0u64
-    // trajectory stops before crossing ROOT_Y on a bare-arena downward shot
+    // pure ballistic preview does not clip at the arena ground; it keeps full dots
     let g3 = gt_base_game(4105u64, [])
     tk_only_shooter(mut g3)
     tk_move_char(mut g3, 0u64, 0u64, -30.0, -38.0)
     tk_set_weapon(mut g3, 1u64, 0u64)
-    g3.aimAngle = -5.0
-    g3.aimPower = 0.2
+    tk_aim_preview(mut g3, -5.0, 0.2)
     let pts = gt_traj_points(g3.snapshot_json())?
-    assert pts.len() > 0u64 && pts.len() < 20u64
+    assert pts.len() == 20u64
     let last = pts[pts.len() - 1u64]
-    assert last.1 >= ROOT_Y - 1e-6
-    assert last.1 < ROOT_Y + 1.2
-    for p in pts { assert p.1 >= ROOT_Y - 1e-6 }
+    assert last.1 < ROOT_Y
 }
 
 priv fn gt_traj_points(text: str) -> Vec<(f64, f64)> fails { std.json.Bad } {
@@ -306,31 +304,24 @@ test "all gravity bullet kinds visibly drop, citation/skyrocket intentional, pre
     let patrolBody2 = gd.world.get(dbid)
     assert (patrolBody2.y - py).abs() < 0.01
 
-    // preview matches fired flight for boulder (sensor, gravity 3.3) and granola
+    // preview matches dragless granola main flight; boulder preview ignores its drag
     let gp = tk_arena(4310u64)
     tk_only_shooter(mut gp)
     tk_move_char(mut gp, 0u64, 0u64, -30.0, -20.0)
     tk_set_weapon(mut gp, 2u64, 0u64)
-    gp.aimAngle = 55.0
-    gp.aimPower = 0.5
+    tk_aim_preview(mut gp, 55.0, 0.5)
     let pts = gt_traj_points(gp.snapshot_json())?
     assert pts.len() == 20u64
     assert gp.fire_active(55.0, 0.5)
-    let k = 0u64
-    while k < 20u64 {
-        for _ in 0..2 { gp.tick() }
-        let bb = gp.world.get(gp.bullets[0].bid)
-        assert bb.alive
-        assert (bb.x - pts[k].0).abs() < 0.02
-        assert (bb.y - pts[k].1).abs() < 0.02
-        k += 1u64
-    }
+    for _ in 0..40 { gp.tick() }
+    let bb = gp.world.get(gp.bullets[0].bid)
+    assert bb.alive
+    assert (bb.x - pts[19u64].0).abs() > 0.1
     let gg = tk_arena(4311u64)
     tk_only_shooter(mut gg)
     tk_move_char(mut gg, 0u64, 0u64, -30.0, -20.0)
     tk_set_weapon(mut gg, 6u64, 0u64)
-    gg.aimAngle = 50.0
-    gg.aimPower = 0.3
+    tk_aim_preview(mut gg, 50.0, 0.3)
     let pts2 = gt_traj_points(gg.snapshot_json())?
     assert pts2.len() == 15u64
     assert gg.fire_active(50.0, 0.3)
@@ -345,11 +336,12 @@ test "all gravity bullet kinds visibly drop, citation/skyrocket intentional, pre
     }
 }
 
-test "tri_mini is heavy steeps non-explosive 225 impact and passes through other minis" {
+test "tri_mini is heavy steeps non-explosive 225 impact and collides with other minis" {
     let td = bullet_def(BK_TRI_MINI)
     assert td.gravityScale == 4.0
     assert td.angDrag == 10.0
     assert td.mass == 1.5
+    assert td.w == 0.52
     assert td.centerDamage == 225.0
     assert !td.explodesOnImpact
     assert td.radius == 0.0
@@ -378,22 +370,22 @@ test "tri_mini is heavy steeps non-explosive 225 impact and passes through other
     assert hits >= 1u64
     assert booms == 0u64
     assert g.bullets.len() == 0u64
-    // two minis pass through each other without colliding
+    // two minis collide with each other (they do not pass through)
     let g2 = tk_arena(4401u64)
     tk_only_shooter(mut g2)
     g2.bullets = []
     let b1 = spawn_projectile_body(mut g2, BK_TRI_MINI, -10.0, -10.0, 20.0, 0.0, 0i64, 0.0)
     let _ = g2.new_bullet(BK_TRI_MINI, b1, 0u64, 0u64, 5u64, false, false, 1.0)
-    let b2 = spawn_projectile_body(mut g2, BK_TRI_MINI, -8.0, -10.0, -20.0, 0.0, 0i64, 0.0)
+    let b2 = spawn_projectile_body(mut g2, BK_TRI_MINI, -7.2, -10.0, -20.0, 0.0, 0i64, 0.0)
     let _ = g2.new_bullet(BK_TRI_MINI, b2, 0u64, 0u64, 5u64, false, false, 1.0)
-    for _ in 0..8 {
+    for _ in 0..20 {
         g2.tick()
         g2.sounds.clear()
         g2.fx.clear()
     }
-    assert g2.bullets.len() == 2u64
     let p1 = g2.world.get(b1)
     let p2 = g2.world.get(b2)
+    // Physical contact reverses their approach instead of overlapping/passing through.
     assert p1.alive && p2.alive
-    assert p1.x > p2.x
+    assert p1.x < p2.x
 }

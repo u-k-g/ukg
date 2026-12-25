@@ -379,7 +379,7 @@ interface ClientMsgRecord {
   msg: Record<string, unknown>;
 }
 
-function makeHarness(room = "ROOM", publicOrigin = "https://hoa.test") {
+function makeHarness(room = "ROOM", publicOrigin = "https://hoa.test", maxSteps?: number) {
   const core = new MockGameCore();
   const toClient: ClientMsgRecord[] = [];
   const toAll: Array<Record<string, unknown>> = [];
@@ -387,7 +387,7 @@ function makeHarness(room = "ROOM", publicOrigin = "https://hoa.test") {
   let clock = 0;
   const bridge = new RoomBridge({
     core,
-    opts: { room, publicOrigin },
+    opts: { room, publicOrigin, ...(maxSteps === undefined ? {} : { maxSteps }) },
     callbacks: {
       onToClient: (id, msg) => toClient.push({ id, msg }),
       onToAllClients: (msg) => toAll.push(msg),
@@ -809,6 +809,23 @@ test("tickFrame clamps dt and steps the core at fixed 0.02s (max 5 steps)", () =
   h.bridge.tickFrame(Number.NaN); // treated as 0
   assert.deepEqual(h.core.tickCalls, [1, 2, 1, 5, 5]);
   assert.equal(h.core.snapshotCalls, 9, "snapshot runs once for every tickFrame call");
+});
+
+test("tickFrame keeps realtime at 0.05s frames and retains capped backlog carry", () => {
+  // 0.05s wall frames at fixed 0.02s: 20 frames = 1.0s = 50 simulation steps.
+  const h = makeHarness();
+  for (let i = 0; i < 20; i++) h.bridge.tickFrame(0.05);
+  const total = h.core.tickCalls.reduce((sum, n) => sum + n, 0);
+  assert.equal(total, 50, "0.05s frames must not fall into 0.8x slow motion");
+  assert.equal(h.core.tickCalls.slice(0, 4).join(","), "2,3,2,3");
+
+  // A capped catch-up subtracts consumed time and keeps at most one fixed step
+  // of backlog instead of zeroing the accumulator.
+  const capped = makeHarness("CAP", "https://hoa.test", 2);
+  capped.bridge.tickFrame(0.05); // 2 steps consumed, 0.01s backlog
+  assert.deepEqual(capped.core.tickCalls, [2]);
+  capped.bridge.tickFrame(0.01); // backlog + 0.01 = 0.02 -> one more step
+  assert.deepEqual(capped.core.tickCalls, [2, 1]);
 });
 
 test("passive TV screen never joins as a player or controls non-pass gameplay", () => {

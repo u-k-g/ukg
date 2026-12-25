@@ -283,6 +283,23 @@ export function sortedWeapons(ids: readonly string[]): string[] {
   return out.length > 0 ? out : [...WEAPON_IDS];
 }
 
+export function triggerCue(weaponId: string): string {
+  switch (weaponId) {
+    case "skyrocket":
+      return "Straighten";
+    case "triples":
+      return "Split";
+    case "granola":
+      return "Burst";
+    case "squirrel":
+      return "Hop";
+    case "drone":
+      return "Drop";
+    default:
+      return "Now";
+  }
+}
+
 export function playerCounts(lobby: LobbyMsg | null): {
   white: number;
   red: number;

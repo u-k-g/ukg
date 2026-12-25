@@ -80,6 +80,7 @@ pub struct Bullet {
     pub age: f64 = 0.0
     pub ttl: f64 = 0.0
     pub bounces: u64 = 0
+    pub loops: u64 = 0
     pub tapsUsed: u64 = 0
     pub maxTaps: u64 = 0
     pub primary: bool = false
@@ -93,8 +94,6 @@ pub struct Bullet {
     pub patrolDir: f64 = 1.0
     pub dropsUsed: u64 = 0
     pub maxDrops: u64 = 5
-    pub pierced: u64 = 0
-    pub pierceIds: [u32; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     pub calmTimer: f64 = 0.0
     pub battleTeam: u64 = 0
     pub patrolX: f64 = 0.0
@@ -157,6 +156,7 @@ pub struct Game {
     pub aimAngle: f64 = 45.0
     pub aimPower: f64 = 0.5
     pub aimVisible: bool = false
+    pub aimStarted: bool = false
     pub bannerTitle: str = ""
     pub bannerSub: str = ""
     pub bannerKind: str = "none"
@@ -192,6 +192,7 @@ pub struct Game {
     pub blastY: f64 = 0.0
     pub blastTimer: f64 = 0.0
     pub blastZoom: f64 = 1.0
+    pub blastKeepFar: bool = false
     pub advanceAcc: f64 = 0.0
     pub chargeNoise: u64 = 0
     pub trajCacheValid: bool = false
@@ -803,14 +804,41 @@ pub fn place_chars(mut g: Game, team: u64, l: Layout, chosenChar: Vec<u64>, chos
 // ---------------------------------------------------------------------------
 
 pub fn default_aim_angle(team: u64, weaponIndex: u64) -> f64 {
-    let base = if weaponIndex == 3u64 {
-        10.0
-    } else if weaponIndex == 4u64 {
-        25.0
-    } else {
-        45.0
+    let _ = weaponIndex
+    if team == 0u64 { 45.0 } else { 135.0 }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 97u8 && c <= 122u8 {
+            out.push_byte(c - 32u8)
+        } else {
+            out.push_byte(c)
+        }
     }
-    if team == 0u64 { base } else { 180.0 - base }
+    out.to_str() ?? s.clone()
+}
+
+/// Sides swap each round: round 1 keeps White left, round 2 mirrors the arena.
+pub fn Game.sides_flipped(g: Game) -> bool {
+    g.round >= 1u64 && g.round % 2u64 == 0u64
+}
+
+/// Player name shown under a team ribbon (active/current or first human, then team name).
+pub fn Game.team_player_name(g: Game, team: u64) -> str {
+    if team == g.activeTeam && g.activePlayerName != "" {
+        return g.activePlayerName.clone()
+    }
+    let hs = g.humans_for_team(team)
+    if hs.len() > 0u64 {
+        let nm = g.players[hs[0u64]].name.clone()
+        if nm != "" { return nm }
+    }
+    if team == 0u64 { return "White" }
+    if team == 1u64 { return "Red" }
+    ""
 }
 
 pub fn first_team_for_round(round: u64) -> u64 {
@@ -950,7 +978,9 @@ pub fn Game.start_round(mut g: Game) {
     g.bannerKind = "none"
     g.bannerTimer = 0.0
     g.blastTimer = 0.0
+    g.blastKeepFar = false
     g.camShakeTime = 0.0
+    g.aimStarted = false
     g.hasRig = false
     g.rigActive = false
     g.rigBid = 0
@@ -1140,6 +1170,8 @@ pub fn advance_char_ptr(mut g: Game, team: u64) -> u64 {
 pub fn Game.begin_turn(mut g: Game, team: u64) {
     g.activeTeam = team
     g.subphase = SUB_AIM
+    g.aimStarted = false
+    g.blastTimer = 0.0
     g.flightTimer = 0.0
     g.calmTimer = 0.0
     g.forceSettleTimer = 0.0
@@ -1165,7 +1197,7 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     g.activeWeapon = wIdx
     g.aimAngle = default_aim_angle(team, wIdx)
     g.aimPower = 0.5
-    g.aimVisible = true
+    g.aimVisible = false
     g.timerTimed = g.turn_is_timed()
     g.timer = if g.timerTimed { MAX_TURN_TIME } else { 0.0 }
     g.lastTickSecond = (g.timer).floor().to_i64()
@@ -1183,12 +1215,18 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
         g.activePlayerId = pid
         g.activePlayerName = pname
     }
-    // stored power-ups auto-activate at the start of the owner's next turn
-    g.activate_queued_powerups(team)
-    if g.passPlay {
-        let title = if team == 0u64 { "WHITE'S TURN" } else { "RED'S TURN" }
-        g.set_banner(title, "", "turn", 1.2)
+    // Turn banner in every mode: active player's nickname, or the team name.
+    let turnTitle = if g.activePlayerName != "" {
+        "${ascii_upper(g.activePlayerName)}'S TURN"
+    } else if team == 0u64 {
+        "WHITE'S TURN"
+    } else {
+        "RED'S TURN"
     }
+    g.set_banner(turnTitle, "", "turn", 1.2)
+    // stored power-ups auto-activate at the start of the owner's next turn
+    // (powerup banners override the turn banner when triggered).
+    g.activate_queued_powerups(team)
     // sounds
     g.push_sound("turn_change", 0.6, 1.0)
     let wd = weapon_def(wIdx)
@@ -1252,10 +1290,6 @@ pub fn Game.activate_queued_powerups(mut g: Game, team: u64) {
             g.storms.push(Storm { active: true, team, duration: dur, elapsed: 0.0, spawned: 0u64, total: 75u64, spawnAcc: 0.0 })
             g.set_banner("HAIL!", "", "powerup", 1.4)
             g.push_sound("alarm", 0.6, 1.0)
-            g.blastTimer = 1.5
-            g.blastX = 0.0
-            g.blastY = 10.0
-            g.blastZoom = 0.82
         } else if pid == POWERUP_UPGRADE {
             g.teams[team].boost = true
             g.set_banner("BOOST!", "", "powerup", 1.4)
@@ -1506,6 +1540,8 @@ pub fn Game.round_end(mut g: Game) {
     let seriesOver = target > 0u64 && (g.scoreA >= target || g.scoreB >= target)
     g.phase = if seriesOver { PHASE_MATCH_END } else { PHASE_ROUND_END }
     g.aimVisible = false
+    g.aimStarted = false
+    g.blastTimer = 0.0
     g.bullets = []
     g.storms = []
     if seriesOver {
@@ -1587,6 +1623,8 @@ pub fn Game.quit_match(mut g: Game) {
     g.tutorialText = ""
     g.tutorialBannerTimer = 0.0
     g.aimVisible = false
+    g.aimStarted = false
+    g.blastTimer = 0.0
     g.previewSlot = ""
     g.hasRig = false
     g.rigActive = false

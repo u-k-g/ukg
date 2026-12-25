@@ -110,3 +110,26 @@ test "demolition rig cart detonates early after cumulative bullet damage over 15
     for s in g.sounds { if s.id == "demolition_boom" { sawDemolition = true } }
     assert sawBig && sawDemolition
 }
+
+test "demolition rig neutral blast damages both teams houses" {
+    let g = game_new(74u64)
+    g.layoutTeamA = "test-tower"
+    g.layoutTeamB = "test-tower"
+    g.layoutCentral = "test-rig"
+    g.add_player("p0", "A")
+    g.add_player("p1", "B")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    let homeA = tk_static_block(-6.0, -35.0, 2.0, 4.0, 7u64)
+    homeA.team = 0i64
+    let homeAId = g.world.spawn(homeA)
+    let homeB = tk_static_block(6.0, -35.0, 2.0, 4.0, 7u64)
+    homeB.team = 1i64
+    let homeBId = g.world.spawn(homeB)
+    let hpA0 = g.world.get(homeAId).hp
+    let hpB0 = g.world.get(homeBId).hp
+    g.rig_explode()
+    assert g.world.get(homeAId).hp < hpA0
+    assert g.world.get(homeBId).hp < hpB0
+}

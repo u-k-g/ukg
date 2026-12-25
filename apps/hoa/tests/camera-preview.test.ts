@@ -1,12 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FALLBACK_BOUNDS,
   GROUND_Y,
-  boundsFromSnapshotBodies,
+  GLOBAL_VISIBLE_HEIGHT,
+  GLOBAL_VISIBLE_WIDTH,
+  SPEED_POS_NORMAL,
+  SPEED_POS_TARGETING,
+  SPEED_ZOOM_NORMAL,
+  SPEED_ZOOM_TARGETING,
+  clampCameraCenter,
+  clampCameraZoom,
   computeGlobalFit,
   makePreviewTransform,
   makeSceneTransform,
+  mirrorSceneTransform,
 } from "../src/camera";
 import {
   PreviewLoader,
@@ -19,18 +26,6 @@ import {
   type PreviewLayout,
 } from "../src/lobby-preview";
 import type { LobbyMsg } from "../src/protocol";
-
-function bodyRow(
-  id: number,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  flags = 0,
-  angle = 0,
-): number[] {
-  return [id, x, y, angle, w, h, 0, 3, 1, flags, -1];
-}
 
 function lobbyWithPreview(
   slot: LobbyMsg["previewSlot"],
@@ -59,104 +54,145 @@ function lobbyWithPreview(
   };
 }
 
-test("camera bounds include structural houses and skip rig/crates", () => {
-  const bodies = [
-    bodyRow(1, -78, -30, 8, 20), // left house edge -82
-    bodyRow(2, 78, -30, 8, 20), // right house edge 82
-    bodyRow(3, 0, -30, 40, 10), // central structure
-    bodyRow(4, 0, -10, 30, 10, 2 | 4), // crates (ignored)
-    bodyRow(5, 120, -20, 30, 4, 64 | 128, 45), // rig cart/rail (ignored)
-  ];
-  const b = boundsFromSnapshotBodies(bodies);
-  assert.ok(b.minX <= -82 && b.minX >= -110);
-  assert.ok(b.maxX >= 82 && b.maxX <= 110);
-  assert.equal(b.minY, GROUND_Y);
-  assert.ok(b.maxY > -25);
-  assert.deepEqual(boundsFromSnapshotBodies([]), FALLBACK_BOUNDS);
-  assert.deepEqual(boundsFromSnapshotBodies(null), FALLBACK_BOUNDS);
+test("fixed original framing on 1600x900 and 1920x1080", () => {
+  const f = computeGlobalFit(1600, 900);
+  assert.ok(Math.abs(f.scale - 9.65) < 0.01, `1600x900 scale ${f.scale}`);
+  assert.ok(Math.abs(f.globalCamY - 1.631) < 0.002, `globalCamY ${f.globalCamY}`);
+  assert.ok(Math.abs(f.groundScreenY - 869.1) < 0.5, `ground ${f.groundScreenY}`);
+  assert.ok(Math.abs(f.centerX - 800) < 1e-6);
+  assert.ok(Math.abs(f.worldCenterX) < 1e-6);
+  assert.equal(GLOBAL_VISIBLE_HEIGHT > 93 && GLOBAL_VISIBLE_HEIGHT < 93.3, true);
+  const t = makeSceneTransform(1600, 900, { x: 0, y: f.globalCamY, zoom: 1, mode: "global" });
+  assert.ok(Math.abs(t.sy(GROUND_Y) - f.groundScreenY) < 1e-6);
+  assert.ok(Math.abs(t.sx(0) - 800) < 1e-6);
+  // Global boundary ranges: x in [-17.1, 17.1], y in [1.63, 18.37].
+  assert.ok(Math.abs(clampCameraCenter(500, 500, 1, 1600, 900).x - 17.101) < 0.01);
+  assert.ok(Math.abs(clampCameraCenter(500, 500, 1, 1600, 900).y - 18.369) < 0.01);
+
+  const f1080 = computeGlobalFit(1920, 1080);
+  assert.ok(Math.abs(f1080.scale - 11.58) < 0.01, `1080p scale ${f1080.scale}`);
+  assert.ok(Math.abs(f1080.groundScreenY - 1042.9) < 0.6, `1080p ground ${f1080.groundScreenY}`);
 });
 
-test("global camera fits both houses on 16:9, 4:3, 16:10 and 844x390", () => {
-  const bounds = { minX: -84, maxX: 84, minY: GROUND_Y, maxY: -18 };
+test("original speeds match targeting vs normal modes and zoom allows 10x", () => {
+  assert.equal(SPEED_POS_NORMAL, 4);
+  assert.equal(SPEED_POS_TARGETING, 10);
+  assert.equal(SPEED_ZOOM_NORMAL, 6);
+  assert.equal(SPEED_ZOOM_TARGETING, 10);
+  assert.equal(clampCameraZoom(10), 10);
+  assert.equal(clampCameraZoom(2), 2);
+  assert.ok(clampCameraZoom(999) <= 12);
+  assert.ok(clampCameraZoom(0.01) >= 0.35);
+});
+
+test("narrow/portrait viewports fit the full 16:9 global width with both houses visible", () => {
   for (const [w, h] of [
-    [1920, 1080],
+    [390, 844],
     [1024, 768],
     [1920, 1200],
-    [844, 390],
   ] as const) {
-    const fit = computeGlobalFit(bounds, w, h);
-    const t = makeSceneTransform(w, h, { x: 0, y: -14, zoom: 1, mode: "global" }, bounds);
-    assert.ok(t.sx(bounds.minX) >= 0, `${w}x${h} left edge clipped`);
-    assert.ok(t.sx(bounds.maxX) <= w, `${w}x${h} right edge clipped`);
-    assert.ok(t.sy(GROUND_Y) <= h, `${w}x${h} ground below frame`);
-    assert.ok(t.sy(GROUND_Y) >= h * 0.82, `${w}x${h} ground too high`);
-    assert.ok(t.sy(bounds.maxY) >= 56, `${w}x${h} house top under HUD`);
+    const fit = computeGlobalFit(w, h);
+    assert.ok(
+      Math.abs(fit.scale - w / GLOBAL_VISIBLE_WIDTH) < 1e-9,
+      `${w}x${h} width-fit scale ${fit.scale}`,
+    );
+    const t = makeSceneTransform(w, h, { x: 0, y: fit.globalCamY, zoom: 1, mode: "global" });
+    assert.ok(t.sx(-80) >= -1, `${w}x${h} left house clipped ${t.sx(-80)}`);
+    assert.ok(t.sx(80) <= w + 1, `${w}x${h} right house clipped ${t.sx(80)}`);
     assert.ok(Math.abs(t.sx(0) - w / 2) < 1e-6);
-    assert.ok(fit.scale > 0);
+    assert.ok(
+      Math.abs(t.sy(GROUND_Y) - fit.groundScreenY) < 1e-6,
+      `${w}x${h} global ground mismatch`,
+    );
+    assert.ok(fit.groundScreenY <= h && fit.groundScreenY >= h * 0.9);
   }
+  const fp = computeGlobalFit(390, 844);
+  assert.ok(Math.abs(fp.scale - 2.352) < 0.01, `portrait scale ${fp.scale}`);
+  assert.ok(Math.abs(fp.groundScreenY / 844 - 0.94) < 0.01, `portrait ground ${fp.groundScreenY}`);
+  // Portrait global fallback camY must survive the boundary clamp (no valid y range).
+  const kept = clampCameraCenter(0, fp.globalCamY, 1, 390, 844);
+  assert.ok(Math.abs(kept.y - fp.globalCamY) < 1e-6);
 });
 
-test("global camera uses vertical fit for tall layouts in short viewports", () => {
-  const tall = { minX: -40, maxX: 40, minY: GROUND_Y, maxY: 20 };
-  const t = makeSceneTransform(844, 390, { x: 0, y: 0, zoom: 1, mode: "global" }, tall);
-  const fit = computeGlobalFit(tall, 844, 390);
-  assert.ok(t.sy(tall.maxY) >= 56, "tall house top must stay below HUD");
-  assert.ok(t.sy(GROUND_Y) <= 390);
-  assert.ok(t.scale <= (390 - 56) / (tall.maxY - tall.minY) + 1e-6);
-  const zoomed = makeSceneTransform(844, 390, { x: 0, y: 0, zoom: 1.25, mode: "global" }, tall);
-  assert.ok(Math.abs(zoomed.scale - fit.scale * 1.25) < 1e-6);
-  assert.ok(Math.abs(zoomed.sx(0) - 844 / 2) < 1e-6);
-  assert.ok(Math.abs(zoomed.sy(GROUND_Y) - t.sy(GROUND_Y)) < 1e-6);
+test("ultra-wide short viewports keep fixed height framing with ground near the bottom", () => {
+  const fit = computeGlobalFit(844, 390);
+  assert.ok(Math.abs(fit.scale - 390 / GLOBAL_VISIBLE_HEIGHT) < 1e-9);
+  assert.ok(fit.groundScreenY > 390 * 0.95 && fit.groundScreenY < 390);
+  const t = makeSceneTransform(844, 390, { x: 0, y: fit.globalCamY, zoom: 1, mode: "global" });
+  assert.ok(t.sx(-80) >= 0 && t.sx(80) <= 844);
 });
 
-test("aim camera keeps cam.zoom relative to the arena fit and anchors ground", () => {
-  const bounds = { minX: -84, maxX: 84, minY: GROUND_Y, maxY: -18 };
-  const base = makeSceneTransform(1920, 1080, { x: 0, y: -14, zoom: 1, mode: "global" }, bounds);
-  const fit = computeGlobalFit(bounds, 1920, 1080);
-  const aim = makeSceneTransform(1920, 1080, { x: -48.5, y: -40, zoom: 1.25, mode: "aim" }, bounds);
-  assert.ok(Math.abs(aim.scale - base.scale * 1.25) < 1e-6);
-  assert.ok(Math.abs(aim.sx(-48.5) - 960) < 1e-6);
-  assert.ok(Math.abs(aim.sy(GROUND_Y) - fit.groundScreenY) < 1e-6);
+test("target follow and blast zoom about the camera center and move the ground with cam.y", () => {
+  const fit = computeGlobalFit(1600, 900);
+  const baseScale = fit.scale;
+  const target = makeSceneTransform(1600, 900, {
+    x: -46,
+    y: -38.53,
+    zoom: 10,
+    mode: "target",
+  });
+  assert.ok(Math.abs(target.scale - baseScale * 10) < 1e-6);
+  assert.ok(Math.abs(target.sx(-46) - 800) < 1e-6);
+  assert.ok(Math.abs(target.sy(-38.53) - 450) < 1e-6);
+  assert.ok(Math.abs(target.sy(GROUND_Y) - (450 + (-38.53 - GROUND_Y) * target.scale)) < 1e-6);
   assert.ok(
-    Math.abs(aim.sy(GROUND_Y - 10) - aim.sy(GROUND_Y) - 10 * aim.scale) < 1e-6,
-    "zoom still scales objects above the ground",
+    Math.abs(target.sy(GROUND_Y) - fit.groundScreenY) > 50,
+    "target ground is not anchored",
   );
+
+  for (const mode of ["follow", "blast"] as const) {
+    const a = makeSceneTransform(1600, 900, { x: 12.5, y: -20, zoom: 2, mode });
+    const b = makeSceneTransform(1600, 900, { x: 12.5, y: -10, zoom: 2, mode });
+    assert.ok(Math.abs(a.scale - baseScale * 2) < 1e-6);
+    assert.ok(Math.abs(a.sx(12.5) - 800) < 1e-6);
+    assert.ok(Math.abs(a.sy(-20) - 450) < 1e-6);
+    assert.ok(
+      Math.abs(b.sy(GROUND_Y) - a.sy(GROUND_Y) - 10 * a.scale) < 1e-6,
+      `${mode} ground moves with cam.y as the world zooms/pans`,
+    );
+    assert.ok(
+      Math.abs(a.sy(GROUND_Y - 10) - a.sy(GROUND_Y) - 10 * a.scale) < 1e-6,
+      `${mode} objects above ground scale with zoom`,
+    );
+  }
 });
 
-test("follow blast storm and aim anchor the ground baseline on desktop and portrait", () => {
-  const bounds = { minX: -84, maxX: 84, minY: GROUND_Y, maxY: -18 };
-  for (const [w, h] of [
-    [1920, 1080],
-    [390, 844],
-    [844, 390],
-  ] as const) {
-    const fit = computeGlobalFit(bounds, w, h);
-    const global = makeSceneTransform(w, h, { x: 0, y: -14, zoom: 1, mode: "global" }, bounds);
-    assert.ok(Math.abs(global.sy(GROUND_Y) - fit.groundScreenY) < 1e-6);
-    for (const mode of ["aim", "follow", "blast", "storm"] as const) {
-      for (const [camX, camY, zoom] of [
-        [-48, -40, 1],
-        [52, -25, 1.25],
-        [0, -14, 0.82],
-        [30, 12, 1.6],
-      ] as const) {
-        const t = makeSceneTransform(w, h, { x: camX, y: camY, zoom, mode }, bounds);
-        assert.ok(
-          Math.abs(t.sy(GROUND_Y) - fit.groundScreenY) < 1e-6,
-          `${w}x${h} ${mode} cam=(${camX},${camY}) zoom=${zoom} lifted ground to ${t.sy(GROUND_Y)} (baseline ${fit.groundScreenY})`,
-        );
-        assert.ok(
-          Math.abs(t.sx(camX) - w / 2) < 1e-6,
-          `${w}x${h} ${mode} horizontal pan follows cam.x`,
-        );
-        assert.ok(Math.abs(t.scale - fit.scale * zoom) < 1e-6, "cam.zoom still scales the world");
-        assert.ok(
-          Math.abs(t.sy(GROUND_Y - 10) - t.sy(GROUND_Y) - 10 * t.scale) < 1e-6,
-          "objects above ground scale with zoom",
-        );
-      }
-    }
+test("round side mirror flips scene x about screen center and round-trips world coords", () => {
+  const base = makeSceneTransform(1600, 900, { x: 5, y: -20, zoom: 2, mode: "follow" });
+  const mir = mirrorSceneTransform(base, 1600);
+  for (const wx of [-48.5, -10, 0, 12.5, 48.5]) {
+    assert.ok(Math.abs(mir.sx(wx) - (1600 - base.sx(wx))) < 1e-6, `mirror sx ${wx}`);
+    assert.ok(Math.abs(mir.wx(1600 - base.sx(wx)) - wx) < 1e-6, `mirror wx ${wx}`);
+    assert.ok(Math.abs(mir.wx(mir.sx(wx)) - wx) < 1e-6, `mirror round-trip ${wx}`);
   }
+  assert.ok(Math.abs(mir.sy(-10) - base.sy(-10)) < 1e-6);
+  assert.equal(mir.scale, base.scale);
+});
+
+test("boundary clamps follow/focus ranges at 2x and 10x on 16:9", () => {
+  const at2 = {
+    xLo: clampCameraCenter(-999, 0, 2, 1600, 900).x,
+    xHi: clampCameraCenter(999, 0, 2, 1600, 900).x,
+    yLo: clampCameraCenter(0, -999, 2, 1600, 900).y,
+    yHi: clampCameraCenter(0, 999, 2, 1600, 900).y,
+  };
+  assert.ok(Math.abs(at2.xLo - -58.55) < 0.05, `2x xLo ${at2.xLo}`);
+  assert.ok(Math.abs(at2.xHi - 58.55) < 0.05);
+  assert.ok(Math.abs(at2.yLo - -21.69) < 0.05, `2x yLo ${at2.yLo}`);
+  assert.ok(Math.abs(at2.yHi - 41.69) < 0.05);
+  const at10 = {
+    xLo: clampCameraCenter(-999, 0, 10, 1600, 900).x,
+    xHi: clampCameraCenter(999, 0, 10, 1600, 900).x,
+    yLo: clampCameraCenter(0, -999, 10, 1600, 900).y,
+    yHi: clampCameraCenter(0, 999, 10, 1600, 900).y,
+  };
+  assert.ok(Math.abs(at10.xLo - -91.71) < 0.05, `10x xLo ${at10.xLo}`);
+  assert.ok(Math.abs(at10.xHi - 91.71) < 0.05);
+  assert.ok(Math.abs(at10.yLo - -40.34) < 0.05, `10x yLo ${at10.yLo}`);
+  assert.ok(Math.abs(at10.yHi - 60.34) < 0.05);
+  // A target inside the boundary is left untouched.
+  const inside = clampCameraCenter(-46, -38.53, 10, 1600, 900);
+  assert.ok(Math.abs(inside.x + 46) < 1e-6 && Math.abs(inside.y + 38.53) < 1e-6);
 });
 
 test("lobby preview slot resolution maps layouts and random fallback", async () => {

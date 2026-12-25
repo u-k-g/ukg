@@ -116,6 +116,14 @@ priv fn tk_set_weapon(mut g: Game, weaponIdx: u64, team: u64) {
     g.sounds.clear()
 }
 
+/// Force a visible internal aim state (world-space angle) for preview/render tests.
+priv fn tk_aim_preview(mut g: Game, angleDeg: f64, ratio: f64) {
+    g.aimStarted = true
+    g.aimVisible = true
+    g.aimAngle = wrap360(angleDeg)
+    g.aimPower = clampf(ratio, 0.0, 1.0)
+}
+
 priv fn tk_block(x: f64, y: f64, w: f64, h: f64, matIdx: u64) -> Body {
     let m = material_def(matIdx)
     Body {

@@ -65,7 +65,7 @@ test "out of bounds kills characters and removes blocks and projectiles" {
     // shooter stays in bounds
     tk_move_char(mut g, 0u64, 0u64, -30.0, -40.0)
     // projectile far outside x
-    let bid = spawn_projectile_body(mut g, BK_HAIL, 115.0, 0.0, 0.0, 0.0, 0i64, 0.0)
+    let bid = spawn_projectile_body(mut g, BK_HAIL, 116.0, 0.0, 0.0, 0.0, 0i64, 0.0)
     let _ = g.new_bullet(BK_HAIL, bid, 0u64, 0u64, 8u64, false, false, 1.0)
     g.tick()
     assert !g.teams[1].chars[0].alive
@@ -233,4 +233,40 @@ test "neutral layout trampolinePath spawns a permanent bounce bar" {
     }
     assert stillThere == 1u64
     let _ = barBid
+}
+
+test "bullet kill zone is the original 230x140 box offset (0,10)" {
+    // Inside edges: x=114.9, y=79.5, y=-59.5 remain alive for a tick.
+    let g = tk_arena(128u64)
+    g.bullets = []
+    let b1 = spawn_projectile_body(mut g, BK_HAIL, 114.9, 0.0, 0.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_HAIL, b1, 0u64, 0u64, 8u64, false, true, 1.0)
+    let b2 = spawn_projectile_body(mut g, BK_HAIL, 0.0, 79.5, 0.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_HAIL, b2, 0u64, 0u64, 8u64, false, true, 1.0)
+    let b3 = spawn_projectile_body(mut g, BK_HAIL, 0.0, -59.5, 0.0, 0.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_HAIL, b3, 0u64, 0u64, 8u64, false, true, 1.0)
+    g.subphase = SUB_FLIGHT
+    g.tick()
+    assert g.world.find(b1) >= 0
+    assert g.world.find(b2) >= 0
+    assert g.world.find(b3) >= 0
+
+    // Outside edges: x=-115.1, x=115.1, y=80.1, y=-60.1 are killed.
+    let g2 = tk_arena(129u64)
+    g2.bullets = []
+    let o1 = spawn_projectile_body(mut g2, BK_HAIL, -115.1, 0.0, 0.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_HAIL, o1, 0u64, 0u64, 8u64, false, true, 1.0)
+    let o2 = spawn_projectile_body(mut g2, BK_HAIL, 115.1, 0.0, 0.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_HAIL, o2, 0u64, 0u64, 8u64, false, true, 1.0)
+    let o3 = spawn_projectile_body(mut g2, BK_HAIL, 0.0, 80.1, 0.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_HAIL, o3, 0u64, 0u64, 8u64, false, true, 1.0)
+    let o4 = spawn_projectile_body(mut g2, BK_HAIL, 0.0, -60.1, 0.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_HAIL, o4, 0u64, 0u64, 8u64, false, true, 1.0)
+    g2.subphase = SUB_FLIGHT
+    g2.tick()
+    assert g2.world.find(o1) < 0
+    assert g2.world.find(o2) < 0
+    assert g2.world.find(o3) < 0
+    assert g2.world.find(o4) < 0
+    assert live_bullets(g2) == 0u64
 }

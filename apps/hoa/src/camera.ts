@@ -1,20 +1,42 @@
-// Global arena framing for the big screen. Computes the camera fit from the
-// live snapshot's structural bodies so both houses and the central structure
-// stay inside the frame below the HUD and above the ground band on any aspect
-// ratio, while cam.zoom remains a relative multiplier on top of the fit.
+// Fixed original The Neighborhood camera framing for the big screen.
+//
+// Original camera model (Unity):
+//   Perspective FOV 50°, camera Z = position distance.
+//   POSITION_GLOBAL = -100 (1x), POSITION_FOLLOWING = -50 (2x),
+//   POSITION_TARGETING = -10 (10x).
+//   Visible world height H(z) = 2 * |z| * tan(25°).
+//   CameraBoundary size (200, 110) offset (0, 10).
+//
+// THE HOA keeps the original fixed landscape framing (16:9 width 165.798 world
+// units). Narrower/portrait viewports fit that full global width so both houses
+// stay on screen, with the ground line near the bottom of the frame.
 
 import { clamp, type ViewTransform } from "./render/common";
-import { hudTopInset, previewBannerBottom } from "./render/hud-layout";
+import { previewBannerBottom } from "./render/hud-layout";
 
 export const GROUND_Y = -41.8;
-export const SIDE_MARGIN_WORLD = 12;
-export const TOP_PAD_WORLD = 4;
-export const FALLBACK_BOUNDS: CameraBounds = { minX: -80, maxX: 80, minY: GROUND_Y, maxY: -18 };
 
-const FLAG_CRATE_NORMAL = 2;
-const FLAG_CRATE_HAZARD = 4;
-const FLAG_CART = 64;
-const FLAG_RAIL = 128;
+export const CAMERA_FOV_DEG = 50;
+const TAN_HALF_FOV = Math.tan((CAMERA_FOV_DEG * Math.PI) / 360);
+
+export const POSITION_GLOBAL = -100;
+export const POSITION_FOLLOWING = -50;
+export const POSITION_TARGETING = -10;
+
+export const SPEED_POS_NORMAL = 4;
+export const SPEED_POS_TARGETING = 10;
+export const SPEED_ZOOM_NORMAL = 6;
+export const SPEED_ZOOM_TARGETING = 10;
+
+export const GLOBAL_VISIBLE_HEIGHT = 2 * Math.abs(POSITION_GLOBAL) * TAN_HALF_FOV;
+export const GLOBAL_VISIBLE_WIDTH = (GLOBAL_VISIBLE_HEIGHT * 16) / 9;
+
+export const CAMERA_BOUNDARY_HALF_W = 100;
+export const CAMERA_BOUNDARY_HALF_H = 55;
+export const CAMERA_BOUNDARY_CENTER_X = 0;
+export const CAMERA_BOUNDARY_CENTER_Y = 10;
+
+export const GLOBAL_FALLBACK_GROUND_FRACTION = 0.94;
 
 export interface CameraBounds {
   minX: number;
@@ -23,6 +45,13 @@ export interface CameraBounds {
   maxY: number;
 }
 
+export const FALLBACK_BOUNDS: CameraBounds = {
+  minX: -80,
+  maxX: 80,
+  minY: GROUND_Y,
+  maxY: -18,
+};
+
 export interface CameraState {
   x: number;
   y: number;
@@ -30,68 +59,9 @@ export interface CameraState {
   mode?: string;
 }
 
-export function clampCameraZoom(zoom: number): number {
-  return clamp(Number.isFinite(zoom) ? zoom : 1, 0.35, 3);
-}
-
-/// Structural world bounds from snapshot body rows (id, x, y, angle, w, h,
-/// shape, mat, hpFrac, flags). Rig rails/cart and crates are skipped so moving
-/// hazards do not chatter the global frame; every renderable house and central
-/// block stays included.
-export function boundsFromSnapshotBodies(bodies: unknown): CameraBounds {
-  if (!Array.isArray(bodies)) return FALLBACK_BOUNDS;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let count = 0;
-  for (const row of bodies) {
-    if (!Array.isArray(row) || row.length < 10) continue;
-    const wx = Number(row[1]);
-    const wy = Number(row[2]);
-    const angle = (Number(row[3]) * Math.PI) / 180;
-    const w = Math.abs(Number(row[4]));
-    const h = Math.abs(Number(row[5]));
-    const shape = Math.round(Number(row[6]));
-    const flags = Math.round(Number(row[9]));
-    if (
-      !Number.isFinite(wx) ||
-      !Number.isFinite(wy) ||
-      !Number.isFinite(angle) ||
-      !Number.isFinite(w) ||
-      !Number.isFinite(h) ||
-      !Number.isFinite(shape) ||
-      !Number.isFinite(flags)
-    ) {
-      continue;
-    }
-    if ((flags & FLAG_CART) !== 0 || (flags & FLAG_RAIL) !== 0) continue;
-    if ((flags & (FLAG_CRATE_NORMAL | FLAG_CRATE_HAZARD)) !== 0) continue;
-    let ex: number;
-    let ey: number;
-    if (shape === 1) {
-      // Circular bodies store the radius in w (and mirror it into h).
-      ex = w;
-      ey = w;
-    } else {
-      const c = Math.abs(Math.cos(angle));
-      const s = Math.abs(Math.sin(angle));
-      ex = c * w * 0.5 + s * h * 0.5;
-      ey = s * w * 0.5 + c * h * 0.5;
-    }
-    minX = Math.min(minX, wx - ex);
-    maxX = Math.max(maxX, wx + ex);
-    minY = Math.min(minY, wy - ey);
-    maxY = Math.max(maxY, wy + ey);
-    count += 1;
-  }
-  if (count === 0) return FALLBACK_BOUNDS;
-  return {
-    minX: Math.max(-110, Math.min(-20, minX)),
-    maxX: Math.min(110, Math.max(20, maxX)),
-    minY: Math.min(GROUND_Y, minY),
-    maxY: Math.max(-24, Math.min(48, maxY)),
-  };
+export interface CameraCenter {
+  x: number;
+  y: number;
 }
 
 export interface GlobalFit {
@@ -99,58 +69,98 @@ export interface GlobalFit {
   groundScreenY: number;
   centerX: number;
   worldCenterX: number;
+  globalCamX: number;
+  globalCamY: number;
   minY: number;
   maxY: number;
 }
 
-export function computeGlobalFit(bounds: CameraBounds, cssW: number, cssH: number): GlobalFit {
+export function clampCameraZoom(zoom: number): number {
+  return clamp(Number.isFinite(zoom) ? zoom : 1, 0.35, 12);
+}
+
+/// Original landscape framing: fit height for aspect >= 16:9, otherwise fit
+/// the full 16:9 global width. Global camera target is (0, 0) clamped by the
+/// camera boundary; if the viewport is too tall for the boundary (portrait,
+/// 4:3), fall back to putting the ground line at 94% of the screen height.
+export function computeGlobalFit(cssW: number, cssH: number): GlobalFit {
   const w = Math.max(1, cssW);
   const h = Math.max(1, cssH);
-  const safeTop = hudTopInset(w, h);
-  const bottomReserve = clamp(h * 0.085, 26, 96);
-  const groundScreenY = Math.max(safeTop + 80, h - bottomReserve);
-  const usableH = Math.max(80, groundScreenY - safeTop);
-  const worldW = Math.max(1, bounds.maxX - bounds.minX + SIDE_MARGIN_WORLD * 2);
-  const worldH = Math.max(1, bounds.maxY - bounds.minY + TOP_PAD_WORLD);
-  const scale = Math.max(0.01, Math.min(w / worldW, usableH / worldH));
+  const aspect = w / h;
+  const scale = aspect >= 16 / 9 ? h / GLOBAL_VISIBLE_HEIGHT : w / GLOBAL_VISIBLE_WIDTH;
+  const visibleW = w / scale;
+  const visibleH = h / scale;
+  const halfW = visibleW / 2;
+  const halfH = visibleH / 2;
+  const xLo = CAMERA_BOUNDARY_CENTER_X - CAMERA_BOUNDARY_HALF_W + halfW;
+  const xHi = CAMERA_BOUNDARY_CENTER_X + CAMERA_BOUNDARY_HALF_W - halfW;
+  const yLo = CAMERA_BOUNDARY_CENTER_Y - CAMERA_BOUNDARY_HALF_H + halfH;
+  const yHi = CAMERA_BOUNDARY_CENTER_Y + CAMERA_BOUNDARY_HALF_H - halfH;
+  const globalCamX = xLo <= xHi ? clamp(0, xLo, xHi) : 0;
+  let globalCamY: number;
+  let groundScreenY: number;
+  if (yLo <= yHi) {
+    globalCamY = clamp(0, yLo, yHi);
+    groundScreenY = h / 2 + (globalCamY - GROUND_Y) * scale;
+  } else {
+    groundScreenY = h * GLOBAL_FALLBACK_GROUND_FRACTION;
+    globalCamY = GROUND_Y + (groundScreenY - h / 2) / scale;
+  }
   return {
     scale,
     groundScreenY,
     centerX: w / 2,
-    worldCenterX: (bounds.minX + bounds.maxX) / 2,
-    minY: bounds.minY,
-    maxY: bounds.maxY,
+    worldCenterX: 0,
+    globalCamX,
+    globalCamY,
+    minY: globalCamY - visibleH / 2,
+    maxY: globalCamY + visibleH / 2,
   };
 }
 
-/// Builds the world->screen transform for the current snapshot camera mode.
-/// Global frames fit the arena bounds. Aim/blast/follow/storm keep the same
-/// arena-derived ground baseline and base scale times cam.zoom: horizontal pan
-/// follows cam.x and world objects above the ground zoom, while the ground line
-/// stays anchored at computeGlobalFit(bounds).groundScreenY so the background
-/// and ground art never jump vertically during flight or zoom changes.
+/// Clamp a camera center to the original CameraBoundary (200x110 at (0,10))
+/// after accounting for the visible world half-extents at the current zoom.
+/// On viewports larger than the boundary on an axis the original clamp has no
+/// valid range; leave that axis unclamped so follow/target/portrait framing
+/// still tracks its subject.
+export function clampCameraCenter(
+  x: number,
+  y: number,
+  zoom: number,
+  cssW: number,
+  cssH: number,
+): CameraCenter {
+  const w = Math.max(1, cssW);
+  const h = Math.max(1, cssH);
+  const fit = computeGlobalFit(w, h);
+  const scale = fit.scale * clampCameraZoom(zoom);
+  const halfW = w / (2 * scale);
+  const halfH = h / (2 * scale);
+  const xLo = CAMERA_BOUNDARY_CENTER_X - CAMERA_BOUNDARY_HALF_W + halfW;
+  const xHi = CAMERA_BOUNDARY_CENTER_X + CAMERA_BOUNDARY_HALF_W - halfW;
+  const yLo = CAMERA_BOUNDARY_CENTER_Y - CAMERA_BOUNDARY_HALF_H + halfH;
+  const yHi = CAMERA_BOUNDARY_CENTER_Y + CAMERA_BOUNDARY_HALF_H - halfH;
+  return {
+    x: xLo <= xHi ? clamp(x, xLo, xHi) : x,
+    y: yLo <= yHi ? clamp(y, yLo, yHi) : y,
+  };
+}
+
+/// World -> screen transform about the screen center. No ground anchoring:
+/// the world (ground, scenery, houses, bullets) pans and zooms together.
 export function makeSceneTransform(
   cssW: number,
   cssH: number,
   cam: CameraState,
-  bounds: CameraBounds,
+  _bounds?: CameraBounds,
 ): ViewTransform {
-  const fit = computeGlobalFit(bounds, cssW, cssH);
+  const w = Math.max(1, cssW);
+  const h = Math.max(1, cssH);
+  const fit = computeGlobalFit(w, h);
   const zoom = clampCameraZoom(cam.zoom);
   const scale = fit.scale * zoom;
-  const globalMode = !cam.mode || cam.mode === "global";
-  // Anchor the world ground line (GROUND_Y) to the global fit baseline in every
-  // mode so the ground art never drifts when bounds extents or zoom change.
-  const anchoredOy = fit.groundScreenY + GROUND_Y * scale;
-  let ox: number;
-  let oy: number;
-  if (globalMode) {
-    ox = fit.centerX - fit.worldCenterX * scale;
-    oy = anchoredOy;
-  } else {
-    ox = cssW / 2 - cam.x * scale;
-    oy = anchoredOy;
-  }
+  const ox = w / 2 - cam.x * scale;
+  const oy = h / 2 + cam.y * scale;
   const view: ViewTransform = {
     scale,
     ox,
@@ -158,6 +168,21 @@ export function makeSceneTransform(
     sx: (wx) => view.ox + wx * view.scale,
     sy: (wy) => view.oy - wy * view.scale,
     wx: (sx) => (sx - view.ox) / view.scale,
+    wy: (sy) => (view.oy - sy) / view.scale,
+  };
+  return view;
+}
+
+/// Horizontally mirror a scene transform about screen center for round side swaps.
+export function mirrorSceneTransform(t: ViewTransform, cssW: number): ViewTransform {
+  const ox = Math.max(1, cssW) - t.ox;
+  const view: ViewTransform = {
+    scale: t.scale,
+    ox,
+    oy: t.oy,
+    sx: (wx) => view.ox - wx * view.scale,
+    sy: (wy) => view.oy - wy * view.scale,
+    wx: (sx) => (view.ox - sx) / view.scale,
     wy: (sy) => (view.oy - sy) / view.scale,
   };
   return view;

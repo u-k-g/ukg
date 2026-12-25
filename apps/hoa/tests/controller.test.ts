@@ -25,6 +25,7 @@ import {
   resetKamikaze,
   tapKamikaze,
   toggleWeaponSelection,
+  triggerCue,
 } from "../src/controller-core";
 import { hasFinderPatterns, makeQrMatrix } from "../src/qr";
 import { getTeamParam } from "../src/net";
@@ -105,8 +106,10 @@ test("all viewIds apply and map to displayed views", () => {
     "structures",
     "yourturn",
     "trigger",
+    "waiting",
     "mateturn",
     "enemyturn",
+    "spectator",
     "roundended",
     "gameended",
     "menu",
@@ -440,4 +443,24 @@ test("team deep-link query parsing accepts 0/white and 1/red", () => {
   assert.equal(getTeamParam("?team=red"), 1);
   assert.equal(getTeamParam("?team=2"), null);
   assert.equal(getTeamParam(""), null);
+});
+
+test("trigger cues stay short for tap weapons", () => {
+  assert.equal(triggerCue("skyrocket"), "Straighten");
+  assert.equal(triggerCue("triples"), "Split");
+  assert.equal(triggerCue("granola"), "Burst");
+  assert.equal(triggerCue("squirrel"), "Hop");
+  assert.equal(triggerCue("drone"), "Drop");
+  assert.equal(triggerCue("flamingo"), "Now");
+});
+
+test("spectator and waiting views map to terse controller screens", () => {
+  let s = applyServerMessage(createControllerState("HOME"), {
+    t: "view",
+    view: "spectator",
+    team: -1,
+  });
+  assert.equal(displayedView(s), "spectator");
+  s = applyServerMessage(s, { t: "view", view: "waiting", team: 0 });
+  assert.equal(displayedView(s), "waiting");
 });

@@ -53,18 +53,13 @@ pub struct Body {
     pub team: i64 = -1
     pub sleeping: bool = false
     pub sleepTicks: u32 = 0
+    pub projectileCollide: bool = false
+    pub pierceUid: u32 = 0
 }
 
 /// True for solid structure bodies (blocks, fences, bounce bars, rig carts).
 pub fn is_structure_body(b: Body) -> bool {
     b.role == ROLE_BLOCK || b.role == ROLE_FENCE || b.role == ROLE_BOUNCE || b.role == ROLE_CART
-}
-
-/// True when a projectile on projTeam passes through b (own-team structure).
-pub fn projectile_passes_own_structure(projTeam: i64, b: Body) -> bool {
-    if projTeam < 0i64 { return false }
-    if b.team != projTeam { return false }
-    is_structure_body(b)
 }
 
 @derive(Copy, Eq, Show)
@@ -371,7 +366,6 @@ priv fn wake_from(mut w: World, startIdx: u64) {
     w.staticGridDirty = true
     let qStart = w.activeIdxs.len()
     w.bodies[startIdx].sleeping = false
-    w.bodies[startIdx].sleepTicks = 0u32
     w.isActive[startIdx] = 1u8
     w.activeIdxs.push(startIdx)
     let q = qStart
@@ -385,8 +379,9 @@ priv fn wake_from(mut w: World, startIdx: u64) {
             for k in 0..deg {
                 let nb = w.adj[u][k]
                 if w.isActive[nb] == 0u8 && w.bodies[nb].alive && !w.bodies[nb].kinematic {
+                    // Keep the accumulated quiet timer so touching islands can
+                    // re-sleep together instead of waking each other in a loop.
                     w.bodies[nb].sleeping = false
-                    w.bodies[nb].sleepTicks = 0u32
                     w.isActive[nb] = 1u8
                     w.activeIdxs.push(nb)
                 }
@@ -877,9 +872,11 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
     if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE {
         let proj = if a.role == ROLE_PROJECTILE { a } else { b }
         let other = if a.role == ROLE_PROJECTILE { b } else { a }
-        if other.role == ROLE_PROJECTILE { return false }
+        if other.role == ROLE_PROJECTILE {
+            // Only projectile pairs marked as colliding (triple-cannon minis) interact.
+            return proj.projectileCollide && other.projectileCollide
+        }
         if other.role == ROLE_CHAR { return false }
-        if projectile_passes_own_structure(proj.team, other) { return false }
         return true
     }
     let la = w.adj[ia].len()
@@ -945,12 +942,10 @@ fn solve_joint_once(mut w: World, ji: u64, invH: f64) {
     if (a.kinematic || a.sleeping) && (b.kinematic || b.sleeping) { return }
     if !a.kinematic && a.sleeping {
         a.sleeping = false
-        a.sleepTicks = 0u32
         wake_from(mut w, j.a)
     }
     if !b.kinematic && b.sleeping {
         b.sleeping = false
-        b.sleepTicks = 0u32
         wake_from(mut w, j.b)
     }
     let wa = a.invMass
@@ -1177,7 +1172,6 @@ pub fn World.step(mut w: World, dt: f64) {
                 let nb = w.adj[u][k]
                 if w.isActive[nb] == 0u8 && w.bodies[nb].alive && !w.bodies[nb].kinematic {
                     w.bodies[nb].sleeping = false
-                    w.bodies[nb].sleepTicks = 0u32
                     w.isActive[nb] = 1u8
                     w.activeIdxs.push(nb)
                     w.staticGridDirty = true
@@ -1449,8 +1443,11 @@ pub fn World.step(mut w: World, dt: f64) {
             structMoved = true
         }
         if !b.kinematic && !anyBroke && b.role != ROLE_PROJECTILE {
+            // Jointed structures can spike intra-step linear/angular velocity while
+            // barely moving; use net displacement/rotation as the sleep signal
+            // instead of tight instantaneous velocity gates.
             let sp2 = b.vx * b.vx + b.vy * b.vy
-            if sp2 < 0.09 && b.angVel.abs() < 0.15 && moved2 < 0.0001 && da < 0.008 {
+            if sp2 < 4.0 && b.angVel.abs() < 4.0 && moved2 < 0.0001 && da < 0.008 {
                 if b.sleepTicks < 100u32 { b.sleepTicks += 1u32 }
                 if b.sleepTicks >= 15u32 { w.canSleep[i] = 1u8 }
             } else {

@@ -101,3 +101,45 @@ export function previewBannerBottom(width: number, height: number): number {
   const k = clampNum(Math.min(width / 1920, height / 1080), 0.58, 1.3);
   return clampNum(104 * k, 60, 126);
 }
+
+export interface CompactPipBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  k: number;
+}
+
+/** Compact HUD PiP placement: active team's side below the HUD cards. */
+export function compactPipBox(
+  w: number,
+  h: number,
+  hudBottom: number,
+  activeTeam: number,
+  sidesFlipped: boolean,
+  hasBanner: boolean,
+  bannerSub: boolean,
+  hasCallout: boolean,
+  hasTutorial: boolean,
+): CompactPipBox {
+  const width = clampNum(Math.min(w * 0.26, h * 0.22), 92, 132);
+  const height = Math.round(width * 0.6);
+  const margin = clampNum(w * 0.02, 6, 10);
+  const whiteLeft = !sidesFlipped;
+  const left = activeTeam === 0 ? whiteLeft : !whiteLeft;
+  const x = left ? margin : Math.max(margin, w - width - margin);
+  let y = hudBottom + 8;
+  if (hasBanner) {
+    y = hudBottom + 10 + (bannerSub ? 88 : 68);
+  }
+  if (hasCallout) {
+    const calloutBottom = hasBanner
+      ? hudBottom + 10 + (bannerSub ? 86 : 66) + 8 + 30
+      : hudBottom + 10 + 30;
+    y = Math.max(y, calloutBottom + 8);
+  } else if (!hasBanner && hasTutorial) {
+    y = Math.max(y, hudBottom + 10 + 52 + 8);
+  }
+  const k = clampNum(Math.min(w / 1920, h / 1080), 0.58, 1.3);
+  return { x, y, width, height, k };
+}

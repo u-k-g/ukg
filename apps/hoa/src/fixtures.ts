@@ -409,6 +409,7 @@ function baseSnapshot(overrides: Partial<SnapshotMsg> = {}): SnapshotMsg {
     teams: [
       {
         team: 0,
+        playerName: "Alex",
         layout: "split-level",
         aliveCount: 5,
         chars: [
@@ -422,6 +423,7 @@ function baseSnapshot(overrides: Partial<SnapshotMsg> = {}): SnapshotMsg {
       },
       {
         team: 1,
+        playerName: "Sam",
         layout: "condo-tower",
         aliveCount: 4,
         chars: [
@@ -511,6 +513,33 @@ export function fixtureSnapshot(kind: string): SnapshotMsg {
       ["skyrocket_fire", 0.8, 1.0],
       ["skyrocket_loop", 0.5, 1.0],
     ];
+    return s;
+  }
+  if (kind === "round2") {
+    const aim2 = { visible: true, x: 27.2, y: -39.85, angle: 135, power: 0.72 };
+    const s = baseSnapshot({
+      phase: "aim",
+      round: 2,
+      sidesFlipped: true,
+      activeTeam: 1,
+      activePlayerName: "Sam",
+      activeCharId: "mort",
+      weaponId: "boulder",
+      weaponName: "Mulch Boulder",
+      timer: 19.5,
+      banner: { title: "SAM'S TURN", sub: "", kind: "turn" },
+      activeAim: aim2,
+      traj: computeTraj(aim2.x, aim2.y, aim2.angle, aim2.power),
+    });
+    s.teams![0]!.chars = s.teams![0]!.chars.map((c) => ({ ...c, active: false }));
+    s.teams![1]!.chars = s.teams![1]!.chars.map((c, i) => ({ ...c, active: i === 0 && c.alive }));
+    s.chars = s.chars?.map((c) => {
+      const team = Number(c[6]);
+      const active = team === 1 && c[0] === 7 ? 1 : 0;
+      const row = [...c];
+      row[7] = active;
+      return row;
+    });
     return s;
   }
   if (kind === "roundEnd") {
@@ -695,7 +724,7 @@ function view(partial: Partial<ViewMsg> & { view: ViewMsg["view"] }): ViewMsg {
     team: 0,
     weaponId: "flamingo",
     weaponName: "Flamingo Fling",
-    weaponDesc: "Bounces four times",
+    weaponDesc: "Bounces, pops on 4th hit",
     canKamikaze: false,
     timer: 18,
     scoreA: 0,
@@ -735,7 +764,7 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "yourturn",
           weaponId: "flamingo",
           weaponName: "Flamingo Fling",
-          weaponDesc: "Bounces four times",
+          weaponDesc: "Bounces, pops on 4th hit",
           canKamikaze: true,
           timer: 18,
           scoreA: 1,
@@ -749,14 +778,27 @@ export function fixtureControllerMessages(kind: string): ServerMsg[] {
           view: "trigger",
           weaponId: "skyrocket",
           weaponName: "Skyrocket Loop",
-          weaponDesc: "Straight, then loops",
+          weaponDesc: "Loops, tap to straighten",
           timer: 9,
           scoreA: 1,
           scoreB: 1,
         }),
       ];
+    case "waiting":
+      return [
+        ...base,
+        view({
+          view: "waiting",
+          timer: 14,
+          scoreA: 1,
+          scoreB: 0,
+          weaponDesc: "Loops, tap to straighten",
+        }),
+      ];
     case "mateturn":
       return [...base, view({ view: "mateturn", timer: 14, scoreA: 1, scoreB: 0 })];
+    case "spectator":
+      return [...base, view({ view: "spectator", team: -1, timer: 12, scoreA: 0, scoreB: 1 })];
     case "enemyturn":
       return [...base, view({ view: "enemyturn", team: 1, timer: 12, scoreA: 0, scoreB: 1 })];
     case "roundEnd":
@@ -820,6 +862,11 @@ export function fixtureScreenMessages(kind: string): ServerMsg[] {
       return [{ ...lobby, phase: "playing", canStart: false }, fixtureSnapshot("hazard")];
     case "banner":
       return [{ ...lobby, phase: "playing", canStart: false }, fixtureSnapshot("banner")];
+    case "round2":
+      return [
+        { ...lobby, phase: "playing", canStart: false, scoreA: 1, scoreB: 0 },
+        fixtureSnapshot("round2"),
+      ];
     case "gameEnd":
       return [{ ...lobby, phase: "matchEnd", scoreA: 3, scoreB: 1 }, fixtureSnapshot("gameEnd")];
     case "ingame":

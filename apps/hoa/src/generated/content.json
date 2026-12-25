@@ -89,52 +89,52 @@
     "flamingo": {
       "id": "flamingo",
       "name": "Flamingo Fling",
-      "desc": "Bouncy flamingo"
+      "desc": "Bounces, pops on 4th hit"
     },
     "leafblower": {
       "id": "leafblower",
       "name": "Leaf Blower Blast",
-      "desc": "Blast pod"
+      "desc": "Blast pod explodes on impact"
     },
     "boulder": {
       "id": "boulder",
       "name": "Mulch Boulder",
-      "desc": "Heavy boulder"
+      "desc": "Heavy boulder, smashes blocks"
     },
     "citation": {
       "id": "citation",
       "name": "Violation Notice",
-      "desc": "Piercing dart"
+      "desc": "Pierces walls"
     },
     "skyrocket": {
       "id": "skyrocket",
       "name": "Skyrocket Loop",
-      "desc": "Looping rocket"
+      "desc": "Loops, tap to straighten"
     },
     "triples": {
       "id": "triples",
       "name": "Triple Sprinkler",
-      "desc": "Split triple"
+      "desc": "Tap to split x3"
     },
     "granola": {
       "id": "granola",
       "name": "Granola Cluster",
-      "desc": "Burst granola"
+      "desc": "Tap to burst"
     },
     "squirrel": {
       "id": "squirrel",
       "name": "Angry Squirrel",
-      "desc": "Hopping squirrel"
+      "desc": "Tap to hop x3"
     },
     "drone": {
       "id": "drone",
       "name": "Nosey Drone",
-      "desc": "Bomb drone"
+      "desc": "Hover, tap to drop x5"
     },
     "selflaunch": {
       "id": "selflaunch",
       "name": "Lawn Chair Launch",
-      "desc": "Self launch"
+      "desc": "Launch yourself"
     }
   },
   "materials": [

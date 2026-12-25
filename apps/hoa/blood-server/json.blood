@@ -210,20 +210,25 @@ pub fn Game.controller_view_id(g: Game, playerId: str) -> str {
     if g.phase == PHASE_MATCH_END { return "gameended" }
     // playing
     if team < 0 {
-        return "enemyturn"
+        return "spectator"
     }
     let activeTeamI = g.activeTeam.to_i64()
     if team != activeTeamI {
         return "enemyturn"
     }
     if g.subphase == SUB_COUNTDOWN {
-        return "yourturn"
+        if playerId == g.activePlayerId { return "yourturn" }
+        return "mateturn"
+    }
+    if g.subphase == SUB_AIM {
+        if playerId == g.activePlayerId { return "yourturn" }
+        return "mateturn"
     }
     if playerId == g.activePlayerId {
         if g.subphase == SUB_FLIGHT && g.actionable_bullet() >= 0 {
             return "trigger"
         }
-        return "yourturn"
+        return "waiting"
     }
     "mateturn"
 }
@@ -297,55 +302,6 @@ pub fn Game.controller_hud_json(g: Game) -> str {
 // World snapshot JSON (drains pending fx & sounds)
 // ---------------------------------------------------------------------------
 
-/// One open-space ballistics substep matching physics.blood (gravity then drag then position).
-priv fn traj_integrate(vx0: f64, vy0: f64, x0: f64, y0: f64, h: f64, geff: f64, drag: f64) -> (f64, f64, f64, f64) {
-    let vx = vx0
-    let vy = vy0
-    let x = x0
-    let y = y0
-    vy -= geff * h
-    if drag > 0.0 {
-        let f = 1.0 / (1.0 + drag * h)
-        vx *= f
-        vy *= f
-    }
-    x += vx * h
-    y += vy * h
-    (vx, vy, x, y)
-}
-
-/// True when the segment from (x0,y0) to (x1,y1) enters a blocking structure body
-/// that this projectile team cannot pass through (own-team structures are ignored).
-priv fn traj_hits_block(g: Game, team: i64, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
-    let dx = x1 - x0
-    let dy = y1 - y0
-    let len = (dx * dx + dy * dy).sqrt()
-    let minX = (if x0 < x1 { x0 } else { x1 }) - 0.02
-    let maxX = (if x0 > x1 { x0 } else { x1 }) + 0.02
-    let minY = (if y0 < y1 { y0 } else { y1 }) - 0.02
-    let maxY = (if y0 > y1 { y0 } else { y1 }) + 0.02
-    let invLen = if len > 1e-9 { 1.0 / len } else { 0.0 }
-    let ux = dx * invLen
-    let uy = dy * invLen
-    for i in 0..g.world.bodies.len() {
-        let ob = g.world.bodies[i]
-        if !ob.alive || ob.sensor { continue }
-        if !is_structure_body(ob) { continue }
-        if projectile_passes_own_structure(team, ob) { continue }
-        let br = if ob.shape == SHAPE_CIRCLE { ob.w } else { 0.5 * (ob.w + ob.h) }
-        if ob.x + br < minX || ob.x - br > maxX || ob.y + br < minY || ob.y - br > maxY {
-            continue
-        }
-        if len > 1e-9 {
-            let t = ray_vs_body(x0, y0, ux, uy, len, ob)
-            if t >= 0.0 { return true }
-        } else if circle_overlaps_body(x1, y1, 0.01, ob) {
-            return true
-        }
-    }
-    false
-}
-
 pub fn Game.snapshot_json(mut g: Game) -> str {
     let fxRows = std.mem.take(mut g.fx)
     let sndRows = std.mem.take(mut g.sounds)
@@ -388,7 +344,8 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.num(g.timer, 2u64)
     b.raw(",\"countdown\":")
     b.num(g.countdown, 2u64)
-    b.raw(",\"sidesFlipped\":false")
+    b.raw(",\"sidesFlipped\":")
+    b.bool(g.sides_flipped())
     b.raw(",\"paused\":")
     b.bool(g.paused)
     b.raw(",\"passPlay\":")
@@ -428,6 +385,8 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
         let lay = if t < g.teamLayouts.len() { g.teamLayouts[t].clone() } else { "" }
         b.raw("{\"team\":")
         b.uint(t)
+        b.raw(",\"playerName\":")
+        b.str(g.team_player_name(t))
         b.raw(",\"layout\":")
         b.str(lay)
         b.raw(",\"aliveCount\":")
@@ -453,38 +412,59 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     let camY: f64 = -14.0
     let camZoom: f64 = 1.0
     let camPip: bool = false
-    if playing && g.subphase == SUB_AIM {
-        // Full-battlefield overview while aiming; PiP still tracks the shooter.
-        camMode = "global"
-        camX = 0.0
-        camY = -14.0
-        camZoom = 1.0
-        camPip = true
-    } else if g.blastTimer > 0.0 {
-        camMode = "blast"
-        camX = g.blastX
-        camY = g.blastY
-        camZoom = g.blastZoom
-    } else if playing && g.storm_active() {
-        camMode = "blast"
-        camX = 0.0
-        camY = 12.0
-        camZoom = 0.85
-    } else if playing && g.bullets.len() > 0u64 {
-        let tb = g.world.get(g.bullets[0].bid)
-        if tb.alive {
-            camMode = "follow"
-            camX = tb.x
-            camY = tb.y
+    if playing {
+        if g.subphase == SUB_AIM {
+            if !g.aimStarted && !g.storm_active() {
+                let ch = g.teams[g.activeTeam].chars[g.activeChar]
+                let def = character_def(ch.charIndex)
+                let cb = g.world.get(ch.bid)
+                camMode = "target"
+                camX = cb.x
+                camY = cb.y - def.height * 0.5 + 3.25
+                camZoom = 10.0
+                camPip = false
+            } else {
+                camMode = "global"
+                camX = 0.0
+                camY = -14.0
+                camZoom = 1.0
+                camPip = g.aimStarted
+            }
+        } else if g.storm_active() {
+            camMode = "global"
+            camX = 0.0
+            camY = -14.0
             camZoom = 1.0
+            camPip = g.aimStarted
+        } else if g.blastTimer > 0.0 && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) {
+            camMode = "blast"
+            camX = g.blastX
+            camY = g.blastY
+            camZoom = if g.blastKeepFar { 1.0 } else { 2.0 }
+            camPip = g.aimStarted
+        } else if g.subphase == SUB_FLIGHT {
+            let ti = g.tracked_bullet()
+            if ti >= 0 {
+                let bu = g.bullets[ti.to_u64()]
+                let tb = g.world.get(bu.bid)
+                camMode = "follow"
+                camX = tb.x
+                camY = tb.y
+                camZoom = if keep_camera_far_kind(bu.kind) { 1.0 } else { 2.0 }
+            } else {
+                camMode = "global"
+                camX = 0.0
+                camY = -14.0
+                camZoom = 1.0
+            }
+            camPip = g.aimStarted
+        } else {
+            camMode = "global"
+            camX = 0.0
+            camY = -14.0
+            camZoom = 1.0
+            camPip = g.aimStarted
         }
-    }
-    if playing && g.subphase == SUB_AIM && g.blastTimer > 0.0 {
-        camMode = "blast"
-        camX = g.blastX
-        camY = g.blastY
-        camZoom = g.blastZoom
-        camPip = true
     }
     let shake = if g.camShakeTime > 0.0 && g.camShakeDur > 0.0 { g.camShakeMag * (g.camShakeTime / g.camShakeDur) } else { 0.0 }
     b.raw(",\"cam\":{\"mode\":")
@@ -512,9 +492,9 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.raw(",\"y\":")
     b.num(aimY, 2u64)
     b.raw(",\"angle\":")
-    b.num(g.aimAngle, 2u64)
+    b.num(if aimVisible { g.aimAngle } else { 0.0 }, 2u64)
     b.raw(",\"power\":")
-    b.num(g.aimPower, 3u64)
+    b.num(if aimVisible { g.aimPower } else { 0.0 }, 3u64)
     b.ch('}')
     b.raw(",\"traj\":[")
     if aimVisible {
@@ -537,58 +517,38 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
             let angR = deg_to_rad(g.aimAngle)
             let dirx = angR.cos()
             let diry = angR.sin()
-            let team = g.activeTeam.to_i64()
-            let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset, team)
+            let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset)
             let x = lp.0
             let y = lp.1
             let spd = weapon_speed(awd, g.aimPower)
             let vx = dirx * spd
-            let vy = diry * spd
+            let vy0 = diry * spd
+            let vy = vy0
             let geff = 9.81 * abd.gravityScale
-            let drag = abd.linDrag
             let n = awd.dots
             let dtp = awd.predTime / n.to_f64()
             let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
             let fullSteps = (dtp / hsub).floor().to_u64()
             let rem = dtp - fullSteps.to_f64() * hsub
-            let firstDot = true
-            let stopped = false
-            for _ in 1..=n {
-                if stopped { break }
-                let prevX = x
-                let prevY = y
+            for i in 1..=n {
                 for _s in 0..fullSteps {
-                    let res = traj_integrate(vx, vy, x, y, hsub, geff, drag)
-                    vx = res.0
-                    vy = res.1
-                    x = res.2
-                    y = res.3
+                    vy -= geff * hsub
+                    x += vx * hsub
+                    y += vy * hsub
                 }
                 if rem > 1e-9 {
-                    let res2 = traj_integrate(vx, vy, x, y, rem, geff, drag)
-                    vx = res2.0
-                    vy = res2.1
-                    x = res2.2
-                    y = res2.3
+                    vy -= geff * rem
+                    x += vx * rem
+                    y += vy * rem
                 }
-                if y < ROOT_Y || x.abs() > OUT_OF_BOUNDS_X {
-                    stopped = true
-                    break
-                }
-                if traj_hits_block(g, team, prevX, prevY, x, y) {
-                    stopped = true
-                    break
-                }
-                if !firstDot { tb.ch(',') }
-                firstDot = false
+                if i > 1u64 { tb.ch(',') }
                 tb.ch('[')
                 tb.num(x, 3u64)
                 tb.ch(',')
                 tb.num(y, 3u64)
                 tb.ch(']')
             }
-            let _ = stopped
-            let _ = firstDot
+            let _ = vy0
             g.trajCacheValid = true
             g.trajCacheTeam = g.activeTeam
             g.trajCacheChar = g.activeChar
@@ -772,8 +732,12 @@ pub fn Game.apply_aim_input(mut g: Game, distance: f64, degree: f64, cancelled: 
         return false
     }
     if distance > 0.0 {
+        g.aimStarted = true
+        g.aimVisible = true
         let ratio = clampf(distance / 340.0, lo, 1.0)
-        g.aimAngle = wrap360(degree)
+        let deg = wrap360(degree)
+        if g.sides_flipped() { deg = wrap360(180.0 - deg) }
+        g.aimAngle = deg
         g.aimPower = ratio
     }
     if !touch {

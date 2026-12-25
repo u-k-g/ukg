@@ -51,12 +51,17 @@ import { applyGlitchSlices, paintAllBloodDrops } from "./render/blood";
 import { drawQrToCanvas } from "./qr";
 import { AimThrottle, angleDelta, computeAim } from "./aim-core";
 import {
-  FALLBACK_BOUNDS,
   GROUND_Y,
-  boundsFromSnapshotBodies,
+  SPEED_POS_NORMAL,
+  SPEED_POS_TARGETING,
+  SPEED_ZOOM_NORMAL,
+  SPEED_ZOOM_TARGETING,
+  clampCameraCenter,
   clampCameraZoom,
+  computeGlobalFit,
   makePreviewTransform,
   makeSceneTransform,
+  mirrorSceneTransform,
 } from "./camera";
 import {
   PreviewLoader,
@@ -147,7 +152,6 @@ let time = 0;
 let lastFrameTs = performance.now();
 let cam = { x: 0, y: -14, zoom: 1 };
 let camInit = false;
-let shake = 0;
 let localDrag: LocalDrag | null = null;
 type TapRipple = { x: number; y: number; life: number; maxLife: number };
 let tapRipples: TapRipple[] = [];
@@ -156,6 +160,10 @@ let endOverlayKey = "";
 let menuOpen = false;
 let debugGroundY = 0;
 let debugHorizonY = 0;
+let debugCam = { x: 0, y: -14, zoom: 1 };
+let debugCamMode = "global";
+let debugScale = 1;
+let debugPip = false;
 const weaponCalloutState = createWeaponCalloutState();
 let lastWeaponCallout: WeaponCalloutFrame = {
   visible: false,
@@ -250,8 +258,12 @@ if (hostSession && typeof window !== "undefined") {
     lobby: () => lobby,
     send: (msg: Record<string, unknown>) => hostSession.sendLocal(msg),
     screenDebug: () => ({
+      cam: { ...debugCam },
+      mode: debugCamMode,
+      scale: debugScale,
       groundY: debugGroundY,
       horizonY: debugHorizonY,
+      pip: debugPip,
       weaponCallout: { ...lastWeaponCallout },
     }),
     takeOver: () => hostSession.takeOver(),
@@ -271,8 +283,6 @@ let prevEndHidden: boolean | null = null;
 let prevPauseBtnHidden: boolean | null = null;
 let prevPauseBtnPressed: string | null = null;
 let prevPauseOverlayHidden: boolean | null = null;
-let lastBoundsBodiesRef: unknown = null;
-let cachedBounds = FALLBACK_BOUNDS;
 let cachedCanvasRect: DOMRect | null = null;
 
 function invalidateCanvasRect(): void {
@@ -475,10 +485,6 @@ function applySnapshot(msg: SnapshotMsg): void {
   }
   if (Array.isArray(msg.sounds) && msg.sounds.length > 0) {
     audio.playSoundArray(msg.sounds);
-  }
-  const camMsg = msg.cam;
-  if (camMsg && Number.isFinite(Number(camMsg.shake))) {
-    shake = Math.max(shake, clamp(Number(camMsg.shake), 0, 2));
   }
   updateBullets(msg.bullets ?? [], now);
 }
@@ -1357,71 +1363,84 @@ function resizeCanvas(): { cssW: number; cssH: number } {
 
 function renderFrame(nowMs: number, dt: number): void {
   const { cssW, cssH } = resizeCanvas();
-  // Camera smoothing.
-  const targetX = snap?.cam ? num(snap.cam.x, 0) : 0;
-  const targetY = snap?.cam ? num(snap.cam.y, -14) : -14;
-  const targetZoom = snap?.cam ? clampCameraZoom(num(snap.cam.zoom, 1)) : 1;
-  if (!camInit) {
-    cam = { x: targetX, y: targetY, zoom: targetZoom };
-    camInit = true;
-  } else {
-    const k = 1 - Math.exp(-dt * 4.2);
-    cam.x += (targetX - cam.x) * k;
-    cam.y += (targetY - cam.y) * k;
-    cam.zoom += (targetZoom - cam.zoom) * k;
-  }
-  shake = Math.max(0, shake - dt * 3.0);
-  const blood = bloodMode;
-  const shakeScale = blood && reducedMotion ? 0 : 1;
-  const shakeX = Math.sin(time * 68) * shake * 11 * shakeScale;
-  const shakeY = Math.cos(time * 55) * shake * 8 * shakeScale;
+  const fit = computeGlobalFit(cssW, cssH);
   const previewActive = Boolean(lobby && lobby.phase === "lobby" && lobby.previewSlot);
   const lobbyOnly = Boolean(lobby && lobby.phase === "lobby" && !previewActive);
-  let bounds = FALLBACK_BOUNDS;
-  if (!previewActive) {
-    const snapBodies = snap?.bodies;
-    if (snapBodies !== lastBoundsBodiesRef) {
-      lastBoundsBodiesRef = snapBodies;
-      cachedBounds = boundsFromSnapshotBodies(snapBodies);
-    }
-    bounds = cachedBounds;
+  const camMode = previewActive ? "global" : String(snap?.cam?.mode ?? "global");
+  const serverCam = snap?.cam;
+  const targetX = serverCam ? num(serverCam.x, 0) : 0;
+  const targetY = serverCam ? num(serverCam.y, -14) : -14;
+  const targetZoom = serverCam ? clampCameraZoom(num(serverCam.zoom, 1)) : 1;
+  const targeting = camMode === "target";
+  const followMode = camMode === "follow" || camMode === "blast";
+  // Target/follow/blast use the server camera target; global/storm/preview use
+  // the original fixed global overview (0, globalCamY) clamped by the boundary.
+  const desiredX = targeting || followMode ? targetX : 0;
+  const desiredY = targeting || followMode ? targetY : fit.globalCamY;
+  const posSpeed = targeting ? SPEED_POS_TARGETING : SPEED_POS_NORMAL;
+  const zoomSpeed = targeting ? SPEED_ZOOM_TARGETING : SPEED_ZOOM_NORMAL;
+  if (!camInit) {
+    cam = { x: desiredX, y: desiredY, zoom: targetZoom };
+    camInit = true;
+  } else {
+    const posK = clamp(dt * posSpeed, 0, 1);
+    const zoomK = clamp(dt * zoomSpeed, 0, 1);
+    cam.x += (desiredX - cam.x) * posK;
+    cam.y += (desiredY - cam.y) * posK;
+    cam.zoom += (targetZoom - cam.zoom) * zoomK;
   }
-  const t = makeSceneTransform(
-    cssW,
-    cssH,
-    {
-      x: cam.x,
-      y: cam.y,
-      zoom: cam.zoom,
-      mode: previewActive ? "global" : String(snap?.cam?.mode ?? "global"),
-    },
-    bounds,
-  );
-  // Report the unshaken anchored ground baseline for camera-stability tests.
-  const anchoredHorizonY = t.sy(GROUND_Y);
-  debugGroundY = anchoredHorizonY;
-  debugHorizonY = anchoredHorizonY;
+  const clampedCenter = clampCameraCenter(cam.x, cam.y, cam.zoom, cssW, cssH);
+  cam.x = clampedCenter.x;
+  cam.y = clampedCenter.y;
+
+  const blood = bloodMode;
+  const t = makeSceneTransform(cssW, cssH, {
+    x: cam.x,
+    y: cam.y,
+    zoom: cam.zoom,
+    mode: camMode,
+  });
+  // Unshaken debug values for camera-stability tests.
+  const unshakenGroundY = t.sy(GROUND_Y);
+  debugGroundY = unshakenGroundY;
+  debugHorizonY = unshakenGroundY;
+  debugCam = { x: cam.x, y: cam.y, zoom: cam.zoom };
+  debugCamMode = camMode;
+  debugScale = t.scale;
+  debugPip = Boolean(snap?.cam?.pip);
+
+  // Server-decayed shake in world units, applied around the camera center.
+  const shakeAmp = serverCam ? clamp(num(serverCam.shake, 0), 0, 2) : 0;
+  const shakeScale = blood && reducedMotion ? 0 : 1;
+  const shakeX = Math.sin(time * 68) * shakeAmp * shakeScale * t.scale;
+  const shakeY = Math.cos(time * 55) * shakeAmp * shakeScale * t.scale;
   t.ox += shakeX;
   t.oy += shakeY;
-  // The ground line is anchored to the global fit baseline in every camera
-  // mode; scenery/background follow it directly (never separately clamped).
+
   const horizonY = t.sy(GROUND_Y);
   const flipped = Boolean(snap?.sidesFlipped);
+  const tWorld = flipped ? mirrorSceneTransform(t, cssW) : t;
   let ripples: BloodRipple[] | undefined;
   if (blood && bloodRipples.length > 0) {
     ripples = bloodRipples.map((r) => {
       const k = 1 - Math.max(0, r.life) / r.maxLife;
       const radius = r.r0 + (1 - (1 - k) * (1 - k)) * 190;
       return {
-        x: t.sx(r.wx) / cssW,
+        x: tWorld.sx(r.wx) / cssW,
         y: clamp(t.sy(r.wy) / cssH, 0.08, 0.9),
         radius,
         alpha: Math.max(0, 1 - k) * 0.55,
       };
     });
   }
-  drawScenery(ctx, cssW, cssH, horizonY, flipped, time, blood, ripples);
-  drawGround(ctx, t, cssW, cssH, time, blood);
+  drawScenery(ctx, cssW, cssH, horizonY, flipped, time, blood, ripples, {
+    zoom: cam.zoom,
+    camX: cam.x,
+    baseScale: fit.scale,
+    refHorizonY: fit.groundScreenY,
+    shakeX,
+  });
+  drawGround(ctx, tWorld, cssW, cssH, time, blood);
   if (previewActive) {
     const pv = previewUi;
     if (pv?.layout) {
@@ -1433,13 +1452,13 @@ function renderFrame(nowMs: number, dt: number): void {
     }
     drawPreviewBanner(ctx, cssW, cssH, pv, blood);
   } else if (snap && !lobbyOnly) {
-    drawBodies(ctx, snap.bodies ?? [], t, cssW, cssH, time, blood, activeGhostTeam(snap));
-    drawSceneCharacters(ctx, t, snap, time);
-    drawSceneLaunchers(ctx, t, snap, time);
-    drawAimAndTraj(ctx, t, snap, time, localDrag, blood, cssW);
-    drawSceneBullets(ctx, t, nowMs, time);
-    fx.draw(ctx, t);
-    drawWorldPrompts(ctx, t, snap, time, blood, cssW, cssH);
+    drawBodies(ctx, snap.bodies ?? [], tWorld, cssW, cssH, time, blood, activeGhostTeam(snap));
+    drawSceneCharacters(ctx, tWorld, snap, time);
+    drawSceneLaunchers(ctx, tWorld, snap, time);
+    drawAimAndTraj(ctx, tWorld, snap, time, localDrag, blood, cssW);
+    drawSceneBullets(ctx, tWorld, nowMs, time);
+    fx.draw(ctx, tWorld);
+    drawWorldPrompts(ctx, tWorld, snap, time, blood, cssW, cssH);
     drawHud(ctx, cssW, cssH, snap, time, blood, lastWeaponCallout.alpha);
   } else {
     fx.draw(ctx, t);

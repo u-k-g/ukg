@@ -1227,6 +1227,19 @@ function drawStandardBody(ctx: Ctx, idx: number, state: number, time: number, cf
   }
 }
 
+/// Team-colored jersey vest with ink edging so White/Red teams read at global zoom.
+function drawTeamJersey(ctx: Ctx, tw: number, accent: string, blood: boolean): void {
+  const ink = blood ? "#0a0a0a" : "#1d2a33";
+  ctx.save();
+  ctx.globalAlpha *= 0.86;
+  fillRoundRect(ctx, -tw / 2 + 0.005, -0.075, tw - 0.01, 0.62, 0.12, ink);
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha *= blood ? 0.82 : 0.78;
+  fillRoundRect(ctx, -tw / 2 + 0.04, -0.038, tw - 0.08, 0.54, 0.09, accent);
+  ctx.restore();
+}
+
 function drawTwins(
   ctx: Ctx,
   cfg: FaceCfg,
@@ -1235,6 +1248,8 @@ function drawTwins(
   lookX: number,
   lookY: number,
   blink: boolean,
+  teamAccent: string | null = null,
+  blood = false,
 ): void {
   for (const s of [-1, 1] as const) {
     ctx.save();
@@ -1249,6 +1264,7 @@ function drawTwins(
     drawArm(ctx, -1, -0.26, 0.02, armL, "#229b91", 0.2, cfg.skin, 0.14, 0.4);
     drawArm(ctx, 1, 0.26, 0.02, armR, "#229b91", 0.2, cfg.skin, 0.14, 0.4);
     fillRoundRect(ctx, -0.25, -0.1, 0.5, 0.62, 0.13, s < 0 ? "#229b91" : "#1f9188");
+    if (teamAccent) drawTeamJersey(ctx, 0.5, teamAccent, blood);
     fillRoundRect(ctx, -0.14, 0.27, 0.28, 0.14, 0.06, "#1a7a73");
     strokeLine(ctx, -0.08, 0.0, -0.09, 0.13, "#f2f2ea", 0.025);
     strokeLine(ctx, 0.08, 0.0, 0.09, 0.13, "#f2f2ea", 0.025);
@@ -1293,10 +1309,10 @@ export function drawCharacter(ctx: Ctx, charIndex: number, o: DrawCharOptions): 
           : "#d21f33"
       : null;
   if (teamAccent) {
-    // Soft team-colored halo behind the neighbor (White vs Red).
+    // Strong team-colored halo behind the neighbor (White vs Red).
     ctx.save();
-    ctx.globalAlpha *= o.blood ? 0.2 : 0.16;
-    fillEllipse(ctx, o.x, o.y, pxH * 0.52, pxH * 0.62, teamAccent);
+    ctx.globalAlpha *= o.blood ? 0.3 : 0.26;
+    fillEllipse(ctx, o.x, o.y, pxH * 0.56, pxH * 0.66, teamAccent);
     ctx.restore();
   }
   ctx.save();
@@ -1314,9 +1330,13 @@ export function drawCharacter(ctx: Ctx, charIndex: number, o: DrawCharOptions): 
   const lookY = -Math.sin(rad);
   const blink = isBlinking(o.time, idx);
   if (idx === 8) {
-    drawTwins(ctx, cfg, state, o.time, lookX, lookY, blink);
+    drawTwins(ctx, cfg, state, o.time, lookX, lookY, blink, teamAccent, Boolean(o.blood));
   } else {
     drawStandardBody(ctx, idx, state, o.time, cfg);
+    if (teamAccent) {
+      const wide = idx === 2 ? 1.5 : idx === 7 ? 1.08 : 1;
+      drawTeamJersey(ctx, 0.52 * wide, teamAccent, Boolean(o.blood));
+    }
     ctx.save();
     ctx.translate(0, -0.46);
     drawHeadArt(ctx, idx, state, o.time, lookX, lookY, blink);

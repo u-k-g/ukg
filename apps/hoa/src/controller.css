@@ -1076,7 +1076,16 @@ body {
   inset: 0;
   touch-action: none;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 60%, #fffdf5 0, #f6efe2 55%, #ead9bd 100%);
+  background: radial-gradient(circle at 50% 60%, #fffdf5 0, #f6efe2 55%, #e6d3b2 100%);
+}
+
+.aim-pad.dragging .pad-copy {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.team-1 .aim-pad {
+  background: radial-gradient(circle at 50% 60%, #fde3e6 0, #f3bcc4 55%, #d98a96 100%);
 }
 
 .aim-pad canvas {
@@ -1109,9 +1118,23 @@ body {
 
 .pad-weapon {
   font-family: "Bangers", "Arial Black", Impact, sans-serif;
-  font-size: 35px;
+  font-size: 39px;
   line-height: 1;
   letter-spacing: 0.5px;
+}
+
+.team-1 .pad-kicker,
+.team-1 .pad-weapon {
+  color: #8e1322;
+}
+
+.team-1 .pad-desc {
+  color: #5b1720;
+}
+
+.team-1 .pad-hint {
+  background: #8e1322;
+  color: #fffaf0;
 }
 
 .pad-desc {
@@ -1210,6 +1233,29 @@ body {
   background: linear-gradient(160deg, #ffcc01 0%, #ff9f1a 100%);
 }
 
+.team-1 .trigger-pad {
+  background: linear-gradient(160deg, #e24556 0%, #b31629 100%);
+  color: #fffaf0;
+}
+
+.team-1 .trigger-pad:active {
+  background: linear-gradient(160deg, #d21f33 0%, #8e1322 100%);
+}
+
+.team-1 .trigger-kicker {
+  background: #fffaf0;
+  color: #8e1322;
+}
+
+.team-1 .trigger-big {
+  color: #fffaf0;
+  text-shadow: 5px 5px 0 #6d0e19;
+}
+
+.team-1 .trigger-sub {
+  color: #fffaf0;
+}
+
 .trigger-kicker {
   font-family: "Bangers", "Arial Black", Impact, sans-serif;
   font-size: 23px;
@@ -1275,6 +1321,31 @@ body {
   justify-content: center;
 }
 
+.lobby-view,
+.wait-view,
+.end-view {
+  background: linear-gradient(180deg, #fffaf0 0%, #f1e4cf 100%);
+}
+
+.team-1 .lobby-view,
+.team-1 .wait-view,
+.team-1 .end-view {
+  background: linear-gradient(180deg, #d21f33 0%, #9d1324 100%);
+}
+
+.team-1 .lobby-view .card {
+  box-shadow: 0 4px 0 #6d0e19;
+}
+
+.team-1 .wait-card h1,
+.team-1 .end-card h1 {
+  color: #b31629;
+}
+
+.no-team .wait-view {
+  background: linear-gradient(180deg, #fffaf0 0%, #e9e2d6 100%);
+}
+
 .wait-card,
 .end-card {
   background: var(--paper);
@@ -1295,7 +1366,8 @@ body {
   width: 58px;
   height: 58px;
   border-radius: 50%;
-  background: var(--yellow);
+  background: var(--team-color);
+  color: #fffaf0;
   border: 3px solid var(--ink);
   display: flex;
   align-items: center;
@@ -1310,7 +1382,7 @@ body {
 .end-card h1 {
   font-family: "Bangers", "Arial Black", Impact, sans-serif;
   font-weight: 400;
-  font-size: 35px;
+  font-size: 40px;
   margin: 0;
   line-height: 1.05;
   letter-spacing: 0.5px;
@@ -1716,6 +1788,12 @@ body {
 }
 
 /* ---------- Blood Mode (phone controller) ---------- */
+
+body.blood-mode .lobby-view,
+body.blood-mode .wait-view,
+body.blood-mode .end-view {
+  background: #090909;
+}
 
 body.blood-mode {
   --blood-bg: #0a0a0a;

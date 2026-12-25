@@ -15,7 +15,7 @@ export const ROOM_CODE_LENGTH = 5;
 export const RTC_START_REPLACE_AGE_MS = 3000;
 const BG_SIM_INTERVAL_MS = 50;
 const LINK_TICK_INTERVAL_MS = 100;
-const HOST_MAX_STEPS = 2;
+const HOST_MAX_STEPS = 5;
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 /** Application close code used by HoaRoom when a newer screen replaces this one. */

@@ -411,10 +411,9 @@ export class RoomBridge {
     let steps = Math.floor((this.accumulator + 1e-9) / FIXED_DT);
     if (steps > this.maxSteps) {
       steps = this.maxSteps;
-      this.accumulator = 0;
-    } else {
-      this.accumulator = Math.max(0, this.accumulator - steps * FIXED_DT);
     }
+    // Subtract only the time actually simulated; cap runaway backlog at one step.
+    this.accumulator = Math.max(0, Math.min(this.accumulator - steps * FIXED_DT, FIXED_DT));
     if (steps > 0) {
       this.core.tick(steps);
       this.snapshotDirty = true;

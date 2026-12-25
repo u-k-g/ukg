@@ -237,6 +237,82 @@ test "real demolition-rig cart oscillates cleanly, leaves static rail blocks fix
     }
 }
 
+priv fn check_settle_after_citation_oob(move layouts: Vec<Layout>, id: str, central: str, seed: u64) {
+    let g = new_two_player_game(move layouts, id, id, central, seed)
+    let n = 0u64
+    while g.subphase == SUB_COUNTDOWN && n < 400u64 && g.phase == PHASE_PLAYING {
+        g.tick()
+        n += 1u64
+    }
+    // Let the whole real layout settle until every dynamic body sleeps.
+    let sleepWait = 0u64
+    let allAsleep = false
+    while sleepWait < 600u64 && !allAsleep {
+        let dyn = 0u64
+        let slp = 0u64
+        for i in 0..g.world.bodies.len() {
+            let b = g.world.bodies[i]
+            if !b.alive || b.kinematic { continue }
+            if b.role != ROLE_BLOCK && b.role != ROLE_CHAR { continue }
+            dyn += 1u64
+            if b.sleeping { slp += 1u64 }
+        }
+        if dyn > 0u64 && slp == dyn { allAsleep = true; break }
+        g.tick()
+        sleepWait += 1u64
+    }
+    assert allAsleep
+    g.bullets = []
+    let bid = spawn_projectile_body(mut g, BK_CITATION, 0.0, 78.0, 0.0, 500.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_CITATION, bid, 0u64, 0u64, 3u64, false, true, 1.0)
+    g.subphase = SUB_FLIGHT
+    g.calmTimer = 0.0
+    g.forceSettleTimer = 0.0
+    g.betweenTimer = 0.0
+    let oobTicks = 0u64
+    while oobTicks < 5u64 && g.bullets.len() > 0u64 {
+        g.tick()
+        oobTicks += 1u64
+    }
+    assert g.bullets.len() == 0u64
+    let settleTicks = 0u64
+    while settleTicks <= 20u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        settleTicks += 1u64
+    }
+    assert g.phase == PHASE_PLAYING
+    assert g.subphase == SUB_SETTLE
+    assert settleTicks <= 20u64
+    let dynCount = 0u64
+    let sleepCount = 0u64
+    for i in 0..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if !b.alive || b.kinematic || b.role != ROLE_BLOCK { continue }
+        dynCount += 1u64
+        if b.sleeping { sleepCount += 1u64 }
+    }
+    assert dynCount > 0u64
+    assert sleepCount == dynCount
+}
+
+test "real layouts settle within 20 ticks after Citation OOB and blocks sleep" {
+    provide { std.sys.Host } {
+        let dir = layouts_dir()
+        let ids: [str; 8] = ["split-level", "mansion", "condo-tower", "townhomes", "floating-lots", "club-gazebo", "prepper-bunker", "garden-court"]
+        for id in ids {
+            let layouts = load_layouts_dir(dir)?
+            check_settle_after_citation_oob(move layouts, id, "trampoline-park", 610u64)
+        }
+    }
+}
+
+test "trampoline-park neutral layout blocks sleep and settles after Citation OOB" {
+    provide { std.sys.Host } {
+        let layouts = load_layouts_dir(layouts_dir())?
+        check_settle_after_citation_oob(move layouts, "split-level", "trampoline-park", 620u64)
+    }
+}
+
 test "bridge assumptions: config ignores unknown bloodMode key and screen can start pass play" {
     let g = game_new(901u64)
     assert g.add_player("p1", "Alex") == "p1"

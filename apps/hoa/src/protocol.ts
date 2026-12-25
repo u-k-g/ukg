@@ -320,8 +320,10 @@ export type ViewId =
   | "structures"
   | "yourturn"
   | "trigger"
+  | "waiting"
   | "mateturn"
   | "enemyturn"
+  | "spectator"
   | "roundended"
   | "gameended";
 
@@ -359,6 +361,7 @@ export type SnapPhase = "countdown" | "aim" | "flight" | "settle" | "roundEnd" |
 
 export interface TeamCharsHud {
   team: Team;
+  playerName?: string;
   layout: string;
   aliveCount: number;
   chars: Array<{ charId: string; alive: boolean; active: boolean }>;

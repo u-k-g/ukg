@@ -159,3 +159,19 @@ test "friendly fire hurts own team and credit goes to attacking team" {
     assert !g.teams[0].chars[0].alive
     assert g.teams[1].chars[0].alive
 }
+
+test "own explosion damages and knocks own team structure" {
+    let g = tk_arena(57u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -35.0, -36.0)
+    let own = tk_block(-10.0, -36.0, 2.0, 2.0, 5u64)
+    own.team = 0i64
+    let ownId = g.world.spawn(own)
+    assert g.world.get(ownId).hp == 220.0
+    g.explode(-13.0, -36.0, 10.0, 8500.0, 180.0, 0i64, "flamingo_boom")
+    let after = g.world.get(ownId)
+    assert after.alive
+    assert after.hp < 220.0
+    assert after.vx > 1.0
+    assert after.vx.abs() + after.vy.abs() > 1.0
+}

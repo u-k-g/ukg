@@ -26,7 +26,7 @@ import {
 import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
 import { drawStar } from "./common";
 import { drawBloodAimAndTraj, drawBloodHud, drawBloodWorldPrompts } from "./blood-hud";
-import { compactHudLayout, hudTopInset, isCompactHudWidth } from "./hud-layout";
+import { compactHudLayout, compactPipBox, hudTopInset, isCompactHudWidth } from "./hud-layout";
 import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
 
 type Ctx = CanvasRenderingContext2D;
@@ -49,6 +49,13 @@ function teamChars(
 ): Array<{ charId: string; alive: boolean; active: boolean }> {
   const t = snap.teams?.find((x) => Number(x.team) === team) ?? snap.teams?.[team];
   return t?.chars ?? [];
+}
+
+function teamPlayerName(snap: SnapshotMsg, team: number): string {
+  const t = snap.teams?.find((x) => Number(x.team) === team) ?? snap.teams?.[team];
+  const name = t?.playerName;
+  if (name && String(name).trim()) return String(name).trim();
+  return team === 0 ? TEAM_NAMES[0]! : TEAM_NAMES[1]!;
 }
 
 function activeCharIndex(snap: SnapshotMsg): number {
@@ -226,45 +233,44 @@ export function drawHud(
       }
     }
 
-    // Active player nickname pill near the inner end of the ribbon.
-    if (team === activeTeam && snap.activePlayerName) {
-      const name = String(snap.activePlayerName).toUpperCase().slice(0, 14);
-      const tw = measureTextWidth(ctx, `${Math.round(20 * k)}px ${BANGERS}`, name);
-      const pillW = Math.max(78 * k, tw + 30 * k);
-      const pillH = 32 * k;
-      const pillX = left ? inner - 40 * k - pillW : w - inner + 40 * k;
-      const pillY = ribbonTop + 48 * k;
-      const badgeEdge = badgeStart + 5 * badgeStep + badgeR;
-      const pillFits = left ? pillX >= badgeEdge + 4 * k : pillX + pillW <= w - badgeEdge - 4 * k;
-      if (pillFits) {
-        fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 16 * k, "rgba(0,0,0,0.2)");
-        fillRoundRect(
-          ctx,
-          pillX - 2 * k,
-          pillY - 2 * k,
-          pillW + 4 * k,
-          pillH + 4 * k,
-          18 * k,
-          "#1d2a33",
-        );
-        fillRoundRect(ctx, pillX, pillY, pillW, pillH, 16 * k, color);
-        ctx.textAlign = "center";
-        ctx.fillStyle = teamOnColor(team);
-        ctx.fillText(name, pillX + pillW / 2, pillY + pillH / 2 + 1 * k);
-      }
+    // Both player names below the team ribbons: active in team color, opponent dark.
+    const pname = teamPlayerName(snap, team).toUpperCase().slice(0, 16);
+    const nameSize = Math.round(clamp(21 * k, 14, 28));
+    const nameFont = `${nameSize}px ${BANGERS}`;
+    ctx.save();
+    ctx.textAlign = left ? "left" : "right";
+    ctx.lineJoin = "round";
+    const nx = left ? 24 * k : w - 24 * k;
+    const ny = ribbonTop + ribbonH + 13 * k;
+    ctx.font = nameFont;
+    const maxNameW = Math.max(90 * k, Math.min(inner - 40 * k, w * 0.2));
+    let shownName = pname;
+    while (shownName.length > 1 && measureTextWidth(ctx, nameFont, shownName) > maxNameW) {
+      shownName = shownName.slice(0, -1);
     }
+    if (team === activeTeam) {
+      ctx.lineWidth = 5 * k;
+      ctx.strokeStyle = "#1d2a33";
+      ctx.strokeText(shownName, nx, ny);
+      ctx.fillStyle = color;
+      ctx.fillText(shownName, nx, ny);
+    } else {
+      ctx.lineWidth = 4 * k;
+      ctx.strokeStyle = "rgba(255,250,240,0.88)";
+      ctx.strokeText(shownName, nx, ny);
+      ctx.fillStyle = "#232a33";
+      ctx.fillText(shownName, nx, ny);
+    }
+    ctx.restore();
   }
 
-  // ---------- Center pennant: series, score, timer bar, timer triangle ----------
+  // ---------- Center pennant: series, score, wide timer bar ----------
   const cx = w / 2;
   const top = y0;
   const pennantPts: Array<[number, number]> = [
     [cx - 150 * k, top],
     [cx + 150 * k, top],
     [cx + 128 * k, top + 92 * k],
-    [cx + 36 * k, top + 94 * k],
-    [cx, top + 148 * k],
-    [cx - 36 * k, top + 94 * k],
     [cx - 128 * k, top + 92 * k],
   ];
   ctx.save();
@@ -317,62 +323,82 @@ export function drawHud(
   ctx.fillStyle = TEAM_COLORS[1]!;
   ctx.fillText(String(scoreB), cx + 20 * k, scoreY);
 
-  // Timer bar draining (width = timer/25).
-  const barW = 208 * k;
-  const barH = 9 * k;
+  // Wide timer bar (>=40% width) with clean white outline and fret caps.
+  const barW = Math.max(w * 0.42, Math.min(w * 0.56, 560 * k));
+  const barH = Math.max(9, 14 * k);
   const barX = cx - barW / 2;
-  const barY = top + 84 * k;
-  fillRoundRect(ctx, barX, barY, barW, barH, barH / 2, "rgba(35,42,51,0.14)");
+  const barY = top + 106 * k;
+  fillRoundRect(
+    ctx,
+    barX - 5 * k,
+    barY - 5 * k,
+    barW + 10 * k,
+    barH + 10 * k,
+    barH / 2 + 5 * k,
+    "#1d2a33",
+  );
+  fillRoundRect(
+    ctx,
+    barX - 2 * k,
+    barY - 2 * k,
+    barW + 4 * k,
+    barH + 4 * k,
+    barH / 2 + 2 * k,
+    "#ffffff",
+  );
+  fillRoundRect(ctx, barX, barY, barW, barH, barH / 2, "rgba(35,42,51,0.18)");
   const frac = clamp(timer / MAX_TURN_TIME, 0, 1);
   if (frac > 0.01) {
-    fillRoundRect(
-      ctx,
-      barX,
-      barY,
-      Math.max(barH, barW * frac),
-      barH,
-      barH / 2,
-      TEAM_COLORS[activeTeam]!,
-    );
-    ctx.strokeStyle = "#1d2a33";
+    const fillW = Math.max(barH, barW * frac);
+    fillRoundRect(ctx, barX, barY, fillW, barH, barH / 2, TEAM_COLORS[activeTeam]!);
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
     ctx.lineWidth = 2 * k;
-    ctx.strokeRect(barX, barY, Math.max(barH, barW * frac), barH);
+    ctx.strokeRect(barX + 1 * k, barY + 1 * k, fillW - 2 * k, barH - 2 * k);
+    ctx.restore();
   }
-  // Timer triangle holding integer timer.
-  const triY = top + 92 * k;
-  const tri: Array<[number, number]> = [
-    [cx - 38 * k, triY],
-    [cx + 38 * k, triY],
-    [cx, triY + 58 * k],
-  ];
-  fillPoly(ctx, tri, activeTeam === 0 ? "#fffaf0" : "#fde3e6");
+  // Fret caps at both ends of the timer bar.
+  for (const side of [-1, 1] as const) {
+    const capX = side < 0 ? barX - 13 * k : barX + barW + 13 * k;
+    ctx.save();
+    fillRoundRect(ctx, capX - 7 * k, barY - 4 * k, 14 * k, barH + 8 * k, 3 * k, "#1d2a33");
+    ctx.strokeStyle = "#fffaf0";
+    ctx.lineWidth = 2 * k;
+    ctx.beginPath();
+    ctx.moveTo(capX - 3 * k, barY + barH + 2 * k);
+    ctx.lineTo(capX - 3 * k, barY - 2 * k);
+    ctx.lineTo(capX + 3 * k, barY - 2 * k);
+    ctx.lineTo(capX + 3 * k, barY + barH * 0.35);
+    ctx.lineTo(capX - 1 * k, barY + barH * 0.35);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Timer badge attached to the bar center; digit in active team color.
+  const badgeR = 25 * k;
+  const badgeY = barY + barH / 2;
+  fillCircle(ctx, cx, badgeY + 3 * k, badgeR + 4 * k, "rgba(16,24,32,0.25)");
+  fillCircle(ctx, cx, badgeY, badgeR + 4 * k, "#1d2a33");
+  fillCircle(ctx, cx, badgeY, badgeR, activeTeam === 0 ? "#1d2a33" : "#fff7e6");
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(tri[0]![0], tri[0]![1]);
-  ctx.lineTo(tri[1]![0], tri[1]![1]);
-  ctx.lineTo(tri[2]![0], tri[2]![1]);
-  ctx.closePath();
-  ctx.strokeStyle = activeTeam === 0 ? "#232a33" : TEAM_COLORS[1]!;
-  ctx.lineWidth = 3 * k;
-  ctx.lineJoin = "round";
+  ctx.arc(cx, badgeY, badgeR - 2.5 * k, 0, Math.PI * 2);
+  ctx.strokeStyle = activeTeam === 0 ? "#fffaf0" : TEAM_COLORS[1]!;
+  ctx.lineWidth = 2.5 * k;
   ctx.stroke();
   ctx.restore();
   const timerInt = Math.max(0, Math.ceil(timer - 0.001));
   ctx.textAlign = "center";
-  ctx.font = `${Math.round(34 * k)}px ${BANGERS}`;
-  ctx.fillStyle = timer <= 5 ? "#d13b2e" : "#232a33";
-  ctx.fillText(String(timerInt), cx, triY + 24 * k);
+  ctx.font = `${Math.round(31 * k)}px ${BANGERS}`;
+  ctx.fillStyle = TEAM_COLORS[activeTeam]!;
+  ctx.fillText(String(timerInt), cx, badgeY + 1 * k);
 
   ctx.restore();
 
   const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
 
-  // ---------- Picture-in-Picture shooter cam (auto-hides after 5s) ----------
-  if (!isEndPhase && snap.cam?.pip && weaponCalloutAlpha > 0.01) {
-    ctx.save();
-    ctx.globalAlpha *= clamp(weaponCalloutAlpha, 0, 1);
+  // ---------- Picture-in-Picture shooter cam (independent of callout timer) ----------
+  if (!isEndPhase && snap.cam?.pip) {
     drawPip(ctx, w, h, k, snap, time, activeTeam, flipped);
-    ctx.restore();
   }
 
   // ---------- Banners / tutorial / countdown / trigger hint ----------
@@ -394,6 +420,26 @@ export function drawHud(
     drawTutorialCard(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", false);
   } else if (!isEndPhase && snap.tutorialTitle) {
     drawTutorialCard(ctx, w, h, k, snap.tutorialTitle, snap.tutorialText ?? "", true);
+  }
+  if (!isEndPhase && snap.phase === "aim" && snap.weaponName && weaponCalloutAlpha > 0.01) {
+    const hasTurn = Boolean(banner && banner.title && banner.kind === "turn");
+    const hasCard = Boolean(banner && banner.title && banner.kind !== "turn");
+    const calloutTop = hasTurn
+      ? 166 * k + 60 * k + 16 * k
+      : hasCard
+        ? 172 * k + (banner?.sub ? 112 * k : 84 * k) + 16 * k
+        : snap.tutorialTitle
+          ? 268 * k
+          : 208 * k;
+    drawWeaponCallout(
+      ctx,
+      w,
+      calloutTop,
+      String(snap.weaponName),
+      activeTeam,
+      weaponCalloutAlpha,
+      k,
+    );
   }
   if (!isEndPhase && snap.triggerHint) {
     const pulse = 1 + Math.sin(time * 9) * 0.03;
@@ -456,6 +502,95 @@ export function drawHud(
   void clampProto;
 }
 
+function drawTurnRibbon(
+  ctx: Ctx,
+  w: number,
+  y: number,
+  h: number,
+  k: number,
+  title: string,
+  activeTeam: number,
+): void {
+  const bg = TEAM_COLORS[activeTeam]!;
+  const fg = teamOnColor(activeTeam);
+  const trim = activeTeam === 0 ? "#232a33" : "#fffaf0";
+  ctx.save();
+  ctx.fillStyle = "rgba(16,24,32,0.28)";
+  ctx.fillRect(0, y + 4 * k, w, h);
+  ctx.fillStyle = "#1d2a33";
+  ctx.fillRect(0, y + 3 * k, w, h);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, y, w, h);
+  // Fret/stripe bands along top and bottom edges.
+  ctx.fillStyle = trim;
+  ctx.fillRect(0, y + 5 * k, w, 3 * k);
+  ctx.fillRect(0, y + h - 8 * k, w, 3 * k);
+  const step = Math.max(18 * k, 26 * k);
+  for (let x = -step; x < w + step; x += step) {
+    ctx.fillRect(x, y + 1 * k, step * 0.42, 3 * k);
+    ctx.fillRect(x + step * 0.5, y + h - 4 * k, step * 0.42, 3 * k);
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  let size = Math.round(Math.min(44 * k, Math.max(22, h * 0.62)));
+  ctx.font = `${size}px ${BANGERS}`;
+  const maxW = Math.max(120, w - 36);
+  while (size > 14 && measureTextWidth(ctx, `${size}px ${BANGERS}`, title) > maxW) {
+    size -= 2;
+    ctx.font = `${size}px ${BANGERS}`;
+  }
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5 * k;
+  ctx.strokeStyle = activeTeam === 0 ? "#fffaf0" : "#1d2a33";
+  ctx.strokeText(title, w / 2, y + h / 2 + 1 * k);
+  ctx.fillStyle = fg;
+  ctx.fillText(title, w / 2, y + h / 2 + 1 * k);
+  ctx.restore();
+}
+
+function drawWeaponCallout(
+  ctx: Ctx,
+  w: number,
+  topY: number,
+  weaponName: string,
+  activeTeam: number,
+  alpha: number,
+  k: number,
+): void {
+  const label = weaponName.toUpperCase();
+  if (!label || alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha *= clamp(alpha, 0, 1);
+  const maxW = Math.max(160, w * 0.55);
+  let size = Math.round(30 * k);
+  const fontFor = (sz: number) => `italic ${sz}px ${BANGERS}`;
+  while (size > 14 && measureTextWidth(ctx, fontFor(size), label) > maxW - 64 * k) {
+    size -= 2;
+  }
+  const tw = measureTextWidth(ctx, fontFor(size), label);
+  const bw = Math.min(maxW, Math.max(190 * k, tw + 64 * k));
+  const bh = 42 * k;
+  const bx = (w - bw) / 2;
+  fillRoundRect(ctx, bx + 3 * k, topY + 4 * k, bw, bh, 10 * k, "rgba(0,0,0,0.24)");
+  fillRoundRect(ctx, bx - 2 * k, topY - 2 * k, bw + 4 * k, bh + 4 * k, 11 * k, "#1d2a33");
+  fillRoundRect(ctx, bx, topY, bw, bh, 9 * k, "#fff7e6");
+  fillRoundRect(
+    ctx,
+    bx + 8 * k,
+    topY + 7 * k,
+    7 * k,
+    bh - 14 * k,
+    3.5 * k,
+    TEAM_COLORS[activeTeam]!,
+  );
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = fontFor(size);
+  ctx.fillStyle = activeTeam === 1 ? "#8e1322" : "#232a33";
+  ctx.fillText(label, w / 2 + 2 * k, topY + bh / 2 + 1 * k, bw - 40 * k);
+  ctx.restore();
+}
+
 function drawBannerCard(
   ctx: Ctx,
   w: number,
@@ -465,6 +600,10 @@ function drawBannerCard(
   kind: string,
   activeTeam: number,
 ): void {
+  if (kind === "turn") {
+    drawTurnRibbon(ctx, w, 166 * k, 60 * k, k, title, activeTeam);
+    return;
+  }
   const titleSize = 42 * k;
   const subSize = 20 * k;
   const tw = measureTextWidth(ctx, `${Math.round(titleSize)}px ${BANGERS}`, title);
@@ -582,22 +721,32 @@ function drawCountdown(
   void time;
 }
 
+export interface PipBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  k: number;
+}
+
 function drawPip(
   ctx: Ctx,
   w: number,
   h: number,
-  k: number,
+  baseK: number,
   snap: SnapshotMsg,
   time: number,
   activeTeam: number,
   flipped: boolean,
+  box?: PipBox,
 ): void {
-  const width = clamp(Math.min(w * 0.175, h * 0.44), 148, 400);
-  const height = Math.round(width * 0.6);
+  const k = box?.k ?? baseK;
+  const width = box?.width ?? clamp(Math.min(w * 0.175, h * 0.44), 148, 400);
+  const height = box?.height ?? Math.round(width * 0.6);
   const signH = Math.round(clamp(width * 0.16, 22, 42));
   const left = teamSideLeft(activeTeam, flipped);
-  const x = left ? 22 * k : w - width - 22 * k;
-  const y = 106 * k;
+  const x = box?.x ?? (left ? 22 * k : w - width - 22 * k);
+  const y = box?.y ?? 132 * k;
   const teamColor = TEAM_COLORS[activeTeam]!;
   ctx.save();
   // Frame shadow and white backing.
@@ -625,7 +774,7 @@ function drawPip(
   fillCircle(ctx, x + width * 0.2, y + height * 0.28, height * 0.11, "rgba(255,255,255,0.8)");
 
   const aim = snap.activeAim;
-  const aimAngle = aim ? Number(aim.angle) : 35;
+  const aimAngle = aim && aim.visible ? Number(aim.angle) : activeTeam === 0 ? 45 : 135;
   const facing = Math.cos((aimAngle * Math.PI) / 180) >= 0 ? 1 : -1;
   const charIdx = activeCharIndex(snap);
   const charH = height * 1.16;
@@ -809,49 +958,48 @@ export function drawAimAndTraj(
       }
       ctx.restore();
     }
-    // Team-colored aim line + circle knob from activeAim.
+    // Solid slingshot pull band opposite the shot direction, anchored at the launcher.
     const rad = (Number(aim.angle) * Math.PI) / 180;
     const originX = Number(aim.x);
     const originY = Number(aim.y);
     const len = 3.6 + clamp(Number(aim.power), 0, 1) * 6.2;
-    const kindX = originX + Math.cos(rad) * len;
-    const kindY = originY + Math.sin(rad) * len;
+    const pullX = originX - Math.cos(rad) * len;
+    const pullY = originY - Math.sin(rad) * len;
     const x0 = t.sx(originX);
     const y0 = t.sy(originY);
-    const x1 = t.sx(kindX);
-    const y1 = t.sy(kindY);
+    const x1 = t.sx(pullX);
+    const y1 = t.sy(pullY);
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
-    // Dashed line.
+    // Solid band with ink casing.
     ctx.save();
-    ctx.setLineDash([10 * scaleK, 8 * scaleK]);
     ctx.lineCap = "round";
-    ctx.strokeStyle = casing;
-    ctx.lineWidth = 6 * scaleK;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
     ctx.lineTo(x1, y1);
+    ctx.strokeStyle = casing;
+    ctx.lineWidth = 9 * scaleK;
     ctx.stroke();
     ctx.strokeStyle = color;
-    ctx.lineWidth = 3.6 * scaleK;
+    ctx.lineWidth = 5.4 * scaleK;
     ctx.stroke();
     ctx.restore();
-    // Start ring.
+    // Fork anchor ring at the launcher.
     ctx.beginPath();
     ctx.arc(x0, y0, 9 * scaleK, 0, Math.PI * 2);
-    ctx.fillStyle = team === 0 ? "rgba(255,250,240,0.85)" : "rgba(255,255,255,0.7)";
+    ctx.fillStyle = team === 0 ? "rgba(255,250,240,0.9)" : "rgba(255,255,255,0.78)";
     ctx.fill();
-    ctx.strokeStyle = team === 0 ? "#232a33" : color;
+    ctx.strokeStyle = casing;
     ctx.lineWidth = 3 * scaleK;
     ctx.stroke();
-    // Knob.
+    // Pull knob at the finger end.
     const knobR = 12 * scaleK;
-    fillCircle(ctx, x1, y1, knobR + 3 * scaleK, team === 0 ? "#232a33" : color);
-    fillCircle(ctx, x1, y1, knobR, team === 0 ? color : "#ffffff");
-    fillCircle(ctx, x1, y1, knobR * 0.42, team === 0 ? "#232a33" : color);
+    fillCircle(ctx, x1, y1, knobR + 3 * scaleK, casing);
+    fillCircle(ctx, x1, y1, knobR, color);
+    fillCircle(ctx, x1, y1, knobR * 0.42, team === 0 ? "#232a33" : "#ffffff");
   }
   if (localDrag) {
     const scaleK = clamp(t.scale / 14, 0.7, 1.4);
-    const col = localDrag.cancelled ? "#e2453c" : "#ffcc01";
+    const col = localDrag.cancelled ? "#e2453c" : color;
     const { x0, y0, x1, y1 } = localDrag;
     // Cancel threshold ring around touch origin.
     ctx.beginPath();
@@ -862,18 +1010,17 @@ export function drawAimAndTraj(
     ctx.strokeStyle = rgba(col, 0.9);
     ctx.lineWidth = 2.5 * scaleK;
     ctx.stroke();
-    // Dashed pull band from anchor to finger.
+    // Solid slingshot pull band from anchor toward the finger.
     ctx.save();
-    ctx.setLineDash([9 * scaleK, 8 * scaleK]);
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(x0, y0);
     ctx.lineTo(x1, y1);
-    ctx.strokeStyle = "rgba(255,255,255,0.9)";
-    ctx.lineWidth = 7 * scaleK;
+    ctx.strokeStyle = "#1d2a33";
+    ctx.lineWidth = 10 * scaleK;
     ctx.stroke();
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 3.6 * scaleK;
+    ctx.strokeStyle = localDrag.cancelled ? col : color;
+    ctx.lineWidth = 5.8 * scaleK;
     ctx.stroke();
     ctx.restore();
     // Anchor knob at the touch origin.
@@ -1042,6 +1189,10 @@ function drawCompactBannerCard(
   kind: string,
   activeTeam: number,
 ): void {
+  if (kind === "turn") {
+    drawTurnRibbon(ctx, w, topY, 46, 0.8, title, activeTeam);
+    return;
+  }
   const maxTextW = Math.max(120, w - 56);
   let titleSize = clamp(w * 0.075, 20, 32);
   ctx.font = `${Math.round(titleSize)}px ${BANGERS}`;
@@ -1191,14 +1342,15 @@ function drawCompactHud(
     const padX = Math.max(6, Math.round(8 * ck));
     const tx = left ? hx + padX : hx + L.headerW - padX;
     const chars = teamChars(snap, team);
-    const aliveCount = chars.filter((c) => c.alive).length;
+    const pname = teamPlayerName(snap, team).toUpperCase();
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(clamp(L.headerW * 0.155, 13, 21))}px ${BANGERS}`;
     ctx.fillStyle = teamOnColor(team);
     ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), tx, L.headerY + L.headerH * 0.35);
-    ctx.font = `700 ${Math.round(clamp(L.headerW * 0.085, 9, 12))}px ${SANS}`;
-    ctx.fillStyle = team === 0 ? "rgba(35,42,51,0.8)" : "rgba(255,255,255,0.9)";
-    ctx.fillText(`${aliveCount} STANDING`, tx, L.headerY + L.headerH * 0.72);
+    ctx.font = `700 ${Math.round(clamp(L.headerW * 0.08, 9, 11.5))}px ${SANS}`;
+    ctx.fillStyle = team === 0 ? "rgba(35,42,51,0.82)" : "rgba(255,255,255,0.92)";
+    ctx.fillText(pname, tx, L.headerY + L.headerH * 0.72, L.headerW - padX * 2 - 10);
+    void chars;
     if (team === activeTeam) {
       const dotX = left ? hx + L.headerW - padX * 0.55 : hx + padX * 0.55;
       fillCircle(ctx, dotX, L.headerY + L.headerH * 0.33, Math.max(2.5, 3 * ck), "#ffcc01");
@@ -1336,6 +1488,34 @@ function drawCompactHud(
 
   const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
   const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
+  const compactBanner = !isEndPhase ? snap.banner : null;
+  const compactHasBanner = Boolean(compactBanner && compactBanner.title);
+  const compactCallout =
+    !isEndPhase && snap.phase === "aim" && Boolean(snap.weaponName) && weaponCalloutAlpha > 0.01;
+  const compactTutorial = !isEndPhase && Boolean(snap.tutorialTitle);
+  if (!isEndPhase && snap.cam?.pip) {
+    drawPip(
+      ctx,
+      w,
+      h,
+      k,
+      snap,
+      time,
+      activeTeam,
+      flipped,
+      compactPipBox(
+        w,
+        h,
+        L.hudBottom,
+        activeTeam,
+        flipped,
+        compactHasBanner,
+        Boolean(compactBanner?.sub),
+        compactCallout,
+        compactTutorial,
+      ),
+    );
+  }
 
   ctx.save();
   ctx.textBaseline = "middle";
@@ -1353,7 +1533,8 @@ function drawCompactHud(
     );
   }
   if (!isEndPhase && snap.phase === "aim" && snap.weaponName && weaponCalloutAlpha > 0.01) {
-    const calloutTop = hasBanner ? L.hudBottom + (banner?.sub ? 96 : 76) : L.hudBottom + 10;
+    const bannerH = hasBanner ? (banner?.kind === "turn" ? 54 : banner?.sub ? 86 : 66) : 0;
+    const calloutTop = hasBanner ? L.hudBottom + 10 + bannerH + 8 : L.hudBottom + 10;
     drawCompactWeaponCallout(
       ctx,
       w,

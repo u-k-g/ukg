@@ -81,12 +81,12 @@ test("generated content matches canonical Blood tables", () => {
   assert.deepEqual(content.weapons.flamingo, {
     id: "flamingo",
     name: "Flamingo Fling",
-    desc: "Bouncy flamingo",
+    desc: "Bounces, pops on 4th hit",
   });
   assert.deepEqual(content.weapons.selflaunch, {
     id: "selflaunch",
     name: "Lawn Chair Launch",
-    desc: "Self launch",
+    desc: "Launch yourself",
   });
 
   assert.deepEqual(
@@ -252,7 +252,7 @@ test("protocol exports derive from generated content with unchanged values and o
 
   assert.equal(weaponName("flamingo"), "Flamingo Fling");
   assert.equal(weaponName("missing"), "missing");
-  assert.equal(weaponDesc("flamingo"), "Bouncy flamingo");
+  assert.equal(weaponDesc("flamingo"), "Bounces, pops on 4th hit");
   assert.equal(weaponDesc("missing"), "");
   assert.equal(layoutName("random"), "Random");
   assert.equal(layoutName("mansion"), "The McMansion");

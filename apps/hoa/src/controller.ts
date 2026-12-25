@@ -28,6 +28,7 @@ import {
   resetKamikaze,
   tapKamikaze,
   toggleWeaponSelection,
+  triggerCue,
   type ControllerState,
   type HostStatus,
   type KamikazeState,
@@ -234,7 +235,14 @@ function handleServerMessage(msg: ServerMsg): void {
   render();
 }
 
-const PLAYING_VIEWS = new Set(["yourturn", "trigger", "mateturn", "enemyturn"]);
+const PLAYING_VIEWS = new Set([
+  "yourturn",
+  "trigger",
+  "waiting",
+  "mateturn",
+  "enemyturn",
+  "spectator",
+]);
 
 function isPlayingView(view: string): boolean {
   return PLAYING_VIEWS.has(view);
@@ -501,6 +509,8 @@ function kamikazeLabel(): string {
 function yourturnHtml(): string {
   const team = currentTeam();
   const teamName = teamDisplayName(team);
+  const weaponLabel = state.weaponName || WEAPONS[state.weaponId]?.name || "Launcher";
+  const desc = state.weaponDesc || WEAPONS[state.weaponId]?.desc || "";
   const kBtn = state.canKamikaze
     ? `<button class="kamikaze-btn ${kamikaze.armedAt !== null ? "armed" : ""}" id="kamikaze-btn" type="button" ${kamikaze.fired ? "disabled" : ""}>${kamikazeLabel()}</button>`
     : "";
@@ -510,7 +520,8 @@ function yourturnHtml(): string {
         <canvas id="aim-canvas"></canvas>
         <div class="pad-copy">
           <div class="pad-kicker">${esc(state.nickname)} · ${teamName}</div>
-          <div class="pad-weapon">${esc(state.weaponName || WEAPONS[state.weaponId]?.name || "Launcher")}</div>
+          <div class="pad-weapon">${esc(weaponLabel)}</div>
+          ${desc ? `<div class="pad-desc">${esc(desc)}</div>` : ""}
           <div class="pad-hint">Pull back</div>
         </div>
         ${kBtn}
@@ -525,6 +536,7 @@ function triggerHtml(): string {
       <button class="trigger-pad" id="trigger-pad" type="button">
         <span class="trigger-kicker">${esc(state.weaponName || "")}</span>
         <span class="trigger-big">TAP!</span>
+        <span class="trigger-sub">${esc(triggerCue(state.weaponId))}</span>
       </button>
     </main>
   `;
@@ -584,10 +596,14 @@ function viewHtml(view: string): string {
       return yourturnHtml();
     case "trigger":
       return triggerHtml();
+    case "waiting":
+      return waitHtml("…", "Waiting", "");
     case "mateturn":
       return waitHtml("…", "Teammate's turn", "");
     case "enemyturn":
       return waitHtml("…", "Their turn", "");
+    case "spectator":
+      return waitHtml("…", "Spectating", "");
     case "roundended":
       return endHtml(false);
     case "gameended":
@@ -711,7 +727,7 @@ function render(): void {
     cleanupView();
     cleanupView = null;
   }
-  app.className = `team-${state.team === 1 ? 1 : 0}`;
+  app.className = `team-${state.team === 1 ? 1 : 0}${currentTeam() < 0 ? " no-team" : ""}`;
   app.innerHTML =
     topbarHtml(view) + hostBannerHtml() + viewHtml(view) + (state.paused ? pauseOverlayHtml() : "");
   refreshLiveElements();
@@ -1056,6 +1072,7 @@ function setupAimPad(): void {
     const p = point(ev);
     activePointerId = ev.pointerId;
     drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, dist: 0, cancelled: true };
+    pad.classList.add("dragging");
     try {
       pad.setPointerCapture(ev.pointerId);
     } catch {
@@ -1085,6 +1102,7 @@ function setupAimPad(): void {
     throttle.pointerUp(p.x, p.y, true);
     drag = null;
     activePointerId = null;
+    pad.classList.remove("dragging");
     try {
       pad.releasePointerCapture(ev.pointerId);
     } catch {
@@ -1098,6 +1116,7 @@ function setupAimPad(): void {
     throttle.pointerCancel(p.x, p.y);
     drag = null;
     activePointerId = null;
+    pad.classList.remove("dragging");
   };
 
   pad.addEventListener("pointerdown", onDown as EventListener);
@@ -1121,15 +1140,11 @@ function setupAimPad(): void {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const blood = Boolean(state.lobby?.bloodMode);
+    const myTeam = currentTeam();
+    const teamAccent = blood ? BLOOD_COLORS.redBright : myTeam === 1 ? "#d21f33" : "#232a33";
     if (drag) {
       const { x0, y0, x1, y1, cancelled } = drag;
-      const col = blood
-        ? cancelled
-          ? BLOOD_COLORS.offwhite
-          : BLOOD_COLORS.redBright
-        : cancelled
-          ? "#e2453c"
-          : "#ffcc01";
+      const col = cancelled ? (blood ? BLOOD_COLORS.offwhite : "#e2453c") : teamAccent;
       // Cancel threshold ring around the touch origin.
       ctx.beginPath();
       ctx.arc(x0, y0, CANCEL_DISTANCE, 0, Math.PI * 2);
@@ -1222,21 +1237,25 @@ function setupAimPad(): void {
       const cy = h * 0.66;
       const pulse = (Math.sin(time * 0.004) + 1) / 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, 44 + pulse * 10, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 48 + pulse * 12, 0, Math.PI * 2);
       ctx.strokeStyle = blood
-        ? `rgba(255,64,87,${0.42 - pulse * 0.16})`
-        : `rgba(35,42,51,${0.22 - pulse * 0.08})`;
-      ctx.lineWidth = 3;
-      ctx.setLineDash([7, 8]);
+        ? `rgba(255,64,87,${0.46 - pulse * 0.16})`
+        : myTeam === 1
+          ? `rgba(210,31,51,${0.46 - pulse * 0.16})`
+          : `rgba(35,42,51,${0.34 - pulse * 0.1})`;
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 8]);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
       ctx.fillStyle = blood
-        ? `rgba(255,64,87,${0.55 + pulse * 0.35})`
-        : `rgba(255,204,1,${0.5 + pulse * 0.3})`;
+        ? `rgba(255,64,87,${0.62 + pulse * 0.33})`
+        : myTeam === 1
+          ? `rgba(210,31,51,${0.68 + pulse * 0.28})`
+          : `rgba(35,42,51,${0.6 + pulse * 0.3})`;
       ctx.fill();
-      ctx.strokeStyle = blood ? "rgba(227,225,221,0.5)" : "rgba(35,42,51,0.55)";
+      ctx.strokeStyle = blood ? "rgba(227,225,221,0.55)" : "rgba(255,250,240,0.9)";
       ctx.lineWidth = 3;
       ctx.stroke();
     }

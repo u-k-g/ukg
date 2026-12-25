@@ -157,7 +157,7 @@ priv fn jcheck_snapshot(text: str) fails { std.json.Bad } {
     }
     let cam = c.field("cam")?
     let cm = cam.str_or("mode", "")?
-    assert cm == "global" || cm == "aim" || cm == "follow" || cm == "blast"
+    assert cm == "global" || cm == "target" || cm == "aim" || cm == "follow" || cm == "blast"
     let _ = cam.f64_or("x", 0.0)?
     let _ = cam.f64_or("y", 0.0)?
     let _ = cam.f64_or("zoom", 1.0)?
@@ -305,9 +305,9 @@ test "controller view ids and schema across phases" {
     g.teams[0].chars[g.activeChar] = ac1
     g.activeWeapon = 4u64
     assert g.fire_active(45.0, 1.0)
-    // During initial straight leg, trigger view is not open yet; once it enters looping, view switches to trigger.
+    // During initial straight leg the shooter phone waits; once it enters looping, view switches to trigger.
     let vInit = jview(g, "p0")?
-    assert vInit == "yourturn"
+    assert vInit == "waiting"
     let guardLoop = 0u64
     while guardLoop < 60u64 && g.bullets.len() > 0u64 && g.bullets[0].state != 1u64 {
         g.tick()
@@ -320,10 +320,10 @@ test "controller view ids and schema across phases" {
     let vt = std.json.Cursor.new(g.controller_view_json("p0"))
     assert vt.bool_or("canKamikaze", true)? == false
     assert vt.str_or("weaponId", "")? == "skyrocket"
-    // trigger launches straight -> view returns to yourturn until next loop
+    // trigger launches straight -> shooter phone waits until the next actionable loop
     assert g.trigger_active()
     let v486 = jview(g, "p0")?
-    assert v486 == "yourturn"
+    assert v486 == "waiting"
     // pause reflected
     g.set_paused(true)
     let vp = std.json.Cursor.new(g.controller_view_json("p0"))
@@ -368,9 +368,9 @@ test "spectator phone view in pass game and pass players get active turns" {
     g.add_player("spec", "Spec")
     g.on_message("__screen__", "{\"t\":\"start_pass\"}")
     let v486 = jview(g, "spec")?
-    assert v486 == "enemyturn"
+    assert v486 == "spectator"
     let v486 = jview(g, "p0")?
-    assert v486 == "enemyturn"
+    assert v486 == "spectator"
     g.tick_to_ready(200u64)
     let v486 = jview(g, "pass-white")?
     assert v486 == "yourturn"
@@ -381,10 +381,23 @@ test "spectator phone view in pass game and pass players get active turns" {
 
 test "snapshot schema compact rows traj count and fx/sounds drain once" {
     let g = tk_arena(104u64)
-    // aiming with flamingo: 20 trajectory dots
+    // Before any real drag the aim preview is hidden and reports zero/hidden.
+    let sHidden = g.snapshot_json()
+    jcheck_snapshot(sHidden)?
+    let cHid = std.json.Cursor.new(sHidden)
+    let aaHid = cHid.field("activeAim")?
+    assert aaHid.bool_or("visible", true)? == false
+    assert aaHid.f64_or("angle", 9.0)?.abs() < 0.001
+    assert aaHid.f64_or("power", 9.0)?.abs() < 0.001
+    let jcHid = jcount(cHid.field("traj")?)?
+    assert jcHid == 0u64
+    // After a real aim input with flamingo: 20 trajectory dots.
+    tk_aim_preview(mut g, 45.0, 0.5)
     let s0 = g.snapshot_json()
     jcheck_snapshot(s0)?
     let c0 = std.json.Cursor.new(s0)
+    let aaShown = c0.field("activeAim")?
+    assert aaShown.bool_or("visible", false)? == true
     let jc486 = jcount(c0.field("traj")?)?
     assert jc486 == 20u64
     let b0 = c0.field("bodies")?
@@ -396,8 +409,9 @@ test "snapshot schema compact rows traj count and fx/sounds drain once" {
     assert jc486 == 0u64
     let jc486 = jcount(cb.field("sounds")?)?
     assert jc486 == 0u64
-    // triples has 15 dots; selflaunch has 7? selflaunch not in aim via weapon table; use drone 20
+    // triples has 15 dots after a real aim input
     tk_set_weapon(mut g, 5u64, 0u64)
+    tk_aim_preview(mut g, 45.0, 0.5)
     let s1 = g.snapshot_json()
     let c1 = std.json.Cursor.new(s1)
     let jc486 = jcount(c1.field("traj")?)?
@@ -525,48 +539,165 @@ test "loader parses directory index and layout files" {
         assert g.snapshot_json().contains("\"layout\":\"test-tower\"")
     }
 }
-test "snapshot camera is global during aim and follows flight bullets" {
+test "snapshot camera target aim follow blast storm settle and round end" {
     let g = tk_arena(111u64)
-    tk_two_chars(mut g)
-    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
-    let s0 = g.snapshot_json()
-    let c0 = std.json.Cursor.new(s0)
+    // Turn start: targeting close-up on the active character, no PiP.
+    let c0 = std.json.Cursor.new(g.snapshot_json())
     assert c0.str_or("phase", "")? == "aim"
-    let cam = c0.field("cam")?
-    assert cam.str_or("mode", "")? == "global"
-    assert (cam.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
-    assert cam.f64_or("x", 9.0)?.abs() < 0.001
-    assert (cam.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
-    assert cam.bool_or("pip", false)? == true
-    // blast override during aim keeps pip true and switches to blast mode
-    g.blastTimer = 0.2
-    g.blastX = 3.0
-    g.blastY = 4.0
-    g.blastZoom = 0.8
-    let cb = std.json.Cursor.new(g.snapshot_json())
-    let camb = cb.field("cam")?
-    assert camb.str_or("mode", "")? == "blast"
-    assert camb.bool_or("pip", false)? == true
-    g.blastTimer = 0.0
-    // flight follows the projectile
+    let cam0 = c0.field("cam")?
+    assert cam0.str_or("mode", "")? == "target"
+    assert (cam0.f64_or("zoom", 0.0)? - 10.0).abs() < 0.001
+    assert (cam0.f64_or("x", 0.0)? - (-46.0)).abs() < 0.001
+    assert (cam0.f64_or("y", 0.0)? - (-38.53)).abs() < 0.01
+    assert cam0.bool_or("pip", true)? == false
+    // Cancelled aim input does not start the aim camera transition.
+    assert !g.apply_aim_input(0.0, 0.0, true, false)
+    let cCancel = std.json.Cursor.new(g.snapshot_json())
+    assert cCancel.field("cam")?.str_or("mode", "")? == "target"
+    // First real aim drag zooms out to the global overview and shows PiP.
+    assert g.apply_aim_input(80.0, 35.0, false, true)
+    let cAim = std.json.Cursor.new(g.snapshot_json())
+    let camAim = cAim.field("cam")?
+    assert camAim.str_or("mode", "")? == "global"
+    assert (camAim.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert camAim.f64_or("x", 9.0)?.abs() < 0.001
+    assert (camAim.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert camAim.bool_or("pip", false)? == true
+    // Firing resets to target at the new turn start, then follows at 2x.
     tk_set_weapon(mut g, 1u64, 0u64)
-    tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
+    let cNewTurn = std.json.Cursor.new(g.snapshot_json())
+    assert cNewTurn.field("cam")?.str_or("mode", "")? == "target"
+    assert cNewTurn.field("cam")?.bool_or("pip", true)? == false
     assert g.fire_active(60.0, 0.5)
     g.tick()
-    let s1 = g.snapshot_json()
-    let c1 = std.json.Cursor.new(s1)
-    assert c1.str_or("phase", "")? == "flight"
-    let cam1 = c1.field("cam")?
-    assert cam1.str_or("mode", "")? == "follow"
+    let cF = std.json.Cursor.new(g.snapshot_json())
+    assert cF.str_or("phase", "")? == "flight"
+    let camF = cF.field("cam")?
+    assert camF.str_or("mode", "")? == "follow"
+    assert (camF.f64_or("zoom", 0.0)? - 2.0).abs() < 0.001
+    assert camF.bool_or("pip", false)? == true
+    let fb = g.world.get(g.bullets[0].bid)
+    assert (camF.f64_or("x", 0.0)? - fb.x).abs() < 0.02
+    assert (camF.f64_or("y", 0.0)? - fb.y).abs() < 0.02
+    // Blast holds the follow 2x zoom at the blast center (no zoom-out).
+    g.blastX = 3.0
+    g.blastY = 4.0
+    g.blastTimer = 0.3
+    g.blastZoom = 0.8
+    let cB = std.json.Cursor.new(g.snapshot_json())
+    let camB = cB.field("cam")?
+    assert camB.str_or("mode", "")? == "blast"
+    assert (camB.f64_or("x", 9.0)? - 3.0).abs() < 0.001
+    assert (camB.f64_or("y", 9.0)? - 4.0).abs() < 0.001
+    assert (camB.f64_or("zoom", 0.0)? - 2.0).abs() < 0.001
+    assert camB.bool_or("pip", false)? == true
+    g.blastTimer = 0.0
+    // Storm/special event is global 1x with no blast/zoom override.
+    g.storms.push(Storm { active: true, team: 0u64, duration: 4.0, elapsed: 0.0, spawned: 0u64, total: 75u64, spawnAcc: 0.0 })
+    let cS = std.json.Cursor.new(g.snapshot_json())
+    let camS = cS.field("cam")?
+    assert camS.str_or("mode", "")? == "global"
+    assert (camS.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert camS.f64_or("x", 9.0)?.abs() < 0.001
+    assert (camS.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert camS.bool_or("pip", false)? == true
+    g.storms = []
+    // Bullet gone/settle returns to global 1x while PiP stays visible.
+    g.bullets = []
+    g.subphase = SUB_SETTLE
+    let cSet = std.json.Cursor.new(g.snapshot_json())
+    let camSet = cSet.field("cam")?
+    assert camSet.str_or("mode", "")? == "global"
+    assert (camSet.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert camSet.f64_or("x", 9.0)?.abs() < 0.001
+    assert (camSet.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert camSet.bool_or("pip", false)? == true
+    // Blast during settle also holds 2x at the blast center.
+    g.blastTimer = 0.2
+    g.blastX = 1.0
+    g.blastY = 2.0
+    let cBS = std.json.Cursor.new(g.snapshot_json())
+    let camBS = cBS.field("cam")?
+    assert camBS.str_or("mode", "")? == "blast"
+    assert (camBS.f64_or("x", 9.0)? - 1.0).abs() < 0.001
+    assert (camBS.f64_or("y", 9.0)? - 2.0).abs() < 0.001
+    assert (camBS.f64_or("zoom", 0.0)? - 2.0).abs() < 0.001
+    assert camBS.bool_or("pip", false)? == true
+    g.blastTimer = 0.0
+    // Next turn returns to the target close-up and hides PiP.
+    g.begin_turn(1u64)
+    let cNext = std.json.Cursor.new(g.snapshot_json())
+    let camNext = cNext.field("cam")?
+    assert camNext.str_or("mode", "")? == "target"
+    assert (camNext.f64_or("zoom", 0.0)? - 10.0).abs() < 0.001
+    assert camNext.bool_or("pip", true)? == false
+    // Round end is always global 1x with PiP hidden.
+    g.aimStarted = true
+    g.round_end()
+    let cEnd = std.json.Cursor.new(g.snapshot_json())
+    let camEnd = cEnd.field("cam")?
+    assert camEnd.str_or("mode", "")? == "global"
+    assert (camEnd.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert camEnd.f64_or("x", 9.0)?.abs() < 0.001
+    assert (camEnd.f64_or("y", 9.0)? - (-14.0)).abs() < 0.001
+    assert camEnd.bool_or("pip", true)? == false
 }
 
-test "traj preview matches fired projectile with gravity and drag" {
+test "hailstorm stays global with no blast zoom override" {
+    let g = tk_arena(112u64)
+    g.teams[0].powerups.push(POWERUP_HAILSTORM)
+    g.begin_turn(0u64)
+    assert g.storm_active()
+    assert g.blastTimer == 0.0
+    assert (g.blastZoom - 1.0).abs() < 0.001
+    let c0 = std.json.Cursor.new(g.snapshot_json())
+    let cam0 = c0.field("cam")?
+    assert cam0.str_or("mode", "")? == "global"
+    assert (cam0.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert cam0.bool_or("pip", true)? == false
+    assert g.apply_aim_input(60.0, 35.0, false, true)
+    let c1 = std.json.Cursor.new(g.snapshot_json())
+    let cam1 = c1.field("cam")?
+    assert cam1.str_or("mode", "")? == "global"
+    assert cam1.bool_or("pip", false)? == true
+    assert g.fire_active(60.0, 0.5)
+    let c2 = std.json.Cursor.new(g.snapshot_json())
+    assert c2.str_or("phase", "")? == "flight"
+    let cam2 = c2.field("cam")?
+    assert cam2.str_or("mode", "")? == "global"
+    assert (cam2.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    assert cam2.bool_or("pip", false)? == true
+}
+
+test "explosion shake decays from 1.0 world units over 0.6s while blast holds 2x" {
+    let g = tk_arena(113u64)
+    g.explode(0.0, -30.0, 8.0, 100.0, 0.0, 0i64, "boom")
+    assert (g.camShakeMag - 1.0).abs() < 0.001
+    assert (g.camShakeDur - 0.6).abs() < 0.001
+    assert (g.blastZoom - 2.0).abs() < 0.001
+    assert (g.blastTimer - 0.4).abs() < 0.001
+    let c0 = std.json.Cursor.new(g.snapshot_json())
+    let cam0 = c0.field("cam")?
+    assert (cam0.f64_or("shake", 0.0)? - 1.0).abs() < 0.001
+    g.tick()
+    let c1 = std.json.Cursor.new(g.snapshot_json())
+    let s1 = c1.field("cam")?.f64_or("shake", 0.0)?
+    assert s1 > 0.95 && s1 < 1.0
+    let i = 0u64
+    while i < 35u64 {
+        g.tick()
+        i += 1u64
+    }
+    let c2 = std.json.Cursor.new(g.snapshot_json())
+    assert c2.field("cam")?.f64_or("shake", 9.0)?.abs() < 0.0001
+}
+
+test "traj preview matches dragless fired projectile with gravity" {
     let g = tk_arena(112u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
     tk_set_weapon(mut g, 5u64, 0u64)
-    g.aimAngle = 55.0
-    g.aimPower = 0.7
+    tk_aim_preview(mut g, 55.0, 0.7)
     let pts = jtraj_points(g.snapshot_json())?
     assert pts.len() == 15u64
     assert g.fire_active(55.0, 0.7)
@@ -582,25 +713,21 @@ test "traj preview matches fired projectile with gravity and drag" {
     }
 }
 
-test "traj preview launch matches muzzle and ignores own house blocks" {
+test "traj preview launch pulls back from own house block and stays ballistic" {
     let g = tk_arena(113u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
     tk_set_weapon(mut g, 3u64, 0u64)
-    g.aimAngle = 0.0
-    g.aimPower = 0.5
+    tk_aim_preview(mut g, 0.0, 0.5)
     // own-team block sits directly on the finger offset muzzle point
     let own = tk_static_block(-20.25, -36.0, 4.0, 6.0, 3u64)
     own.team = 0i64
     let ownId = g.world.spawn(own)
     let pts = jtraj_points(g.snapshot_json())?
     assert pts.len() == 20u64
-    // first dot matches full finger offset (~ -20.25 + 74.5*0.065), not pulled back
-    assert pts[0].0 > -15.5 && pts[0].0 < -15.3
-    assert (pts[0].1 - (-36.0)).abs() < 0.05
     let awd = weapon_def(g.activeWeapon)
-    let lp = g.clear_launch_point(-30.0, -36.0, 1.0, 0.0, awd.fingerOffset, 0i64)
-    assert (lp.0 - (-30.0 + awd.fingerOffset)).abs() < 1e-9
+    let lp = g.clear_launch_point(-30.0, -36.0, 1.0, 0.0, awd.fingerOffset)
+    assert lp.0 < -22.5 && lp.0 > -25.0
     assert (lp.1 - (-36.0)).abs() < 1e-9
     assert g.fire_active(0.0, 0.5)
     let bb = g.world.get(g.bullets[0].bid)
@@ -612,11 +739,11 @@ test "traj preview launch matches muzzle and ignores own house blocks" {
         g.sounds.clear()
         g.fx.clear()
     }
-    assert ownHits == 0u64
-    assert g.world.get(ownId).alive
+    assert ownHits >= 1u64
+    assert !g.world.get(ownId).alive
 }
 
-test "traj preview passes own blocks and clips at enemy and neutral blocks" {
+test "traj preview ignores structures and pure ballistic ignores drag" {
     let g = tk_arena(114u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -30.0, -36.0)
@@ -627,25 +754,35 @@ test "traj preview passes own blocks and clips at enemy and neutral blocks" {
     enemy.team = 1i64
     let _ = g.world.spawn(enemy)
     tk_set_weapon(mut g, 3u64, 0u64)
-    g.aimAngle = 0.0
-    g.aimPower = 0.5
+    tk_aim_preview(mut g, 0.0, 0.5)
     let pts = jtraj_points(g.snapshot_json())?
-    assert pts.len() > 3u64 && pts.len() < 20u64
+    assert pts.len() == 20u64
     let lastX = pts[pts.len() - 1u64].0
-    assert lastX > -8.0
-    assert lastX < 18.0
-    // neutral block also clips the preview
+    assert lastX > 20.0
+    // neutral block also does not clip the preview
     let g2 = tk_arena(115u64)
     tk_only_shooter(mut g2)
     tk_move_char(mut g2, 0u64, 0u64, -30.0, -36.0)
     let neutral = tk_static_block(20.0, -36.0, 4.0, 6.0, 3u64)
     let _ = g2.world.spawn(neutral)
     tk_set_weapon(mut g2, 3u64, 0u64)
-    g2.aimAngle = 0.0
-    g2.aimPower = 0.5
+    tk_aim_preview(mut g2, 0.0, 0.5)
     let pts2 = jtraj_points(g2.snapshot_json())?
-    assert pts2.len() > 3u64 && pts2.len() < 20u64
-    assert pts2[pts2.len() - 1u64].0 < 18.0
+    assert pts2.len() == 20u64
+    assert pts2[pts2.len() - 1u64].0 > 20.0
+    // Flamingo linear drag (0.1) is ignored by the pure ballistic preview.
+    let gd = tk_arena(116u64)
+    tk_only_shooter(mut gd)
+    tk_move_char(mut gd, 0u64, 0u64, -30.0, -36.0)
+    tk_set_weapon(mut gd, 0u64, 0u64)
+    tk_aim_preview(mut gd, 45.0, 0.8)
+    let pd = jtraj_points(gd.snapshot_json())?
+    assert pd.len() == 20u64
+    assert gd.fire_active(45.0, 0.8)
+    for _ in 0..80 { gd.tick() }
+    let bd = gd.world.get(gd.bullets[0].bid)
+    assert bd.alive
+    assert (bd.x - pd[19u64].0).abs() > 0.5
 }
 
 test "structure bodies carry team ownership and snapshot body rows serialize team" {
@@ -727,4 +864,118 @@ test "structure bodies carry team ownership and snapshot body rows serialize tea
     g3.start_game("p0")
     assert g3.hasRig
     assert g3.world.get(g3.rigBid).team == -1i64
+}
+
+test "turn banner names active player in normal mode and teams expose player names" {
+    let g = tk_arena(120u64)
+    assert g.bannerTitle == "P0'S TURN" && g.bannerKind == "turn"
+    let c = std.json.Cursor.new(g.snapshot_json())
+    let teams = c.field("teams")?
+    let t0 = teams.index(0u64)?
+    let t1 = teams.index(1u64)?
+    assert t0.str_or("playerName", "")? == "P0"
+    assert t1.str_or("playerName", "")? == "P1"
+}
+
+test "round side swap flips snapshot sides and mirrors phone aim input in round 2" {
+    let g = game_new(121u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    assert g.round == 1u64
+    assert !g.sides_flipped()
+    let c1 = std.json.Cursor.new(g.snapshot_json())
+    assert c1.bool_or("sidesFlipped", true)? == false
+    // finish round 1 and start round 2
+    for k in 0..6u64 { if g.teams[1].chars[k].alive { g.kill_char(1u64, k, 0i64, "blast") } }
+    g.end_turn()
+    assert g.phase == PHASE_ROUND_END
+    g.next_round()
+    g.tick_to_ready(200u64)
+    assert g.round == 2u64
+    assert g.sides_flipped()
+    assert g.activeTeam == 1u64
+    let c2 = std.json.Cursor.new(g.snapshot_json())
+    assert c2.bool_or("sidesFlipped", false)? == true
+    // screen-space pull-back angle 30 mirrors to world 150 in round 2
+    assert g.apply_aim_input(120.0, 30.0, false, true)
+    assert (g.aimAngle - 150.0).abs() < 0.01
+    let c3 = std.json.Cursor.new(g.snapshot_json())
+    let aa = c3.field("activeAim")?
+    assert aa.bool_or("visible", false)? == true
+    assert (aa.f64_or("angle", 0.0)? - 150.0).abs() < 0.01
+}
+
+test "late joiner during play gets clean spectator view" {
+    let g = game_new(122u64)
+    g.add_player("p0", "Alice")
+    g.add_player("p1", "Bob")
+    g.join_team("p0", 0)
+    g.join_team("p1", 1)
+    g.start_game("p0")
+    g.tick_to_ready(200u64)
+    g.add_player("late", "Late")
+    assert jview(g, "late")? == "spectator"
+    assert jview(g, "p0")? == "yourturn"
+    assert jview(g, "p1")? == "enemyturn"
+}
+
+test "follow camera tracks primary/main bullet and keeps far zoom 1x for tap weapons" {
+    // Skyrocket tap weapon: follow at 1x while looping.
+    let g = tk_arena(123u64)
+    tk_only_shooter(mut g)
+    tk_set_weapon(mut g, 4u64, 0u64)
+    assert g.fire_active(60.0, 1.0)
+    let guard = 0u64
+    while guard < 60u64 && g.bullets.len() > 0u64 && g.bullets[0].state != 1u64 {
+        g.tick()
+        guard += 1u64
+    }
+    let cSky = std.json.Cursor.new(g.snapshot_json())
+    let camSky = cSky.field("cam")?
+    assert camSky.str_or("mode", "")? == "follow"
+    assert (camSky.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    // Flamingo non-tap weapon: follow at 2x.
+    let gf = tk_arena(124u64)
+    tk_only_shooter(mut gf)
+    tk_set_weapon(mut gf, 0u64, 0u64)
+    assert gf.fire_active(80.0, 1.0)
+    gf.tick()
+    let cFl = std.json.Cursor.new(gf.snapshot_json())
+    let camFl = cFl.field("cam")?
+    assert camFl.str_or("mode", "")? == "follow"
+    assert (camFl.f64_or("zoom", 0.0)? - 2.0).abs() < 0.001
+    // Triples split: killed primary at index 0 must not break follow; minis tracked at 1x.
+    let gt = tk_arena(125u64)
+    tk_only_shooter(mut gt)
+    tk_set_weapon(mut gt, 5u64, 0u64)
+    assert gt.fire_active(55.0, 0.8)
+    assert gt.trigger_active()
+    assert gt.bullets[0].bid == 0u32
+    assert gt.bullets.len() == 4u64
+    gt.tick()
+    let cTr = std.json.Cursor.new(gt.snapshot_json())
+    let camTr = cTr.field("cam")?
+    assert camTr.str_or("mode", "")? == "follow"
+    assert (camTr.f64_or("zoom", 0.0)? - 1.0).abs() < 0.001
+    let tracked = gt.tracked_bullet()
+    assert tracked >= 0i64
+    assert gt.bullets[tracked.to_u64()].kind == BK_TRI_MINI
+    let tb = gt.world.get(gt.bullets[tracked.to_u64()].bid)
+    assert (camTr.f64_or("x", 999.0)? - tb.x).abs() < 0.05
+    assert (camTr.f64_or("y", 999.0)? - tb.y).abs() < 0.05
+}
+
+test "keep-far tap explosions keep blast zoom 1x while other blasts use 2x" {
+    let g = tk_arena(126u64)
+    g.explode(0.0, -30.0, 10.0, 100.0, 0.0, 0i64, "skyrocket_boom")
+    assert g.blastKeepFar
+    assert (g.blastZoom - 1.0).abs() < 0.001
+    let g2 = tk_arena(127u64)
+    g2.explode(0.0, -30.0, 10.0, 100.0, 0.0, 0i64, "flamingo_boom")
+    assert !g2.blastKeepFar
+    assert (g2.blastZoom - 2.0).abs() < 0.001
 }

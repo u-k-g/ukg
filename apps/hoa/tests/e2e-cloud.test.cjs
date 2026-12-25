@@ -974,20 +974,6 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
     };
 
-    const mouseClickAt = async (sessionId, x, y) => {
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
-        sessionId,
-      );
-      await sleep(35);
-      await cdp.send(
-        "Input.dispatchMouseEvent",
-        { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
-        sessionId,
-      );
-    };
-
     const touchTap = async (sessionId, x, y) => {
       await cdp.send(
         "Input.dispatchTouchEvent",
@@ -1033,6 +1019,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               return { done: true, phase: s.phase };
             }
             if (s.phase === "aim") {
+              host.send({ t: "aim", distance: 160, degree: 30, cancelled: false, touch: true });
+              core.tick(1);
+              b.tickFrame(0.02);
               host.send({ t: "kamikaze" });
               core.tick(1);
               b.tickFrame(0.02);
@@ -1609,11 +1598,13 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       15000,
       "aim phase active",
     );
-    assert.equal(aimInfo.cam.mode, "global", "aim camera mode is global");
-    assert.equal(aimInfo.cam.zoom, 1, "aim camera zoom is 1");
-    assert.equal(aimInfo.cam.x, 0, "aim camera x centered");
-    assert.equal(aimInfo.cam.y, -14, "aim camera y overview");
-    assert.equal(aimInfo.cam.pip, true, "aim camera still renders PiP");
+    assert.equal(aimInfo.cam.mode, "target", "turn start uses original target close-up");
+    assert.equal(aimInfo.cam.zoom, 10, "target camera zoom is 10x");
+    assert.equal(aimInfo.cam.pip, false, "target close-up hides PiP");
+    assert.ok(
+      Number.isFinite(aimInfo.cam.x) && Number.isFinite(aimInfo.cam.y),
+      "target camera centered on character",
+    );
     assert.equal(aimInfo.allRowsHaveTeam, true, "every body row carries team field at [10]");
     assert.equal(aimInfo.hasTeam0, true, "snapshot has team 0 blocks");
     assert.equal(aimInfo.hasTeam1, true, "snapshot has team 1 blocks");
@@ -1833,11 +1824,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       `(() => {
         const s = window.__hoaHost.snap();
         if (!s || s.phase !== "aim") return null;
+        if (!s.cam || s.cam.mode !== "global" || !s.cam.pip) return null;
         const aim = s.activeAim;
         const traj = Array.isArray(s.traj) ? s.traj.length : 0;
         if (!aim || !aim.visible) return null;
         if (traj <= 0 && !(Number(aim.power) > 0.02)) return null;
-        return { angle: Number(aim.angle), power: Number(aim.power), traj, phase: s.phase };
+        return {
+          angle: Number(aim.angle),
+          power: Number(aim.power),
+          traj,
+          phase: s.phase,
+          cam: { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) },
+        };
       })()`,
       15000,
       "big screen snapshot shows aim while phone drags",
@@ -1847,6 +1845,11 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       aimAfterDrag.angle > 25 && aimAfterDrag.angle < 50,
       `pull-back down-left should fire up-right (~35deg), got ${aimAfterDrag.angle}`,
     );
+    assert.equal(aimAfterDrag.cam.mode, "global", "first aim drag zooms out to global");
+    assert.equal(aimAfterDrag.cam.zoom, 1, "global aim zoom is 1x");
+    assert.equal(aimAfterDrag.cam.x, 0, "global aim x centered");
+    assert.equal(aimAfterDrag.cam.y, -14, "global aim overview y");
+    assert.equal(aimAfterDrag.cam.pip, true, "PiP appears once aim starts");
     const sentDuring = await evalJs(
       active.page.sessionId,
       "window.__hoaController.peerLink().getSentCounts()",
@@ -1862,6 +1865,14 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       await evalJs(active.page.sessionId, "window.__hoaController.linkStatus().transport"),
       "p2p",
     );
+    const liveAimDebug = await waitEval(
+      screenA.sessionId,
+      `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "global" && d.pip === true && Math.abs(d.cam.zoom - 1) < 0.15 ? d : null; })()`,
+      6000,
+      "live big screen camera zooms out to global on aim",
+    );
+    assert.equal(liveAimDebug.pip, true, "live aim PiP debug true");
+    assert.ok(Math.abs(liveAimDebug.cam.zoom - 1) < 0.15, `live aim zoom ${liveAimDebug.cam.zoom}`);
     await screenshot(screenA.sessionId, "live-web-aim.png", 15000);
     await screenshot(active.page.sessionId, "live-web-aim-phone-pull.png", 8000);
 
@@ -1882,12 +1893,16 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           const b0 = rows[0];
           return {
             phase: s.phase,
+            weaponId: s.weaponId,
             bullets: rows.length,
             fx: (s.fx || []).length,
             sounds: (s.sounds || []).length,
             bx: b0 ? Number(b0[1]) : null,
             by: b0 ? Number(b0[2]) : null,
             bang: b0 ? Number(b0[3]) : null,
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
           };
         }
         return null;
@@ -1897,7 +1912,28 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     console.log("e2e-cloud: flight after P2P release", JSON.stringify(flightSnap));
     assert.ok(flightSnap.bullets > 0 || flightSnap.phase === "flight", "shot did not fire");
-    if (Number.isFinite(flightSnap.bang)) {
+    assert.ok(flightSnap.cam, "flight snapshot carries camera");
+    assert.ok(
+      flightSnap.cam.mode === "follow" || flightSnap.cam.mode === "blast",
+      `flight camera follow/blast, got ${flightSnap.cam.mode}`,
+    );
+    const liveKeepFar = ["skyrocket", "triples", "granola", "squirrel", "drone"].includes(
+      String(flightSnap.weaponId),
+    );
+    assert.equal(
+      flightSnap.cam.zoom,
+      liveKeepFar ? 1 : 2,
+      `flight camera zoom for ${flightSnap.weaponId} is ${liveKeepFar ? 1 : 2}x`,
+    );
+    assert.equal(flightSnap.cam.pip, true, "PiP stays visible in flight");
+    if (Number.isFinite(flightSnap.bx)) {
+      assert.ok(Math.abs(flightSnap.cam.x - flightSnap.bx) < 0.02, "flight camera x tracks bullet");
+      assert.ok(Math.abs(flightSnap.cam.y - flightSnap.by) < 0.02, "flight camera y tracks bullet");
+    }
+    if (
+      Number.isFinite(flightSnap.bang) &&
+      !["drone", "boulder", "flamingo"].includes(String(flightSnap.weaponId))
+    ) {
       const n = ((flightSnap.bang % 360) + 360) % 360;
       assert.ok(
         n > 5 && n < 85,
@@ -1912,7 +1948,13 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         if (!s) return null;
         const rows = Array.isArray(s.bullets) ? s.bullets : [];
         const b0 = rows[0];
-        return { phase: s.phase, bx: b0 ? Number(b0[1]) : null, by: b0 ? Number(b0[2]) : null, bang: b0 ? Number(b0[3]) : null };
+        return {
+          phase: s.phase,
+          bx: b0 ? Number(b0[1]) : null,
+          by: b0 ? Number(b0[2]) : null,
+          bang: b0 ? Number(b0[3]) : null,
+          cam: s.cam ? { x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), mode: s.cam.mode } : null,
+        };
       })()`,
     );
     if (flightNext && Number.isFinite(flightNext.bx) && Number.isFinite(flightSnap.bx)) {
@@ -1920,6 +1962,17 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         flightNext.bx > flightSnap.bx + 0.3,
         `bullet did not travel right/up after release: ${JSON.stringify({ flightSnap, flightNext })}`,
       );
+      if (flightNext.cam && flightNext.phase === "flight") {
+        assert.equal(
+          flightNext.cam.zoom,
+          liveKeepFar ? 1 : 2,
+          `flight camera holds ${liveKeepFar ? 1 : 2}x`,
+        );
+        assert.ok(
+          Math.abs(flightNext.cam.x - flightNext.bx) < 0.05,
+          "follow camera keeps tracking bullet x",
+        );
+      }
     }
     await waitEval(
       screenA.sessionId,
@@ -2289,6 +2342,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       const passRoom = "PASS1";
       const passScreen = await openPage("passScreen", 1920, 1080, false);
       await navigate(passScreen.sessionId, `${base}/?room=${passRoom}`);
+      await cdp.send("Page.bringToFront", {}, passScreen.sessionId);
       await waitEval(
         passScreen.sessionId,
         `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn"))`,
@@ -2381,6 +2435,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
             weaponId: s.weaponId,
             banner: s.banner,
             passPlay: s.passPlay,
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
             local: window.__hoaHost.bridge().canLocalControl(),
             canLocalAim: window.__hoaHost.session.canLocalAim(),
             debug: window.__hoaHost.screenDebug(),
@@ -2410,10 +2467,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       assert.equal(passAim.weaponId, "squirrel", "deterministic PASS1 White weapon");
       assert.match(String(passAim.banner?.title || ""), /WHITE/i, "White turn banner");
+      assert.equal(passAim.cam.mode, "target", "White turn starts in target close-up");
+      assert.equal(passAim.cam.zoom, 10, "White target close-up is 10x");
+      assert.equal(passAim.cam.pip, false, "target close-up hides PiP");
       assert.ok(passAim.debug.groundY > 0 && passAim.debug.horizonY === passAim.debug.groundY);
-      const passGroundBaseline = passAim.debug.groundY;
-      const passHorizonBaseline = passAim.debug.horizonY;
-      await screenshot(passScreen.sessionId, "pass-play-desktop-white-aim.png", 15000);
+      const passTurnStart = await waitEval(
+        passScreen.sessionId,
+        `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "target" && d.cam.zoom > 8.5 && d.pip === false ? d : null; })()`,
+        5000,
+        "desktop camera settles on turn-start target close-up",
+      );
+      assert.equal(passTurnStart.pip, false);
+      await screenshot(passScreen.sessionId, "pass-play-desktop-white-turn-start.png", 15000);
 
       const passCanvas = await evalJs(
         passScreen.sessionId,
@@ -2461,7 +2526,10 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           const angle = Number(a.angle);
           const power = Number(a.power);
           const traj = Array.isArray(s.traj) ? s.traj.length : 0;
-          if (angle <= 25 || angle >= 50 || traj <= 0) return null;
+          if (angle <= 25 || angle >= 50) return null;
+          // Own structures now collide too, so aiming into the house can clip the
+          // preview to zero dots; activeAim still updates while dragging.
+          if (traj > 20) return null;
           return { angle, power, traj, visible: a.visible };
         })()`,
         10000,
@@ -2470,6 +2538,43 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.ok(
         whiteAimDrag.angle > 28 && whiteAimDrag.angle < 45,
         `White aim angle ${whiteAimDrag.angle}`,
+      );
+      const passAimSnapshot = await waitEval(
+        passScreen.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "aim" || !s.cam) return null;
+          if (s.cam.mode !== "global" || Number(s.cam.zoom) !== 1 || !s.cam.pip) return null;
+          return { mode: s.cam.mode, zoom: Number(s.cam.zoom), x: Number(s.cam.x), y: Number(s.cam.y), pip: Boolean(s.cam.pip) };
+        })()`,
+        6000,
+        "White first aim drag enters global overview with PiP",
+      );
+      assert.equal(passAimSnapshot.mode, "global");
+      assert.equal(passAimSnapshot.zoom, 1);
+      assert.equal(passAimSnapshot.pip, true);
+      const passAimGlobal = await waitEval(
+        passScreen.sessionId,
+        `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "global" && d.pip === true && Math.abs(d.cam.zoom - 1) < 0.12 ? d : null; })()`,
+        6000,
+        "desktop camera zooms out to global overview on aim",
+      );
+      assert.equal(passAimGlobal.horizonY, passAimGlobal.groundY);
+      await screenshot(passScreen.sessionId, "pass-play-desktop-white-aim.png", 15000);
+      const passOwnBefore = await evalJs(
+        passScreen.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          let blocks = 0;
+          let hp = 0;
+          for (const b of Array.isArray(s.bodies) ? s.bodies : []) {
+            if (Number(b[10]) === 0) {
+              blocks += 1;
+              hp += Number(b[8]);
+            }
+          }
+          return { blocks, hp };
+        })()`,
       );
       await cdp.send(
         "Input.dispatchMouseEvent",
@@ -2483,78 +2588,75 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         },
         passScreen.sessionId,
       );
-      const whiteTriggerReady = await waitEval(
+      // White's squirrel at ~35deg now collides with the team's own house:
+      // the shot detonates immediately, damages own structure, and never spawns minis.
+      const passBlastFrame = await waitEval(
         passScreen.sessionId,
         `(() => {
           const s = window.__hoaHost.snap();
-          if (!s || s.phase !== "flight" || !s.triggerHint || !s.tapPrompt) return null;
-          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          if (!s || !s.cam || s.cam.mode !== "blast") return null;
+          const d = window.__hoaHost.screenDebug();
+          const kinds = (Array.isArray(s.bullets) ? s.bullets : []).map((b) => Number(b[0]));
+          let ownBlocks = 0;
+          let ownHp = 0;
+          for (const b of Array.isArray(s.bodies) ? s.bodies : []) {
+            if (Number(b[10]) === 0) {
+              ownBlocks += 1;
+              ownHp += Number(b[8]);
+            }
+          }
           return {
             phase: s.phase,
-            triggerHint: s.triggerHint,
-            tapPrompt: s.tapPrompt,
-            bullets: rows.map((b) => Number(b[0])),
-            activeTeam: s.activeTeam,
+            mode: s.cam.mode,
+            zoom: Number(s.cam.zoom),
+            x: Number(s.cam.x),
+            y: Number(s.cam.y),
+            pip: Boolean(s.cam.pip),
+            shake: Number(s.cam.shake),
+            minis: kinds.filter((k) => k === 10).length,
+            triggerHint: Boolean(s.triggerHint),
+            ownBlocks,
+            ownHp,
+            debug: d,
           };
         })()`,
-        10000,
-        "White mouse release fires and triggerHint appears",
+        25000,
+        "White shot produces blast camera hold on own house",
       );
-      assert.equal(Number(whiteTriggerReady.activeTeam), 0);
+      assert.equal(passBlastFrame.mode, "blast");
+      assert.equal(passBlastFrame.zoom, 1, "squirrel tap blast keeps far 1x zoom");
+      assert.equal(passBlastFrame.pip, true, "blast keeps PiP visible");
+      assert.ok(passBlastFrame.shake > 0.05, `blast shake active: ${passBlastFrame.shake}`);
+      assert.equal(passBlastFrame.debug.pip, true, "blast debug PiP true");
+      assert.equal(passBlastFrame.debug.horizonY, passBlastFrame.debug.groundY);
+      assert.equal(passBlastFrame.minis, 0, "White squirrel spawned no nut bomb minis");
       assert.ok(
-        whiteTriggerReady.bullets.includes(9),
-        `squirrel bullet in flight: ${JSON.stringify(whiteTriggerReady.bullets)}`,
+        !passBlastFrame.triggerHint,
+        "own-house impact detonates before a trigger window remains",
       );
-      // Tap immediately while the trigger window is open (squirrel explodes on impact).
-      await mouseClickAt(
-        passScreen.sessionId,
-        passCanvas.left + passCanvas.w * 0.5,
-        passCanvas.top + passCanvas.h * 0.45,
+      assert.ok(
+        passBlastFrame.ownBlocks < passOwnBefore.blocks ||
+          passBlastFrame.ownHp < passOwnBefore.hp - 0.001,
+        `own house took self-damage: before=${JSON.stringify(passOwnBefore)} after={"blocks":${passBlastFrame.ownBlocks},"hp":${passBlastFrame.ownHp}}`,
       );
-      const whiteTriggered = await waitEval(
+      await screenshot(passScreen.sessionId, "pass-play-desktop-white-blast.png", 15000);
+      const passSettle = await waitEval(
         passScreen.sessionId,
         `(() => {
           const s = window.__hoaHost.snap();
-          if (!s) return null;
-          const rows = Array.isArray(s.bullets) ? s.bullets : [];
-          const minis = rows.filter((b) => Number(b[0]) === 10).length;
-          if (minis < 1) return null;
-          return {
-            minis,
-            kinds: rows.map((b) => Number(b[0])),
-            sounds: Array.isArray(s.sounds) ? s.sounds.map((r) => String(r[0])) : [],
-            triggerHint: Boolean(s.triggerHint),
-          };
+          if (!s || s.phase !== "settle" || !s.cam) return null;
+          const d = window.__hoaHost.screenDebug();
+          if (s.cam.mode !== "global" || Number(s.cam.zoom) !== 1 || !s.cam.pip) return null;
+          if (!d || d.pip !== true) return null;
+          return { phase: s.phase, mode: s.cam.mode, zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip), debug: d };
         })()`,
-        10000,
-        "screen tap triggers White squirrel hop/mini",
+        45000,
+        "settle returns to global 1x while PiP stays visible",
       );
-      assert.ok(whiteTriggered.minis >= 1, "White trigger spawned squirrel mini");
-      const passFlightFrame = await evalJs(
-        passScreen.sessionId,
-        `new Promise((resolve) => {
-          const check = () => {
-            const s = window.__hoaHost.snap();
-            resolve({
-              debug: window.__hoaHost.screenDebug(),
-              phase: s ? s.phase : null,
-              camMode: s && s.cam ? s.cam.mode : null,
-            });
-          };
-          requestAnimationFrame(() => requestAnimationFrame(check));
-        })`,
-      );
-      assert.equal(passFlightFrame.phase, "flight", "flight frame still in flight");
-      assert.notEqual(passFlightFrame.camMode, "global", "flight uses follow camera");
-      assert.ok(
-        Math.abs(passFlightFrame.debug.groundY - passGroundBaseline) < 0.01,
-        `ground line moved between aim and flight: ${passGroundBaseline} -> ${passFlightFrame.debug.groundY}`,
-      );
-      assert.ok(
-        Math.abs(passFlightFrame.debug.horizonY - passHorizonBaseline) < 0.01,
-        `horizon moved between aim and flight: ${passHorizonBaseline} -> ${passFlightFrame.debug.horizonY}`,
-      );
-      await screenshot(passScreen.sessionId, "pass-play-desktop-white-flight.png", 15000);
+      assert.equal(passSettle.mode, "global");
+      assert.equal(passSettle.zoom, 1);
+      assert.equal(passSettle.pip, true);
+      assert.equal(passSettle.debug.pip, true);
 
       const redTurn = await waitEval(
         passScreen.sessionId,
@@ -2564,13 +2666,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           if (!l || l.passPlay !== true || !s) return null;
           if (s.phase !== "aim" || Number(s.activeTeam) !== 1) return null;
           if (s.activePlayerName !== "Red") return null;
-          return {
-            phase: s.phase,
+          const d = window.__hoaHost.screenDebug();
+          if (!d || d.mode !== "target" || d.pip !== false) return null;
+          return {            phase: s.phase,
             activeTeam: s.activeTeam,
             activePlayerName: s.activePlayerName,
             weaponId: s.weaponId,
             banner: s.banner,
             triggerHint: Boolean(s.triggerHint),
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
+            debugPip: d.pip,
           };
         })()`,
         60000,
@@ -2578,6 +2685,10 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       assert.equal(redTurn.activePlayerName, "Red");
       assert.match(String(redTurn.banner?.title || ""), /RED/i, "Red turn banner indicator");
+      assert.equal(redTurn.cam.mode, "target", "next turn returns to target close-up");
+      assert.equal(redTurn.cam.zoom, 10, "next turn target zoom is 10x");
+      assert.equal(redTurn.cam.pip, false, "next turn hides PiP");
+      assert.equal(redTurn.debugPip, false, "next turn screen debug hides PiP");
       await screenshot(passScreen.sessionId, "pass-play-desktop-red-turn.png", 15000);
 
       // Red mouse pull-back aim + fire.
@@ -2877,11 +2988,31 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       const passBloodRoom = "PASS3";
       const passBlood = await openPage("passBlood", 1920, 1080, false);
       await navigate(passBlood.sessionId, `${base}/?room=${passBloodRoom}&blood=1`);
+      await cdp.send("Page.bringToFront", {}, passBlood.sessionId);
       await waitEval(
         passBlood.sessionId,
         `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn") && document.body.classList.contains("blood-mode"))`,
         30000,
         "blood pass QR lobby",
+      );
+      // Use an open high-roof layout so the Blood flight frame can stay in flight.
+      await evalJs(
+        passBlood.sessionId,
+        `(() => {
+          const core = window.__hoaHost.core();
+          core.addPlayer("cfg-blood", "Cfg");
+          core.onMessage(
+            "cfg-blood",
+            JSON.stringify({
+              t: "set_layouts",
+              teamA: "condo-tower",
+              teamB: "condo-tower",
+              central: "driveway-ramp",
+            }),
+          );
+          core.onMessage("cfg-blood", JSON.stringify({ t: "set_weapons", ids: ["flamingo"] }));
+          core.removePlayer("cfg-blood");
+        })()`,
       );
       await clickSelector(passBlood.sessionId, "#lobby-menu-btn", "blood TV MENU");
       await clickSelector(passBlood.sessionId, "#menu-pass-play", "blood PASS & PLAY");
@@ -2898,6 +3029,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
             activePlayerName: s.activePlayerName,
             weaponId: s.weaponId,
             debug: window.__hoaHost.screenDebug(),
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
             passBg: getComputedStyle(document.querySelector(".qr-board-single") || document.body).backgroundColor,
           };
         })()`,
@@ -2906,6 +3040,15 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       assert.equal(bloodAim.activePlayerName, "White");
       assert.ok(bloodAim.debug.groundY > 0);
+      assert.equal(bloodAim.cam.mode, "target", "Blood turn starts in target close-up");
+      assert.equal(bloodAim.cam.zoom, 10, "Blood target zoom is 10x");
+      assert.equal(bloodAim.cam.pip, false, "Blood target hides PiP");
+      const bloodTurnStart = await waitEval(
+        passBlood.sessionId,
+        `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "target" && d.cam.zoom > 8.5 && d.pip === false ? d : null; })()`,
+        5000,
+        "blood camera settles on turn-start target close-up",
+      );
       await screenshot(passBlood.sessionId, "pass-play-blood-aim.png", 15000);
       const bloodCanvas = await evalJs(
         passBlood.sessionId,
@@ -2950,6 +3093,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
               debug: window.__hoaHost.screenDebug(),
               phase: s ? s.phase : null,
               camMode: s && s.cam ? s.cam.mode : null,
+              cam: s && s.cam
+                ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+                : null,
               warm,
               blood: document.body.classList.contains("blood-mode"),
             });
@@ -2958,16 +3104,24 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         })`,
       );
       assert.equal(bloodFlight.phase, "flight");
-      assert.notEqual(bloodFlight.camMode, "global", "blood flight uses follow camera");
+      assert.ok(
+        bloodFlight.camMode === "follow" || bloodFlight.camMode === "blast",
+        "blood flight uses follow/blast camera",
+      );
+      assert.ok(bloodFlight.cam, "blood flight snapshot has camera");
+      assert.equal(bloodFlight.cam.zoom, 2, "blood flight camera zoom is 2x");
+      assert.equal(bloodFlight.cam.pip, true, "blood flight keeps PiP visible");
       assert.equal(bloodFlight.blood, true);
       assert.equal(bloodFlight.warm, 0, "blood flight has no warm yellow/amber pixels");
+      assert.equal(bloodFlight.debug.pip, true, "blood flight debug keeps PiP");
       assert.ok(
-        Math.abs(bloodFlight.debug.groundY - bloodAim.debug.groundY) < 0.01,
-        `blood ground moved aim->flight: ${bloodAim.debug.groundY} -> ${bloodFlight.debug.groundY}`,
+        Math.abs(bloodFlight.debug.groundY - bloodTurnStart.groundY) > 4,
+        `blood ground moves with the world aim->flight: ${bloodTurnStart.groundY} -> ${bloodFlight.debug.groundY}`,
       );
+      assert.equal(bloodFlight.debug.horizonY, bloodFlight.debug.groundY);
       assert.ok(
-        Math.abs(bloodFlight.debug.horizonY - bloodAim.debug.horizonY) < 0.01,
-        `blood horizon moved aim->flight: ${bloodAim.debug.horizonY} -> ${bloodFlight.debug.horizonY}`,
+        bloodFlight.debug.cam.zoom < bloodTurnStart.cam.zoom && bloodFlight.debug.cam.zoom > 1.1,
+        `blood camera zooms out from target toward follow: ${bloodTurnStart.cam.zoom} -> ${bloodFlight.debug.cam.zoom}`,
       );
       await screenshot(passBlood.sessionId, "pass-play-blood-flight.png", 15000);
       await closePage(passBlood);
@@ -3076,6 +3230,15 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     await sleep(450);
     await screenshot(fixtureScreen.sessionId, "fixture-aim.png", 15000);
+    await navigate(fixtureScreen.sessionId, `${base}/?fixture=round2&room=FIX1`);
+    await waitEval(
+      fixtureScreen.sessionId,
+      `document.body.classList.contains("in-game") && !document.body.classList.contains("blood-mode")`,
+      15000,
+      "fixture round2 normal skin",
+    );
+    await sleep(450);
+    await screenshot(fixtureScreen.sessionId, "fixture-round2-sides.png", 15000);
     await navigate(fixtureScreen.sessionId, `${base}/?fixture=ingame&blood=1&room=FIX1`);
     await waitEval(
       fixtureScreen.sessionId,
@@ -3130,6 +3293,54 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     );
     await sleep(200);
     await screenshot(fixturePhone.sessionId, "fixture-phone.png", 8000);
+
+    const fixturePhonePortrait = await openPage("fixturePhonePortrait", 390, 844, true);
+    await navigate(fixturePhonePortrait.sessionId, `${base}/play?fixture=yourturn&room=FIX1`);
+    const phoneYurturn = await waitEval(
+      fixturePhonePortrait.sessionId,
+      `(() => {
+        const desc = document.querySelector(".yourturn-view .pad-desc");
+        if (!desc) return null;
+        const r = document.documentElement;
+        return {
+          desc: desc.textContent.trim(),
+          overflowX: r.scrollWidth > window.innerWidth + 1,
+          overflowY: r.scrollHeight > window.innerHeight + 1,
+          team: document.getElementById("app")?.className || "",
+        };
+      })()`,
+      10000,
+      "fixture phone yourturn with concise weapon description",
+    );
+    assert.ok(
+      phoneYurturn.desc.length > 0 && phoneYurturn.desc.length <= 40,
+      `weapon desc too long: ${phoneYurturn.desc}`,
+    );
+    assert.equal(phoneYurturn.overflowX, false, "phone yourturn horizontal overflow");
+    assert.equal(phoneYurturn.overflowY, false, "phone yourturn vertical overflow");
+    await sleep(200);
+    await screenshot(fixturePhonePortrait.sessionId, "fixture-phone-yourturn.png", 8000);
+
+    await navigate(fixturePhonePortrait.sessionId, `${base}/play?fixture=waiting&room=FIX1`);
+    await waitEval(
+      fixturePhonePortrait.sessionId,
+      `document.querySelector(".wait-view h1")?.textContent?.trim() === "Waiting"`,
+      10000,
+      "fixture phone waiting view",
+    );
+    await sleep(150);
+    await screenshot(fixturePhonePortrait.sessionId, "fixture-phone-waiting.png", 8000);
+
+    await navigate(fixturePhonePortrait.sessionId, `${base}/play?fixture=spectator&room=FIX1`);
+    await waitEval(
+      fixturePhonePortrait.sessionId,
+      `document.querySelector(".wait-view h1")?.textContent?.trim() === "Spectating"`,
+      10000,
+      "fixture phone spectator view",
+    );
+    await sleep(150);
+    await screenshot(fixturePhonePortrait.sessionId, "fixture-phone-spectator.png", 8000);
+    await closePage(fixturePhonePortrait);
 
     // ================================================================
     // j) Two-screen takeover: replaced screen never auto-reconnects
@@ -3574,6 +3785,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         passMobile.sessionId,
       );
       await navigate(passMobile.sessionId, `${base}/?room=${passMobileRoom}`);
+      await cdp.send("Page.bringToFront", {}, passMobile.sessionId);
       await waitEval(
         passMobile.sessionId,
         `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("qr-join") && document.getElementById("lobby-menu-btn"))`,
@@ -3630,8 +3842,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         passMobile.sessionId,
         `(() => {
           const l = window.__hoaHost.lobby();
-          const s = window.__hoaHost.snap();
-          if (!l || l.phase !== "playing" || l.passPlay !== true) return null;
+          const s = window.__hoaHost.snap();          if (!l || l.phase !== "playing" || l.passPlay !== true) return null;
           if (!s || s.phase !== "aim" || s.passPlay !== true || Number(s.activeTeam) !== 0) return null;
           if (s.activePlayerName !== "White") return null;
           if (l.players.some((p) => p.ai) || l.players.some((p) => p.id === "local-screen")) return null;
@@ -3642,6 +3853,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
             activePlayerName: s.activePlayerName,
             weaponId: s.weaponId,
             banner: s.banner,
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
             local: window.__hoaHost.bridge().canLocalControl(),
             debug: window.__hoaHost.screenDebug(),
             players: l.players.map((p) => ({ id: p.id, team: p.team, ai: p.ai })),
@@ -3660,9 +3874,19 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         true,
         "mobile portrait weapon callout visible at turn start",
       );
+      assert.equal(mobilePassAim.cam.mode, "target", "mobile turn starts in target close-up");
+      assert.equal(mobilePassAim.cam.zoom, 10, "mobile target zoom is 10x");
+      assert.equal(mobilePassAim.cam.pip, false, "mobile target hides PiP");
+      assert.equal(mobilePassAim.debug.pip, false, "mobile target debug hides PiP");
       assert.ok(
         mobilePassAim.debug.groundY > 0 &&
           mobilePassAim.debug.horizonY === mobilePassAim.debug.groundY,
+      );
+      await waitEval(
+        passMobile.sessionId,
+        `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "target" && d.cam.zoom > 8.5 && d.pip === false ? d : null; })()`,
+        5000,
+        "mobile camera settles on turn-start target close-up",
       );
       await screenshot(passMobile.sessionId, "pass-play-mobile-white-aim.png", 12000);
 
@@ -3746,11 +3970,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           const s = window.__hoaHost.snap();
           const a = s && s.activeAim;
           if (!s || s.phase !== "aim" || !a || !a.visible) return null;
+          if (!s.cam || s.cam.mode !== "global" || Number(s.cam.zoom) !== 1 || !s.cam.pip) return null;
           const angle = Number(a.angle);
           if (angle <= 25 || angle >= 50) return null;
           const traj = Array.isArray(s.traj) ? s.traj.length : 0;
-          if (traj <= 0) return null;
-          return { angle, power: Number(a.power), traj };
+          // Own structures collide, so a shot into the house may have no preview dots.
+          if (traj > 20) return null;
+          return {
+            angle,
+            power: Number(a.power),
+            traj,
+            cam: { mode: s.cam.mode, zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) },
+          };
         })()`,
         10000,
         "mobile White touch pull-back aim",
@@ -3759,63 +3990,77 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         mobileDragAim.angle > 28 && mobileDragAim.angle < 45,
         `mobile aim angle ${mobileDragAim.angle}`,
       );
+      assert.equal(mobileDragAim.cam.mode, "global");
+      assert.equal(mobileDragAim.cam.zoom, 1);
+      assert.equal(mobileDragAim.cam.pip, true);
+      const mobileAimGlobal = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const d = window.__hoaHost.screenDebug();
+          if (!d) return null;
+          if (d.mode !== "global" || d.pip !== true) return null;
+          if (Math.abs(d.cam.zoom - 1) >= 0.12) return null;
+          if (d.weaponCallout && d.weaponCallout.visible) return null;
+          return d;
+        })()`,
+        6000,
+        "mobile camera zooms out to global aim while callout stays hidden",
+      );
+      assert.equal(mobileAimGlobal.pip, true, "mobile aim PiP visible after callout hidden");
+      assert.equal(
+        mobileAimGlobal.weaponCallout.visible,
+        false,
+        "callout stays hidden independently",
+      );
+      assert.equal(mobileAimGlobal.horizonY, mobileAimGlobal.groundY);
+      await screenshot(passMobile.sessionId, "pass-play-mobile-white-aim-pip.png", 12000);
       await cdp.send(
         "Input.dispatchTouchEvent",
         { type: "touchEnd", touchPoints: [] },
         passMobile.sessionId,
       );
-      await waitEval(
+      // White's tri_main at ~35deg collides with the team's own house: no
+      // trigger window and no split minis are produced.
+      const mobileWhiteShot = await waitEval(
         passMobile.sessionId,
         `(() => {
           const s = window.__hoaHost.snap();
-          if (!s || s.phase !== "flight" || !s.triggerHint) return null;
+          if (!s || (s.phase !== "flight" && s.phase !== "settle")) return null;
+          if (s.triggerHint) return null;
           const rows = Array.isArray(s.bullets) ? s.bullets : [];
-          return rows.some((b) => Number(b[0]) === 5) ? { triggerHint: s.triggerHint, count: rows.length } : null;
+          if (rows.some((b) => Number(b[0]) === 6)) return null;
+          return { phase: s.phase, bullets: rows.length, kinds: rows.map((b) => Number(b[0])) };
         })()`,
         10000,
-        "mobile White touch release fires tri_main",
+        "mobile White shot hits own house without trigger or split",
       );
-      await touchTap(
-        passMobile.sessionId,
-        mobileCanvas.left + mobileCanvas.w * 0.5,
-        mobileCanvas.top + mobileCanvas.h * 0.42,
+      assert.equal(
+        mobileWhiteShot.kinds.includes(6),
+        false,
+        "own-house impact did not split into tri minis",
       );
-      await waitEval(
-        passMobile.sessionId,
-        `(() => {
-          const s = window.__hoaHost.snap();
-          if (!s) return null;
-          const rows = Array.isArray(s.bullets) ? s.bullets : [];
-          return rows.filter((b) => Number(b[0]) === 6).length >= 3 ? true : null;
-        })()`,
-        10000,
-        "mobile screen tap triggers tri split",
-      );
-      const mobileFlightFrame = await evalJs(
-        passMobile.sessionId,
-        `new Promise((resolve) => {
-          const check = () => {
-            const s = window.__hoaHost.snap();
-            resolve({
-              debug: window.__hoaHost.screenDebug(),
-              phase: s ? s.phase : null,
-              camMode: s && s.cam ? s.cam.mode : null,
-            });
-          };
-          requestAnimationFrame(() => requestAnimationFrame(check));
-        })`,
-      );
-      assert.equal(mobileFlightFrame.phase, "flight", "mobile flight frame still in flight");
-      assert.notEqual(mobileFlightFrame.camMode, "global", "mobile flight uses follow camera");
-      assert.ok(
-        Math.abs(mobileFlightFrame.debug.groundY - mobilePassAim.debug.groundY) < 0.01,
-        `mobile ground moved aim->flight: ${mobilePassAim.debug.groundY} -> ${mobileFlightFrame.debug.groundY}`,
-      );
-      assert.ok(
-        Math.abs(mobileFlightFrame.debug.horizonY - mobilePassAim.debug.horizonY) < 0.01,
-        `mobile horizon moved aim->flight: ${mobilePassAim.debug.horizonY} -> ${mobileFlightFrame.debug.horizonY}`,
-      );
+      assert.equal(mobileWhiteShot.kinds.includes(10), false, "no squirrel minis spawned");
       await screenshot(passMobile.sessionId, "pass-play-mobile-white-flight.png", 12000);
+      const mobileSettle = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "settle" || !s.cam) return null;
+          const d = window.__hoaHost.screenDebug();
+          if (!s.cam.pip || !d || d.pip !== true) return null;
+          return {
+            phase: s.phase,
+            mode: s.cam.mode,
+            zoom: Number(s.cam.zoom),
+            pip: Boolean(s.cam.pip),
+            debugPip: d.pip,
+          };
+        })()`,
+        45000,
+        "mobile settle keeps PiP visible",
+      );
+      assert.equal(mobileSettle.pip, true);
+      assert.equal(mobileSettle.debugPip, true);
 
       const mobileRedTurn = await waitEval(
         passMobile.sessionId,
@@ -3824,13 +4069,28 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           const s = window.__hoaHost.snap();
           if (!l || l.passPlay !== true || !s) return null;
           if (s.phase !== "aim" || Number(s.activeTeam) !== 1 || s.activePlayerName !== "Red") return null;
-          return { activeTeam: s.activeTeam, activePlayerName: s.activePlayerName, banner: s.banner, weaponId: s.weaponId };
+          const d = window.__hoaHost.screenDebug();
+          if (!d || d.mode !== "target" || d.pip !== false) return null;
+          return {
+            activeTeam: s.activeTeam,
+            activePlayerName: s.activePlayerName,
+            banner: s.banner,
+            weaponId: s.weaponId,
+            cam: s.cam
+              ? { mode: s.cam.mode, zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
+            debugPip: d.pip,
+          };
         })()`,
         60000,
         "mobile Red turn active",
       );
       assert.equal(mobileRedTurn.activePlayerName, "Red");
       assert.match(String(mobileRedTurn.banner?.title || ""), /RED/i, "mobile Red turn banner");
+      assert.equal(mobileRedTurn.cam.mode, "target", "mobile next turn returns to target");
+      assert.equal(mobileRedTurn.cam.zoom, 10, "mobile next turn target zoom 10x");
+      assert.equal(mobileRedTurn.cam.pip, false, "mobile next turn hides PiP");
+      assert.equal(mobileRedTurn.debugPip, false, "mobile next turn debug hides PiP");
       const redCallout = await waitEval(
         passMobile.sessionId,
         `(() => {
@@ -4009,6 +4269,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         skyPage.sessionId,
       );
       await navigate(skyPage.sessionId, `${base}/?room=SKY1`);
+      await cdp.send("Page.bringToFront", {}, skyPage.sessionId);
       await waitEval(
         skyPage.sessionId,
         `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("lobby-menu-btn"))`,
@@ -4021,6 +4282,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         `(() => {
           const core = window.__hoaHost.core();
           core.addPlayer("cfg-sky", "Cfg");
+          core.onMessage("cfg-sky", JSON.stringify({ t: "set_layouts", teamA: "floating-lots", teamB: "floating-lots", central: "driveway-ramp" }));
           core.onMessage("cfg-sky", JSON.stringify({ t: "set_weapons", ids: ["skyrocket"] }));
           core.removePlayer("cfg-sky");
           window.__hoaHost.send({ t: "start_pass" });
@@ -4035,21 +4297,44 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
             weaponId: s.weaponId,
             weaponName: s.weaponName,
             aimAngle: Number(s.activeAim?.angle ?? NaN),
+            aimVisible: Boolean(s.activeAim?.visible),
+            traj: Array.isArray(s.traj) ? s.traj.length : -1,
+            helpBanner: Boolean(s.banner?.title),
             callout: window.__hoaHost.screenDebug()?.weaponCallout ?? null,
+            debug: window.__hoaHost.screenDebug(),
+            cam: s.cam
+              ? { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) }
+              : null,
+            docW: document.documentElement.scrollWidth,
+            vw: window.innerWidth,
           };
         })()`,
         20000,
         "skyPage enters aim with Skyrocket Loop",
       );
       assert.equal(skyAim.weaponId, "skyrocket");
-      assert.ok(
-        Math.abs(skyAim.aimAngle - 25) < 1.5,
-        `skyrocket default aim should be ~25 deg, got ${skyAim.aimAngle}`,
-      );
+      assert.equal(skyAim.aimVisible, false, "aim preview hidden until first drag");
+      assert.equal(skyAim.aimAngle, 0, "hidden activeAim reports zero angle");
+      assert.equal(skyAim.traj, 0, "no trajectory dots before first drag");
+      assert.equal(skyAim.helpBanner, true, "turn banner present at turn start");
       assert.equal(
         skyAim.callout?.visible,
         true,
         "landscape PiP weapon callout visible at turn start",
+      );
+      assert.equal(skyAim.cam.mode, "target", "landscape turn starts in target close-up");
+      assert.equal(skyAim.cam.zoom, 10, "landscape target zoom is 10x");
+      assert.equal(skyAim.cam.pip, false, "landscape target hides PiP");
+      assert.equal(skyAim.debug.pip, false);
+      assert.ok(
+        skyAim.docW <= skyAim.vw + 1,
+        `landscape no horizontal overflow: ${skyAim.docW} > ${skyAim.vw}`,
+      );
+      await waitEval(
+        skyPage.sessionId,
+        `(() => { const d = window.__hoaHost.screenDebug(); return d && d.mode === "target" && d.cam.zoom > 8.5 && d.pip === false ? d : null; })()`,
+        5000,
+        "landscape camera settles on turn-start target close-up",
       );
       await screenshot(skyPage.sessionId, "pass-play-mobile-landscape-skyrocket-aim.png", 12000);
 
@@ -4104,9 +4389,19 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         `(() => {
           const s = window.__hoaHost.snap();
           if (!s || s.phase !== "flight" || !s.triggerHint) return null;
+          if (!s.cam || s.cam.mode !== "follow" || Number(s.cam.zoom) !== 1 || !s.cam.pip) return null;
           const b = (s.bullets || []).find((row) => Number(row[0]) === 4);
           if (!b) return null;
-          return { x: Number(b[1]), y: Number(b[2]), angle: Number(b[3]), triggerHint: s.triggerHint };
+          const d = window.__hoaHost.screenDebug();
+          if (!d || d.pip !== true || d.mode !== "follow") return null;
+          return {
+            x: Number(b[1]),
+            y: Number(b[2]),
+            angle: Number(b[3]),
+            triggerHint: s.triggerHint,
+            cam: { mode: s.cam.mode, x: Number(s.cam.x), y: Number(s.cam.y), zoom: Number(s.cam.zoom), pip: Boolean(s.cam.pip) },
+            debugPip: d.pip,
+          };
         })()`,
         10000,
         "skyrocket enters spinning loop with triggerHint",
@@ -4115,22 +4410,32 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         loopInfo.y < 22,
         `skyrocket loop should stay inside visible sky (y < 22), got y=${loopInfo.y}`,
       );
+      assert.equal(loopInfo.cam.mode, "follow");
+      assert.equal(loopInfo.cam.zoom, 1, "tap weapon follow keeps global 1x zoom");
+      assert.equal(loopInfo.cam.pip, true);
+      assert.equal(loopInfo.debugPip, true);
       await screenshot(skyPage.sessionId, "pass-play-mobile-landscape-skyrocket-loop.png", 12000);
 
-      // Tap screen to launch straight in the current facing direction.
-      await touchTap(
-        skyPage.sessionId,
-        skyRect.left + skyRect.w * 0.5,
-        skyRect.top + skyRect.h * 0.5,
-      );
-      await waitEval(
+      // Tap trigger to straighten along the current facing at full speed (no detonation).
+      await evalJs(skyPage.sessionId, "window.__hoaHost.send({ t: 'trigger' })");
+      const skyStraight = await waitEval(
         skyPage.sessionId,
         `(() => {
           const s = window.__hoaHost.snap();
-          return s && (!s.triggerHint || s.phase !== "flight") ? true : null;
+          if (!s || s.phase !== "flight" || s.triggerHint) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          const b = rows.find((row) => Number(row[0]) === 4);
+          if (!b) return null;
+          const sounds = Array.isArray(s.sounds) ? s.sounds.map((r) => String(r[0])) : [];
+          return { x: Number(b[1]), y: Number(b[2]), sounds, count: rows.length };
         })()`,
         5000,
-        "tap launches skyrocket out of spinning loop",
+        "tap straightens skyrocket without detonating",
+      );
+      assert.ok(skyStraight.count >= 1, "rocket remains in flight after straighten tap");
+      assert.ok(
+        !skyStraight.sounds.includes("skyrocket_boom"),
+        `rocket must not explode on tap: sounds=${JSON.stringify(skyStraight.sounds)}`,
       );
 
       // Verify Violation Notice (citation) default aim angle and upper-Y sky OOB.
@@ -4151,15 +4456,19 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         `(() => {
           const s = window.__hoaHost.snap();
           if (!s || s.phase !== "aim" || s.weaponId !== "citation") return null;
-          return { weaponId: s.weaponId, aimAngle: Number(s.activeAim?.angle ?? NaN) };
+          return {
+            weaponId: s.weaponId,
+            aimAngle: Number(s.activeAim?.angle ?? NaN),
+            aimVisible: Boolean(s.activeAim?.visible),
+            traj: Array.isArray(s.traj) ? s.traj.length : -1,
+          };
         })()`,
         20000,
         "skyPage enters aim with Violation Notice",
       );
-      assert.ok(
-        Math.abs(citAim.aimAngle - 10) < 1.5,
-        `citation default aim should be ~10 deg, got ${citAim.aimAngle}`,
-      );
+      assert.equal(citAim.aimVisible, false, "citation aim preview hidden before drag");
+      assert.equal(citAim.aimAngle, 0, "citation hidden aim angle is zero, not 10");
+      assert.equal(citAim.traj, 0, "citation has no preview dots before drag");
       // Fire Citation upward into the sky and confirm it exits flight via upper-Y OOB (~80, not climbing to +400).
       await evalJs(
         skyPage.sessionId,
