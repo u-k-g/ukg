@@ -13,7 +13,9 @@ import { CTRL_ACK_TYPE, ReliableCtrlReceiver } from "./reliable-ctrl";
 export const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 5;
 export const RTC_START_REPLACE_AGE_MS = 3000;
-const SIM_INTERVAL_MS = 16;
+const BG_SIM_INTERVAL_MS = 50;
+const LINK_TICK_INTERVAL_MS = 100;
+const HOST_MAX_STEPS = 2;
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 /** Application close code used by HoaRoom when a newer screen replaces this one. */
@@ -156,10 +158,13 @@ export class HostSession {
   private replaced = false;
   private initPromise: Promise<void> | null = null;
   private simTimer: number | null = null;
+  private simRaf: number | null = null;
   private lastFrameMs = 0;
+  private lastLinkTickMs = 0;
   private attempt = 0;
   private retryTimer: number | null = null;
   private pageHideHandler: (() => void) | null = null;
+  private visHandler: (() => void) | null = null;
 
   constructor(opts: HostSessionOptions) {
     this.opts = opts;
@@ -262,7 +267,12 @@ export class HostSession {
       this.core = core;
       this.bridge = new RoomBridge({
         core,
-        opts: { room: this.room, publicOrigin: this.publicOrigin },
+        opts: {
+          room: this.room,
+          publicOrigin: this.publicOrigin,
+          maxSteps: HOST_MAX_STEPS,
+          skipIdleSnapshots: true,
+        },
         callbacks: {
           onToClient: (id, msg) => this.sendToController(id, msg),
           onToAllClients: (msg) => this.sendToAllControllers(msg),
@@ -737,6 +747,8 @@ export class HostSession {
   }
 
   private sendToAllControllers(msg: Record<string, unknown>): void {
+    // Skip WS serialization/broadcast when no remote phones are connected (e.g. Pass & Play).
+    if (this.peers.size === 0) return;
     // Lobby broadcasts stay on the reliable WS relay (tiny + infrequent).
     this.sendWsRaw({ t: "__to", to: "*", data: msg });
   }
@@ -746,29 +758,29 @@ export class HostSession {
   sendLocal(msg: Record<string, unknown>): boolean {
     if (this.closed || this.replaced || !this.bridge) return false;
     this.bridge.handleLocalScreenMessage(msg);
+    const t = typeof msg.t === "string" ? msg.t : "";
+    // Immediate feedback for interactive local controls without waiting for next tick.
+    if (t === "trigger" || t === "kamikaze" || t === "aim" || t === "pause") {
+      this.bridge.flushSnapshot();
+    }
     return true;
   }
 
-  // ---------- Simulation timer ----------
+  // ---------- Simulation loop (rAF-aligned when visible, fallback timer when hidden) ----------
 
-  private startLoop(): void {
-    if (typeof window === "undefined" || typeof window.setInterval !== "function") {
-      return;
-    }
-    if (this.simTimer !== null) return;
-    this.lastFrameMs = performance.now();
-    this.simTimer = window.setInterval(() => {
-      if (this.closed || this.replaced) return;
-      const now = performance.now();
-      const dt = Math.max(0, (now - this.lastFrameMs) / 1000);
-      this.lastFrameMs = now;
-      if (this.bridge) {
-        try {
-          this.bridge.tickFrame(dt);
-        } catch (err) {
-          console.error("THE HOA: tickFrame failed", err);
-        }
+  private stepSimulation(now: number): void {
+    if (this.closed || this.replaced) return;
+    const dt = Math.max(0, (now - this.lastFrameMs) / 1000);
+    this.lastFrameMs = now;
+    if (this.bridge) {
+      try {
+        this.bridge.tickFrame(dt);
+      } catch (err) {
+        console.error("THE HOA: tickFrame failed", err);
       }
+    }
+    if (this.links.size > 0 && now - this.lastLinkTickMs >= LINK_TICK_INTERVAL_MS) {
+      this.lastLinkTickMs = now;
       for (const link of this.links.values()) {
         try {
           link.tick(now);
@@ -776,17 +788,80 @@ export class HostSession {
           // ignore link tick errors
         }
       }
-    }, SIM_INTERVAL_MS);
+    }
+  }
+
+  private scheduleLoop(): void {
+    if (this.closed || this.replaced) return;
+    if (typeof window === "undefined") return;
+    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    if (!hidden && typeof window.requestAnimationFrame === "function") {
+      if (this.simTimer !== null) {
+        window.clearInterval(this.simTimer);
+        this.simTimer = null;
+      }
+      if (this.simRaf === null) {
+        const onRaf = (): void => {
+          this.simRaf = null;
+          if (this.closed || this.replaced) return;
+          this.stepSimulation(performance.now());
+          this.scheduleLoop();
+        };
+        this.simRaf = window.requestAnimationFrame(onRaf);
+      }
+    } else if (typeof window.setInterval === "function") {
+      if (this.simRaf !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(this.simRaf);
+        this.simRaf = null;
+      }
+      if (this.simTimer === null) {
+        this.simTimer = window.setInterval(() => {
+          this.stepSimulation(performance.now());
+        }, BG_SIM_INTERVAL_MS);
+      }
+    }
+  }
+
+  private startLoop(): void {
+    if (typeof window === "undefined") return;
+    if (this.simTimer !== null || this.simRaf !== null) return;
+    this.lastFrameMs = performance.now();
+    this.lastLinkTickMs = this.lastFrameMs;
+    if (typeof document !== "undefined" && !this.visHandler) {
+      this.visHandler = () => {
+        if (this.closed || this.replaced) return;
+        this.lastFrameMs = performance.now();
+        this.scheduleLoop();
+      };
+      document.addEventListener("visibilitychange", this.visHandler);
+    }
+    // Emit initial lobby/snapshot promptly on startup before waiting for first rAF.
+    this.stepSimulation(this.lastFrameMs);
+    this.scheduleLoop();
   }
 
   private stopSim(): void {
-    if (this.simTimer !== null && typeof window !== "undefined") {
-      try {
-        window.clearInterval(this.simTimer);
-      } catch {
-        // ignore
+    if (typeof window !== "undefined") {
+      if (this.simRaf !== null && typeof window.cancelAnimationFrame === "function") {
+        try {
+          window.cancelAnimationFrame(this.simRaf);
+        } catch {
+          // ignore
+        }
+        this.simRaf = null;
       }
-      this.simTimer = null;
+      if (this.simTimer !== null) {
+        try {
+          window.clearInterval(this.simTimer);
+        } catch {
+          // ignore
+        }
+        this.simTimer = null;
+      }
+    }
+    if (this.visHandler && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.visHandler);
+      this.visHandler = null;
     }
   }
 

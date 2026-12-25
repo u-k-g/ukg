@@ -628,20 +628,56 @@ function makeRenderKey(view: string): string {
   ]);
 }
 
+let cachedTimerEls: HTMLElement[] = [];
+let cachedRttEl: HTMLElement | null = null;
+let prevTimerText = "";
+let prevTimerLow: boolean | null = null;
+let prevRttText = "";
+let prevRttTransport = "";
+let prevBloodModeBody: boolean | null = null;
+let prevScoreBarBody: boolean | null = null;
+
+function refreshLiveElements(): void {
+  cachedTimerEls = Array.from(document.querySelectorAll<HTMLElement>("[data-timer]"));
+  cachedRttEl = document.getElementById("rtt-tag");
+  prevTimerText = "";
+  prevTimerLow = null;
+  prevRttText = "";
+  prevRttTransport = "";
+}
+
 function updateLive(): void {
   const timer = Math.max(0, Math.ceil(state.timer - 0.001));
-  for (const el of document.querySelectorAll<HTMLElement>("[data-timer]")) {
-    el.textContent = `${timer}s`;
-    el.classList.toggle("low", timer <= 5);
+  const timerText = `${timer}s`;
+  const isLow = timer <= 5;
+  if (timerText !== prevTimerText || isLow !== prevTimerLow) {
+    prevTimerText = timerText;
+    prevTimerLow = isLow;
+    for (let i = 0; i < cachedTimerEls.length; i++) {
+      const el = cachedTimerEls[i]!;
+      el.textContent = timerText;
+      el.classList.toggle("low", isLow);
+    }
   }
-  const rtt = document.getElementById("rtt-tag");
+  const rtt = cachedRttEl;
   if (rtt) {
     if (fixture) {
-      rtt.textContent = state.rttMs !== null ? `${state.rttMs} ms` : "";
+      const text = state.rttMs !== null ? `${state.rttMs} ms` : "";
+      if (text !== prevRttText) {
+        prevRttText = text;
+        rtt.textContent = text;
+      }
     } else {
-      rtt.textContent = linkBadgeText(linkStatus.transport, linkStatus.rttMs);
-      rtt.classList.toggle("p2p", linkStatus.transport === "p2p");
-      rtt.classList.toggle("cloud", linkStatus.transport === "cloud");
+      const text = linkBadgeText(linkStatus.transport, linkStatus.rttMs);
+      if (text !== prevRttText) {
+        prevRttText = text;
+        rtt.textContent = text;
+      }
+      if (linkStatus.transport !== prevRttTransport) {
+        prevRttTransport = linkStatus.transport;
+        rtt.classList.toggle("p2p", linkStatus.transport === "p2p");
+        rtt.classList.toggle("cloud", linkStatus.transport === "cloud");
+      }
     }
   }
 }
@@ -654,9 +690,17 @@ function hostBannerHtml(): string {
 function render(): void {
   const app = document.getElementById("app");
   if (!app) return;
-  document.body.classList.toggle("blood-mode", Boolean(state.lobby?.bloodMode));
+  const nextBlood = Boolean(state.lobby?.bloodMode);
+  if (prevBloodModeBody !== nextBlood) {
+    prevBloodModeBody = nextBlood;
+    document.body.classList.toggle("blood-mode", nextBlood);
+  }
   const view = String(displayedView(state));
-  document.body.classList.toggle("score-bar", showScorebar(view));
+  const nextScoreBar = showScorebar(view);
+  if (prevScoreBarBody !== nextScoreBar) {
+    prevScoreBarBody = nextScoreBar;
+    document.body.classList.toggle("score-bar", nextScoreBar);
+  }
   const key = makeRenderKey(view);
   if (key === lastRenderKey) {
     updateLive();
@@ -670,6 +714,7 @@ function render(): void {
   app.className = `team-${state.team === 1 ? 1 : 0}`;
   app.innerHTML =
     topbarHtml(view) + hostBannerHtml() + viewHtml(view) + (state.paused ? pauseOverlayHtml() : "");
+  refreshLiveElements();
   bindTopbar();
   bindCommon();
   switch (view) {
@@ -962,6 +1007,7 @@ function setupAimPad(): void {
   if (!pad || !canvas) return;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+  let activePointerId: number | null = null;
   let drag: {
     x0: number;
     y0: number;
@@ -982,16 +1028,33 @@ function setupAimPad(): void {
     });
   });
 
+  let cachedRect: DOMRect | null = null;
+  const invalidateRect = (): void => {
+    cachedRect = null;
+  };
+  const getRect = (): DOMRect => cachedRect ?? (cachedRect = pad.getBoundingClientRect());
   const point = (ev: PointerEvent): { x: number; y: number } => {
-    const rect = pad.getBoundingClientRect();
+    const rect = getRect();
     return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
   };
 
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(invalidateRect);
+    resizeObserver.observe(pad);
+  }
+  window.addEventListener("resize", invalidateRect);
+  window.addEventListener("orientationchange", invalidateRect);
+  window.addEventListener("scroll", invalidateRect, { passive: true });
+
   const onDown = (ev: PointerEvent): void => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    if (activePointerId !== null) return;
     const target = ev.target as HTMLElement | null;
     if (target && target.closest("#kamikaze-btn")) return;
     ev.preventDefault();
     const p = point(ev);
+    activePointerId = ev.pointerId;
     drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, dist: 0, cancelled: true };
     try {
       pad.setPointerCapture(ev.pointerId);
@@ -1002,7 +1065,7 @@ function setupAimPad(): void {
   };
 
   const onMove = (ev: PointerEvent): void => {
-    if (!drag) return;
+    if (!drag || ev.pointerId !== activePointerId) return;
     ev.preventDefault();
     const p = point(ev);
     const dx = p.x - drag.x0;
@@ -1016,11 +1079,12 @@ function setupAimPad(): void {
   };
 
   const onUp = (ev: PointerEvent): void => {
-    if (!drag) return;
+    if (!drag || ev.pointerId !== activePointerId) return;
     ev.preventDefault();
     const p = point(ev);
     throttle.pointerUp(p.x, p.y, true);
     drag = null;
+    activePointerId = null;
     try {
       pad.releasePointerCapture(ev.pointerId);
     } catch {
@@ -1029,20 +1093,23 @@ function setupAimPad(): void {
   };
 
   const onCancel = (ev: PointerEvent): void => {
-    if (!drag) return;
+    if (!drag || ev.pointerId !== activePointerId) return;
     const p = point(ev);
     throttle.pointerCancel(p.x, p.y);
     drag = null;
+    activePointerId = null;
   };
 
   pad.addEventListener("pointerdown", onDown as EventListener);
   pad.addEventListener("pointermove", onMove as EventListener);
   pad.addEventListener("pointerup", onUp as EventListener);
   pad.addEventListener("pointercancel", onCancel as EventListener);
+  pad.addEventListener("lostpointercapture", onCancel as EventListener);
 
   const draw = (time: number): void => {
-    const w = pad.clientWidth;
-    const h = pad.clientHeight;
+    const rect = getRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
     if (w <= 0 || h <= 0) return;
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const pw = Math.round(w * dpr);
@@ -1186,10 +1253,15 @@ function setupAimPad(): void {
     disposed = true;
     cancelAnimationFrame(raf);
     throttle.dispose();
+    resizeObserver?.disconnect();
+    window.removeEventListener("resize", invalidateRect);
+    window.removeEventListener("orientationchange", invalidateRect);
+    window.removeEventListener("scroll", invalidateRect);
     pad.removeEventListener("pointerdown", onDown as EventListener);
     pad.removeEventListener("pointermove", onMove as EventListener);
     pad.removeEventListener("pointerup", onUp as EventListener);
     pad.removeEventListener("pointercancel", onCancel as EventListener);
+    pad.removeEventListener("lostpointercapture", onCancel as EventListener);
   };
   void aimDegree;
 }
@@ -1197,10 +1269,17 @@ function setupAimPad(): void {
 function bindTrigger(): void {
   const pad = document.getElementById("trigger-pad");
   if (!pad) return;
+  let cachedRect: DOMRect | null = null;
+  const invalidateRect = (): void => {
+    cachedRect = null;
+  };
+  window.addEventListener("resize", invalidateRect);
+  window.addEventListener("orientationchange", invalidateRect);
   pad.addEventListener("pointerdown", (ev) => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     net.send({ t: "trigger" });
-    const rect = pad.getBoundingClientRect();
+    const rect = cachedRect ?? (cachedRect = pad.getBoundingClientRect());
     const rip = document.createElement("span");
     rip.className = "trigger-ripple";
     rip.style.left = `${ev.clientX - rect.left}px`;
@@ -1208,6 +1287,10 @@ function bindTrigger(): void {
     pad.appendChild(rip);
     window.setTimeout(() => rip.remove(), 380);
   });
+  cleanupView = () => {
+    window.removeEventListener("resize", invalidateRect);
+    window.removeEventListener("orientationchange", invalidateRect);
+  };
 }
 
 function bindEnd(): void {
@@ -1236,14 +1319,8 @@ function bindPauseOverlay(): void {
   });
 }
 
-// Ping loop for RTT display.
-if (!fixture) {
-  window.setInterval(() => {
-    if (net.status === "open") net.send({ t: "ping", ts: performance.now() });
-  }, 5000);
-}
-
-// Track fixture mode without any music/audio concerns on the controller.
+// Net.startLinkTicker() already drives WS and P2P heartbeats and publishes RTT
+// via onLinkStatus; no separate ping interval is needed here.
 void fixture;
 void ({} as PreviewDir);
 

@@ -51,6 +51,8 @@ pub struct Body {
     pub charIdx: u64 = 0
     pub charSlot: u64 = 0
     pub team: i64 = -1
+    pub sleeping: bool = false
+    pub sleepTicks: u32 = 0
 }
 
 /// True for solid structure bodies (blocks, fences, bounce bars, rig carts).
@@ -125,13 +127,20 @@ const JOINT_STRESS_SCALE: f64 = 15.0
 
 pub fn world_new() -> World {
     let g: Vec<Vec<u64>> = []
-    for _ in 0..GRID_N { g.push([]) }
+    let sg: Vec<Vec<u64>> = []
+    for _ in 0..GRID_N {
+        g.push([])
+        sg.push([])
+    }
     World {
         bodies: [],
         joints: [],
         nextId: 1,
         grid: g,
         gridUsed: [],
+        staticGrid: sg,
+        staticGridUsed: [],
+        staticGridDirty: true,
         events: [],
         pendingKeys: [],
         pendingEvents: [],
@@ -148,6 +157,29 @@ pub fn world_new() -> World {
         gravity: 9.81,
         brokenThisTick: 0,
         idToIndex: Map.new(),
+        adjDirty: true,
+        cosCache: [],
+        sinCache: [],
+        aabbMinX: [],
+        aabbMinY: [],
+        aabbMaxX: [],
+        aabbMaxY: [],
+        cellX0: [],
+        cellX1: [],
+        cellY0: [],
+        cellY1: [],
+        cachedX: [],
+        cachedY: [],
+        cachedAngle: [],
+        cacheValid: [],
+        activeIdxs: [],
+        activeJoints: [],
+        isActive: [],
+        startX: [],
+        startY: [],
+        startAngle: [],
+        canSleep: [],
+        structureSeq: 1,
     }
 }
 
@@ -157,6 +189,9 @@ pub struct World {
     pub nextId: u32
     pub grid: Vec<Vec<u64>>
     pub gridUsed: Vec<u64>
+    pub staticGrid: Vec<Vec<u64>>
+    pub staticGridUsed: Vec<u64>
+    pub staticGridDirty: bool
     pub events: Vec<ContactEvent>
     pub pendingKeys: Vec<u64>
     pub pendingEvents: Vec<ContactEvent>
@@ -173,6 +208,191 @@ pub struct World {
     pub gravity: f64
     pub brokenThisTick: u64
     pub idToIndex: Map<u32, u64>
+    pub adjDirty: bool
+    pub cosCache: Vec<f64>
+    pub sinCache: Vec<f64>
+    pub aabbMinX: Vec<f64>
+    pub aabbMinY: Vec<f64>
+    pub aabbMaxX: Vec<f64>
+    pub aabbMaxY: Vec<f64>
+    pub cellX0: Vec<u64>
+    pub cellX1: Vec<u64>
+    pub cellY0: Vec<u64>
+    pub cellY1: Vec<u64>
+    pub cachedX: Vec<f64>
+    pub cachedY: Vec<f64>
+    pub cachedAngle: Vec<f64>
+    pub cacheValid: Vec<u8>
+    pub activeIdxs: Vec<u64>
+    pub activeJoints: Vec<u64>
+    pub isActive: Vec<u8>
+    pub startX: Vec<f64>
+    pub startY: Vec<f64>
+    pub startAngle: Vec<f64>
+    pub canSleep: Vec<u8>
+    pub structureSeq: u64
+}
+
+pub fn World.wake_all(mut w: World) {
+    let n = w.bodies.len()
+    let woke = false
+    for i in 0..n {
+        if w.bodies[i].sleeping {
+            w.bodies[i].sleeping = false
+            w.bodies[i].sleepTicks = 0u32
+            woke = true
+        }
+    }
+    if woke { w.staticGridDirty = true }
+}
+
+priv fn ensure_caches(mut w: World, n: u64) {
+    if w.marks.len() < n {
+        let d = n - w.marks.len()
+        w.marks.reserve(d)
+        for _ in 0..d { w.marks.push(0u32) }
+    }
+    if w.cosCache.len() < n {
+        let d = n - w.cosCache.len()
+        w.cosCache.reserve(d)
+        w.sinCache.reserve(d)
+        w.aabbMinX.reserve(d)
+        w.aabbMinY.reserve(d)
+        w.aabbMaxX.reserve(d)
+        w.aabbMaxY.reserve(d)
+        w.cellX0.reserve(d)
+        w.cellX1.reserve(d)
+        w.cellY0.reserve(d)
+        w.cellY1.reserve(d)
+        w.cachedX.reserve(d)
+        w.cachedY.reserve(d)
+        w.cachedAngle.reserve(d)
+        w.cacheValid.reserve(d)
+        w.isActive.reserve(d)
+        w.startX.reserve(d)
+        w.startY.reserve(d)
+        w.startAngle.reserve(d)
+        w.canSleep.reserve(d)
+        for _ in 0..d {
+            w.cosCache.push(1.0)
+            w.sinCache.push(0.0)
+            w.aabbMinX.push(0.0)
+            w.aabbMinY.push(0.0)
+            w.aabbMaxX.push(0.0)
+            w.aabbMaxY.push(0.0)
+            w.cellX0.push(0u64)
+            w.cellX1.push(0u64)
+            w.cellY0.push(0u64)
+            w.cellY1.push(0u64)
+            w.cachedX.push(0.0)
+            w.cachedY.push(0.0)
+            w.cachedAngle.push(0.0)
+            w.cacheValid.push(0u8)
+            w.isActive.push(0u8)
+            w.startX.push(0.0)
+            w.startY.push(0.0)
+            w.startAngle.push(0.0)
+            w.canSleep.push(0u8)
+        }
+    }
+}
+
+priv fn update_body_cache(mut w: World, i: u64) {
+    let b = w.bodies[i]
+    w.cachedX[i] = b.x
+    w.cachedY[i] = b.y
+    w.cachedAngle[i] = b.angle
+    w.cacheValid[i] = 1u8
+    if b.shape == SHAPE_CIRCLE {
+        w.cosCache[i] = 1.0
+        w.sinCache[i] = 0.0
+        let minx = b.x - b.w
+        let miny = b.y - b.w
+        let maxx = b.x + b.w
+        let maxy = b.y + b.w
+        w.aabbMinX[i] = minx
+        w.aabbMinY[i] = miny
+        w.aabbMaxX[i] = maxx
+        w.aabbMaxY[i] = maxy
+        let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
+        let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
+        w.cellX0[i] = x0
+        w.cellX1[i] = x1
+        w.cellY0[i] = y0
+        w.cellY1[i] = y1
+    } else {
+        let c = b.angle.cos()
+        let s = b.angle.sin()
+        w.cosCache[i] = c
+        w.sinCache[i] = s
+        let ac = c.abs()
+        let as_ = s.abs()
+        let hx = 0.5 * b.w
+        let hy = 0.5 * b.h
+        let ex = ac * hx + as_ * hy
+        let ey = as_ * hx + ac * hy
+        let minx = b.x - ex
+        let miny = b.y - ey
+        let maxx = b.x + ex
+        let maxy = b.y + ey
+        w.aabbMinX[i] = minx
+        w.aabbMinY[i] = miny
+        w.aabbMaxX[i] = maxx
+        w.aabbMaxY[i] = maxy
+        let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
+        let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
+        w.cellX0[i] = x0
+        w.cellX1[i] = x1
+        w.cellY0[i] = y0
+        w.cellY1[i] = y1
+    }
+}
+
+priv fn insert_into_dyn_grid(mut w: World, i: u64) {
+    let x0 = w.cellX0[i]
+    let x1 = w.cellX1[i]
+    let y0 = w.cellY0[i]
+    let y1 = w.cellY1[i]
+    let yy = y0
+    while yy <= y1 {
+        let xx = x0
+        while xx <= x1 {
+            let ci = yy * GRID_COLS + xx
+            if w.grid[ci].len() == 0u64 { w.gridUsed.push(ci) }
+            w.grid[ci].push(i)
+            xx += 1u64
+        }
+        yy += 1u64
+    }
+}
+
+priv fn wake_from(mut w: World, startIdx: u64) {
+    if w.isActive[startIdx] != 0u8 { return }
+    w.staticGridDirty = true
+    let qStart = w.activeIdxs.len()
+    w.bodies[startIdx].sleeping = false
+    w.bodies[startIdx].sleepTicks = 0u32
+    w.isActive[startIdx] = 1u8
+    w.activeIdxs.push(startIdx)
+    let q = qStart
+    while q < w.activeIdxs.len() {
+        let u = w.activeIdxs[q]
+        q += 1u64
+        if w.cacheValid[u] == 0u8 { update_body_cache(mut w, u) }
+        insert_into_dyn_grid(mut w, u)
+        if u < w.adj.len() {
+            let deg = w.adj[u].len()
+            for k in 0..deg {
+                let nb = w.adj[u][k]
+                if w.isActive[nb] == 0u8 && w.bodies[nb].alive && !w.bodies[nb].kinematic {
+                    w.bodies[nb].sleeping = false
+                    w.bodies[nb].sleepTicks = 0u32
+                    w.isActive[nb] = 1u8
+                    w.activeIdxs.push(nb)
+                }
+            }
+        }
+    }
 }
 
 /// Recompute mass properties from flags/mass and assign a fresh id. Returns body id.
@@ -206,9 +426,20 @@ pub fn World.spawn(mut w: World, move b: Body) -> u32 {
     b2.px = b2.x
     b2.py = b2.y
     b2.pangle = b2.angle
+    b2.sleeping = false
+    b2.sleepTicks = 0u32
+    let isProj = b2.role == ROLE_PROJECTILE
     w.bodies.push(b2)
-    let _ = w.idToIndex.put(bid, w.bodies.len() - 1u64)
-    while w.marks.len() < w.bodies.len() { w.marks.push(0u32) }
+    let idxNew = w.bodies.len() - 1u64
+    let _ = w.idToIndex.put(bid, idxNew)
+    w.adjDirty = true
+    if !isProj {
+        w.structureSeq += 1u64
+        w.staticGridDirty = true
+        w.wake_all()
+    }
+    ensure_caches(mut w, w.bodies.len())
+    w.cacheValid[idxNew] = 0u8
     bid
 }
 
@@ -252,21 +483,39 @@ pub fn World.remove_body(mut w: World, bid: u32) {
     let idx = w.find(bid)
     if idx < 0 { return }
     let ui = idx.to_u64()
+    let isProj = w.bodies[ui].role == ROLE_PROJECTILE
     w.bodies[ui].alive = false
     w.remove_joints_for(ui)
+    if !isProj {
+        w.structureSeq += 1u64
+        w.staticGridDirty = true
+        w.wake_all()
+    }
 }
 
 pub fn World.remove_index(mut w: World, i: u64) {
     if i >= w.bodies.len() { return }
+    let isProj = w.bodies[i].role == ROLE_PROJECTILE
     w.bodies[i].alive = false
     w.remove_joints_for(i)
+    if !isProj {
+        w.structureSeq += 1u64
+        w.staticGridDirty = true
+        w.wake_all()
+    }
 }
 
 pub fn World.remove_joints_for(mut w: World, bodyIdx: u64) {
+    let changed = false
     for j in mut w.joints {
         if j.alive && (j.a == bodyIdx || j.b == bodyIdx) {
             j.alive = false
+            changed = true
         }
+    }
+    if changed {
+        w.adjDirty = true
+        w.wake_all()
     }
 }
 
@@ -299,6 +548,8 @@ pub fn World.add_joint(mut w: World, a: u64, b: u64, wx: f64, wy: f64, breakImpu
         alive: true,
         stress: 0.0,
     })
+    w.adjDirty = true
+    w.wake_all()
     ji
 }
 
@@ -341,6 +592,10 @@ pub fn World.compact(mut w: World) {
     for i in 0..w.bodies.len() {
         let _ = w.idToIndex.put(w.bodies[i].id, i)
     }
+    w.adjDirty = true
+    w.staticGridDirty = true
+    for i in 0..w.cacheValid.len() { w.cacheValid[i] = 0u8 }
+    w.structureSeq += 1u64
     w.brokenThisTick = 0
 }
 
@@ -366,9 +621,7 @@ pub fn body_aabb(b: Body) -> (f64, f64, f64, f64) {
     }
 }
 
-fn circle_vs_obb(cx: f64, cy: f64, cr: f64, box: Body) -> (bool, Geom) {
-    let ca = box.angle.cos()
-    let sa = box.angle.sin()
+fn circle_vs_obb_cs(cx: f64, cy: f64, cr: f64, box: Body, ca: f64, sa: f64) -> (bool, Geom) {
     let dx = cx - box.x
     let dy = cy - box.y
     let lx = ca * dx + sa * dy
@@ -421,11 +674,15 @@ fn circle_vs_obb(cx: f64, cy: f64, cr: f64, box: Body) -> (bool, Geom) {
     (true, Geom { nx, ny, depth, px: wx, py: wy })
 }
 
-fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
-    let ca = a.angle.cos()
-    let sa = a.angle.sin()
-    let cb = b.angle.cos()
-    let sb = b.angle.sin()
+fn circle_vs_obb(cx: f64, cy: f64, cr: f64, box: Body) -> (bool, Geom) {
+    circle_vs_obb_cs(cx, cy, cr, box, box.angle.cos(), box.angle.sin())
+}
+
+fn ra_on_axis_cs(c: f64, s: f64, hx: f64, hy: f64, ax: f64, ay: f64) -> f64 {
+    (c * ax + s * ay).abs() * hx + (-s * ax + c * ay).abs() * hy
+}
+
+fn obb_vs_obb_cs(a: Body, b: Body, ca: f64, sa: f64, cb: f64, sb: f64) -> (bool, Geom) {
     let axes: [(f64, f64); 4] = [(ca, sa), (-sa, ca), (cb, sb), (-sb, cb)]
     let hxa = a.w * 0.5
     let hya = a.h * 0.5
@@ -455,8 +712,8 @@ fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
             }
         }
     }
-    let raN = ra_on_axis(a, bnx, bny)
-    let rbN = ra_on_axis(b, bnx, bny)
+    let raN = ra_on_axis_cs(ca, sa, hxa, hya, bnx, bny)
+    let rbN = ra_on_axis_cs(cb, sb, hxb, hyb, bnx, bny)
     let caN = a.x * bnx + a.y * bny
     let cbN = b.x * bnx + b.y * bny
     let sN = 0.5 * ((caN + raN) + (cbN - rbN))
@@ -464,8 +721,8 @@ fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
     let ty = bnx
     let caT = a.x * tx + a.y * ty
     let cbT = b.x * tx + b.y * ty
-    let raT = ra_on_axis(a, tx, ty)
-    let rbT = ra_on_axis(b, tx, ty)
+    let raT = ra_on_axis_cs(ca, sa, hxa, hya, tx, ty)
+    let rbT = ra_on_axis_cs(cb, sb, hxb, hyb, tx, ty)
     let loT = if caT - raT > cbT - rbT { caT - raT } else { cbT - rbT }
     let hiT = if caT + raT < cbT + rbT { caT + raT } else { cbT + rbT }
     let wA = raT
@@ -476,11 +733,8 @@ fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
     (true, Geom { nx: bnx, ny: bny, depth: best, px, py })
 }
 
-fn ra_on_axis(body: Body, ax: f64, ay: f64) -> f64 {
-    if body.shape == SHAPE_CIRCLE { return body.w }
-    let c = body.angle.cos()
-    let s = body.angle.sin()
-    (c * ax + s * ay).abs() * (body.w * 0.5) + (-s * ax + c * ay).abs() * (body.h * 0.5)
+fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
+    obb_vs_obb_cs(a, b, a.angle.cos(), a.angle.sin(), b.angle.cos(), b.angle.sin())
 }
 
 fn circle_vs_circle(a: Body, b: Body) -> (bool, Geom) {
@@ -496,6 +750,20 @@ fn circle_vs_circle(a: Body, b: Body) -> (bool, Geom) {
     let nx = dx / d
     let ny = dy / d
     (true, Geom { nx, ny, depth: r - d, px: a.x + nx * a.w, py: a.y + ny * a.w })
+}
+
+fn contact_pair_cs(a: Body, b: Body, ca: f64, sa: f64, cb: f64, sb: f64) -> (bool, Geom) {
+    if a.shape == SHAPE_CIRCLE && b.shape == SHAPE_CIRCLE {
+        return circle_vs_circle(a, b)
+    }
+    if a.shape == SHAPE_CIRCLE && b.shape != SHAPE_CIRCLE {
+        return circle_vs_obb_cs(a.x, a.y, a.w, b, cb, sb)
+    }
+    if a.shape != SHAPE_CIRCLE && b.shape == SHAPE_CIRCLE {
+        let (hit, g) = circle_vs_obb_cs(b.x, b.y, b.w, a, ca, sa)
+        return (hit, Geom { nx: -g.nx, ny: -g.ny, depth: g.depth, px: g.px, py: g.py })
+    }
+    obb_vs_obb_cs(a, b, ca, sa, cb, sb)
 }
 
 /// Contact geometry with normal pointing from A to B.
@@ -604,7 +872,6 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
     let a = w.bodies[ia]
     let b = w.bodies[ib]
     if !a.alive || !b.alive { return false }
-    if w.adj[ia].contains(ib) { return false }
     if a.kinematic && b.kinematic { return false }
     if a.sensor || b.sensor { return false }
     if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE {
@@ -615,6 +882,14 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
         if projectile_passes_own_structure(proj.team, other) { return false }
         return true
     }
+    let la = w.adj[ia].len()
+    let lb = w.adj[ib].len()
+    if la == 0u64 || lb == 0u64 { return true }
+    if la <= lb {
+        if w.adj[ia].contains(ib) { return false }
+    } else {
+        if w.adj[ib].contains(ia) { return false }
+    }
     true
 }
 
@@ -622,7 +897,7 @@ fn project_contact_once(mut w: World, ci: u64) -> bool {
     let c = w.contacts[ci]
     let a = w.bodies[c.a]
     let b = w.bodies[c.b]
-    let (hit, g) = contact_pair(a, b)
+    let (hit, g) = contact_pair_cs(a, b, w.cosCache[c.a], w.sinCache[c.a], w.cosCache[c.b], w.sinCache[c.b])
     if !hit { return false }
     let wa = a.invMass
     let wb = b.invMass
@@ -642,12 +917,22 @@ fn project_contact_once(mut w: World, ci: u64) -> bool {
     let b2 = b
     a2.x -= wa * lambda * g.nx
     a2.y -= wa * lambda * g.ny
-    a2.angle -= a.invInertia * sna * lambda
+    let dAngA = a.invInertia * sna * lambda
+    a2.angle -= dAngA
     b2.x += wb * lambda * g.nx
     b2.y += wb * lambda * g.ny
-    b2.angle += b.invInertia * snb * lambda
+    let dAngB = b.invInertia * snb * lambda
+    b2.angle += dAngB
     w.bodies[c.a] = a2
     w.bodies[c.b] = b2
+    if dAngA != 0.0 && a2.shape != SHAPE_CIRCLE {
+        w.cosCache[c.a] = a2.angle.cos()
+        w.sinCache[c.a] = a2.angle.sin()
+    }
+    if dAngB != 0.0 && b2.shape != SHAPE_CIRCLE {
+        w.cosCache[c.b] = b2.angle.cos()
+        w.sinCache[c.b] = b2.angle.sin()
+    }
     w.contacts[ci].lambdaN += lambda
     true
 }
@@ -657,15 +942,26 @@ fn solve_joint_once(mut w: World, ji: u64, invH: f64) {
     if !j.alive { return }
     let a = w.bodies[j.a]
     let b = w.bodies[j.b]
+    if (a.kinematic || a.sleeping) && (b.kinematic || b.sleeping) { return }
+    if !a.kinematic && a.sleeping {
+        a.sleeping = false
+        a.sleepTicks = 0u32
+        wake_from(mut w, j.a)
+    }
+    if !b.kinematic && b.sleeping {
+        b.sleeping = false
+        b.sleepTicks = 0u32
+        wake_from(mut w, j.b)
+    }
     let wa = a.invMass
     let wb = b.invMass
     let ia = a.invInertia
     let ib = b.invInertia
     if wa + wb <= 0.0 && ia + ib <= 0.0 { return }
-    let ca = a.angle.cos()
-    let sa = a.angle.sin()
-    let cb = b.angle.cos()
-    let sb = b.angle.sin()
+    let ca = w.cosCache[j.a]
+    let sa = w.sinCache[j.a]
+    let cb = w.cosCache[j.b]
+    let sb = w.sinCache[j.b]
     let raX = ca * j.laX - sa * j.laY
     let raY = sa * j.laX + ca * j.laY
     let rbX = cb * j.lbX - sb * j.lbY
@@ -692,6 +988,8 @@ fn solve_joint_once(mut w: World, ji: u64, invH: f64) {
             lx = lx0 * sc
         }
         let magApplied = (lx * lx + ly * ly).sqrt()
+        let oldAngA = a.angle
+        let oldAngB = b.angle
         a.x += wa * lx
         a.y += wa * ly
         a.angle += ia * (sAx * lx + sAy * ly)
@@ -714,6 +1012,14 @@ fn solve_joint_once(mut w: World, ji: u64, invH: f64) {
             jj.stress += (ia * la).abs() * invH * JOINT_STRESS_SCALE
         }
         w.joints[ji] = jj
+        if a.angle != oldAngA && a.shape != SHAPE_CIRCLE {
+            w.cosCache[j.a] = a.angle.cos()
+            w.sinCache[j.a] = a.angle.sin()
+        }
+        if b.angle != oldAngB && b.shape != SHAPE_CIRCLE {
+            w.cosCache[j.b] = b.angle.cos()
+            w.sinCache[j.b] = b.angle.sin()
+        }
     }
     w.bodies[j.a] = a
     w.bodies[j.b] = b
@@ -807,14 +1113,120 @@ pub fn World.step(mut w: World, dt: f64) {
     w.brokenThisTick = 0
     if dt <= 0.0 { return }
     let n = w.bodies.len()
-    rebuild_adj(mut w)
+    if n == 0u64 { return }
+    if w.adjDirty {
+        rebuild_adj(mut w)
+        w.adjDirty = false
+    }
+    ensure_caches(mut w, n)
+    w.activeIdxs.clear()
+    // 0. detect external mutations on sleeping/static bodies & build active worklist
+    for i in 0..n {
+        let wasActive = w.isActive[i] != 0u8
+        w.isActive[i] = 0u8
+        let b = w.bodies[i]
+        if !b.alive {
+            if !wasActive && w.cacheValid[i] != 0u8 {
+                w.cacheValid[i] = 0u8
+                w.staticGridDirty = true
+            }
+            continue
+        }
+        w.startX[i] = b.x
+        w.startY[i] = b.y
+        w.startAngle[i] = b.angle
+        if b.kinematic {
+            if b.kinVx != 0.0 || b.kinVy != 0.0 {
+                w.isActive[i] = 1u8
+                w.activeIdxs.push(i)
+                if !wasActive { w.staticGridDirty = true }
+            } else {
+                if wasActive || w.cacheValid[i] == 0u8 || b.x != w.cachedX[i] || b.y != w.cachedY[i] || b.angle != w.cachedAngle[i] {
+                    w.cacheValid[i] = 0u8
+                    w.staticGridDirty = true
+                }
+            }
+        } else {
+            if b.sleeping {
+                if b.role == ROLE_PROJECTILE || b.vx != 0.0 || b.vy != 0.0 || b.angVel != 0.0 || b.x != b.px || b.y != b.py || b.angle != b.pangle {
+                    b.sleeping = false
+                    b.sleepTicks = 0u32
+                    w.bodies[i] = b
+                    w.isActive[i] = 1u8
+                    w.activeIdxs.push(i)
+                    w.staticGridDirty = true
+                } else if wasActive || w.cacheValid[i] == 0u8 {
+                    w.cacheValid[i] = 0u8
+                    w.staticGridDirty = true
+                }
+            } else {
+                w.isActive[i] = 1u8
+                w.activeIdxs.push(i)
+                if !wasActive { w.staticGridDirty = true }
+            }
+        }
+    }
+    // Propagate wake across live joints
+    let q: u64 = 0
+    while q < w.activeIdxs.len() {
+        let u = w.activeIdxs[q]
+        q += 1u64
+        if u < w.adj.len() {
+            let deg = w.adj[u].len()
+            for k in 0..deg {
+                let nb = w.adj[u][k]
+                if w.isActive[nb] == 0u8 && w.bodies[nb].alive && !w.bodies[nb].kinematic {
+                    w.bodies[nb].sleeping = false
+                    w.bodies[nb].sleepTicks = 0u32
+                    w.isActive[nb] = 1u8
+                    w.activeIdxs.push(nb)
+                    w.staticGridDirty = true
+                }
+            }
+        }
+    }
+    // Fast path: all dynamic bodies sleeping and no moving kinematic body
+    if w.activeIdxs.len() == 0u64 {
+        return
+    }
+    // Rebuild static/sleeping spatial grid ONLY when membership or static transforms changed
+    if w.staticGridDirty {
+        for gi in 0..w.staticGridUsed.len() {
+            let ci = w.staticGridUsed[gi]
+            w.staticGrid[ci].clear()
+        }
+        w.staticGridUsed.clear()
+        for i in 0..n {
+            if !w.bodies[i].alive || w.isActive[i] != 0u8 { continue }
+            if w.cacheValid[i] == 0u8 { update_body_cache(mut w, i) }
+            let x0 = w.cellX0[i]
+            let x1 = w.cellX1[i]
+            let y0 = w.cellY0[i]
+            let y1 = w.cellY1[i]
+            let yy = y0
+            while yy <= y1 {
+                let xx = x0
+                while xx <= x1 {
+                    let ci = yy * GRID_COLS + xx
+                    if w.staticGrid[ci].len() == 0u64 { w.staticGridUsed.push(ci) }
+                    w.staticGrid[ci].push(i)
+                    xx += 1u64
+                }
+                yy += 1u64
+            }
+        }
+        w.staticGridDirty = false
+    }
     let sub = w.substeps
     let h = dt / sub.to_f64()
     let invH = 1.0 / h
     for _s in 0..sub {
         w.contacts.clear()
-        // 1. velocity update + save prev + predict positions
-        for i in 0..n {
+        // 1. velocity update + save prev + predict positions for active bodies
+        let actN = w.activeIdxs.len()
+        for ai in 0..actN {
+            let i = w.activeIdxs[ai]
+            w.isActive[i] = 1u8
             let b = w.bodies[i]
             if !b.alive { continue }
             b.px = b.x
@@ -842,87 +1254,99 @@ pub fn World.step(mut w: World, dt: f64) {
                 b.angle += b.angVel * h
             }
             w.bodies[i] = b
+            update_body_cache(mut w, i)
         }
-        // 2. broadphase grid rebuild (clear only used cells)
+        // 2. dynamic broadphase grid rebuild (ONLY active bodies — O(active), not O(N))
         for gi in 0..w.gridUsed.len() {
             let ci = w.gridUsed[gi]
             w.grid[ci].clear()
         }
         w.gridUsed.clear()
-        for i in 0..n {
-            let b = w.bodies[i]
-            if !b.alive { continue }
-            let (minx, miny, maxx, maxy) = body_aabb(b)
-            let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
-            let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
-            let yy = y0
-            while yy <= y1 {
-                let xx = x0
-                while xx <= x1 {
-                    let ci = yy * GRID_COLS + xx
-                    if w.grid[ci].len() == 0u64 { w.gridUsed.push(ci) }
-                    w.grid[ci].push(i)
-                    xx += 1u64
-                }
-                yy += 1u64
-            }
+        for ai in 0..actN {
+            let i = w.activeIdxs[ai]
+            if !w.bodies[i].alive { continue }
+            insert_into_dyn_grid(mut w, i)
         }
-        // 3. pair generation
-        for i in 0..n {
+        // 3. pair generation (scan dynamic grid + cached static grid; newly woken join the loop!)
+        let pi: u64 = 0
+        while pi < w.activeIdxs.len() {
+            let i = w.activeIdxs[pi]
+            pi += 1u64
             let a = w.bodies[i]
-            if !a.alive { continue }
+            if !a.alive {
+                w.isActive[i] = 2u8
+                continue
+            }
             let stamp = w.stampCounter
             w.stampCounter += 1u32
-            let (minx, miny, maxx, maxy) = body_aabb(a)
-            let (x0, x1) = cell_range(minx, maxx, GRID_MIN_X, GRID_COLS)
-            let (y0, y1) = cell_range(miny, maxy, GRID_MIN_Y, GRID_ROWS)
+            let ax0 = w.aabbMinX[i]
+            let ay0 = w.aabbMinY[i]
+            let ax1 = w.aabbMaxX[i]
+            let ay1 = w.aabbMaxY[i]
+            let x0 = w.cellX0[i]
+            let x1 = w.cellX1[i]
+            let y0 = w.cellY0[i]
+            let y1 = w.cellY1[i]
             let yy = y0
             while yy <= y1 {
                 let xx = x0
                 while xx <= x1 {
-                    let cell = w.grid[yy * GRID_COLS + xx]
-                    for k in 0..cell.len() {
-                        let j = cell[k]
-                        if j <= i { continue }
-                        if w.marks[j] == stamp { continue }
-                        w.marks[j] = stamp
-                        let b = w.bodies[j]
-                        if !pair_allowed(w, i, j) { continue }
-                        let (hit, g) = contact_pair(a, b)
-                        if !hit { continue }
-                        // preVn relative normal velocity B - A
-                        let avx = a.vx - a.angVel * (g.py - a.y)
-                        let avy = a.vy + a.angVel * (g.px - a.x)
-                        let bvx = b.vx - b.angVel * (g.py - b.y)
-                        let bvy = b.vy + b.angVel * (g.px - b.x)
-                        let preVn = (bvx - avx) * g.nx + (bvy - avy) * g.ny
-                        w.contacts.push(Contact { a: i, b: j, nx: g.nx, ny: g.ny, px: g.px, py: g.py, preVn, lambdaN: 0.0 })
-                        if a.role == ROLE_PROJECTILE || b.role == ROLE_PROJECTILE || a.role == ROLE_CHAR || b.role == ROLE_CHAR {
-                            let key = pair_key(a.id, b.id)
-                            if !w.tickPairs.contains(key) {
-                                w.tickPairs.push(key)
+                    let ciCell = yy * GRID_COLS + xx
+                    for pass in 0u64..2u64 {
+                        let cellLen = if pass == 0u64 { w.grid[ciCell].len() } else { w.staticGrid[ciCell].len() }
+                        for k in 0..cellLen {
+                            let j = if pass == 0u64 { w.grid[ciCell][k] } else { w.staticGrid[ciCell][k] }
+                            if j == i || w.isActive[j] == 2u8 { continue }
+                            if w.marks[j] == stamp { continue }
+                            w.marks[j] = stamp
+                            if ax1 < w.aabbMinX[j] || w.aabbMaxX[j] < ax0 || ay1 < w.aabbMinY[j] || w.aabbMaxY[j] < ay0 {
+                                continue
                             }
-                            if !w.pendingKeys.contains(key) {
-                                w.pendingKeys.push(key)
-                                let aProj = a.role == ROLE_PROJECTILE
-                                let aChar = a.role == ROLE_CHAR
-                                let bChar = b.role == ROLE_CHAR
-                                let aActor = aProj || (aChar && !bChar)
-                                let (actorId, otherId, enx, eny) = if aActor {
-                                    (a.id, b.id, g.nx, g.ny)
-                                } else {
-                                    (b.id, a.id, -g.nx, -g.ny)
+                            if !pair_allowed(w, i, j) { continue }
+                            let lo = if i < j { i } else { j }
+                            let hi = if i < j { j } else { i }
+                            let blo = w.bodies[lo]
+                            let bhi = w.bodies[hi]
+                            let (hit, g) = contact_pair_cs(blo, bhi, w.cosCache[lo], w.sinCache[lo], w.cosCache[hi], w.sinCache[hi])
+                            if !hit { continue }
+                            // Wake sleeping body immediately so contacts & its jointed island solve in this substep
+                            if !w.bodies[j].kinematic && w.bodies[j].sleeping {
+                                wake_from(mut w, j)
+                            }
+                            // preVn relative normal velocity B - A
+                            let avx = blo.vx - blo.angVel * (g.py - blo.y)
+                            let avy = blo.vy + blo.angVel * (g.px - blo.x)
+                            let bvx = bhi.vx - bhi.angVel * (g.py - bhi.y)
+                            let bvy = bhi.vy + bhi.angVel * (g.px - bhi.x)
+                            let preVn = (bvx - avx) * g.nx + (bvy - avy) * g.ny
+                            w.contacts.push(Contact { a: lo, b: hi, nx: g.nx, ny: g.ny, px: g.px, py: g.py, preVn, lambdaN: 0.0 })
+                            if blo.role == ROLE_PROJECTILE || bhi.role == ROLE_PROJECTILE || blo.role == ROLE_CHAR || bhi.role == ROLE_CHAR {
+                                let key = pair_key(blo.id, bhi.id)
+                                if !w.tickPairs.contains(key) {
+                                    w.tickPairs.push(key)
                                 }
-                                let spd = if preVn < 0.0 { -preVn } else { 0.0 }
-                                w.pendingEvents.push(ContactEvent {
-                                    bulletBid: actorId,
-                                    otherBid: otherId,
-                                    nx: enx,
-                                    ny: eny,
-                                    px: g.px,
-                                    py: g.py,
-                                    speed: spd,
-                                })
+                                if !w.pendingKeys.contains(key) {
+                                    w.pendingKeys.push(key)
+                                    let aProj = blo.role == ROLE_PROJECTILE
+                                    let aChar = blo.role == ROLE_CHAR
+                                    let bChar = bhi.role == ROLE_CHAR
+                                    let aActor = aProj || (aChar && !bChar)
+                                    let (actorId, otherId, enx, eny) = if aActor {
+                                        (blo.id, bhi.id, g.nx, g.ny)
+                                    } else {
+                                        (bhi.id, blo.id, -g.nx, -g.ny)
+                                    }
+                                    let spd = if preVn < 0.0 { -preVn } else { 0.0 }
+                                    w.pendingEvents.push(ContactEvent {
+                                        bulletBid: actorId,
+                                        otherBid: otherId,
+                                        nx: enx,
+                                        ny: eny,
+                                        px: g.px,
+                                        py: g.py,
+                                        speed: spd,
+                                    })
+                                }
                             }
                         }
                     }
@@ -930,19 +1354,44 @@ pub fn World.step(mut w: World, dt: f64) {
                 }
                 yy += 1u64
             }
+            w.isActive[i] = 2u8
         }
-        // 4. constraint iterations
-        let iters = w.iters
-        for _it in 0..iters {
+        // 4. constraint iterations (only active joints + contacts)
+        w.activeJoints.clear()
+        let anyJointed = false
+        for ai in 0..w.activeIdxs.len() {
+            let idx = w.activeIdxs[ai]
+            if idx < w.adj.len() && w.adj[idx].len() > 0u64 {
+                anyJointed = true
+                break
+            }
+        }
+        if anyJointed {
             for ji in 0..w.joints.len() {
-                solve_joint_once(mut w, ji, invH)
-            }
-            for ci in 0..w.contacts.len() {
-                let _ = project_contact_once(mut w, ci)
+                let j = w.joints[ji]
+                if !j.alive { continue }
+                if w.isActive[j.a] != 0u8 || w.isActive[j.b] != 0u8 {
+                    w.activeJoints.push(ji)
+                }
             }
         }
-        // 5. derive velocities
-        for i in 0..n {
+        let iters = w.iters
+        let ajLen = w.activeJoints.len()
+        let cLen = w.contacts.len()
+        if ajLen > 0u64 || cLen > 0u64 {
+            for _it in 0..iters {
+                for aj in 0..ajLen {
+                    solve_joint_once(mut w, w.activeJoints[aj], invH)
+                }
+                for ci in 0..cLen {
+                    let _ = project_contact_once(mut w, ci)
+                }
+            }
+        }
+        // 5. derive velocities for active bodies
+        let actN2 = w.activeIdxs.len()
+        for ai in 0..actN2 {
+            let i = w.activeIdxs[ai]
             let b = w.bodies[i]
             if !b.alive { continue }
             if b.kinematic {
@@ -969,14 +1418,84 @@ pub fn World.step(mut w: World, dt: f64) {
         velocity_pass(mut w, h)
     }
     // 7. joint break check + reset stress
+    let anyBroke = false
     for ji in 0..w.joints.len() {
         if !w.joints[ji].alive { continue }
         let s = w.joints[ji].stress
         if s > w.joints[ji].breakImpulse {
             w.joints[ji].alive = false
             w.brokenThisTick += 1u64
+            anyBroke = true
         }
         w.joints[ji].stress = 0.0
+    }
+    if anyBroke {
+        w.adjDirty = true
+        w.wake_all()
+    }
+    // 7b. track structure movement & sleep state transitions
+    let structMoved = false
+    for i in 0..n { w.canSleep[i] = 0u8 }
+    let actEnd = w.activeIdxs.len()
+    for ai in 0..actEnd {
+        let i = w.activeIdxs[ai]
+        let b = w.bodies[i]
+        if !b.alive { continue }
+        let dx = b.x - w.startX[i]
+        let dy = b.y - w.startY[i]
+        let da = (b.angle - w.startAngle[i]).abs()
+        let moved2 = dx * dx + dy * dy
+        if is_structure_body(b) && (moved2 > 1e-8 || da > 1e-6) {
+            structMoved = true
+        }
+        if !b.kinematic && !anyBroke && b.role != ROLE_PROJECTILE {
+            let sp2 = b.vx * b.vx + b.vy * b.vy
+            if sp2 < 0.09 && b.angVel.abs() < 0.15 && moved2 < 0.0001 && da < 0.008 {
+                if b.sleepTicks < 100u32 { b.sleepTicks += 1u32 }
+                if b.sleepTicks >= 15u32 { w.canSleep[i] = 1u8 }
+            } else {
+                b.sleepTicks = 0u32
+            }
+            w.bodies[i] = b
+        }
+    }
+    if structMoved {
+        w.structureSeq += 1u64
+    }
+    if !anyBroke {
+        // Only put a body to sleep if all its live jointed dynamic neighbors are also ready to sleep
+        for ji in 0..w.joints.len() {
+            let j = w.joints[ji]
+            if !j.alive { continue }
+            let ba = w.bodies[j.a]
+            let bb = w.bodies[j.b]
+            if !ba.kinematic && !bb.kinematic {
+                let aReady = ba.sleeping || w.canSleep[j.a] != 0u8
+                let bReady = bb.sleeping || w.canSleep[j.b] != 0u8
+                if !aReady || !bReady {
+                    w.canSleep[j.a] = 0u8
+                    w.canSleep[j.b] = 0u8
+                }
+            }
+        }
+        let anySlept = false
+        for ai in 0..actEnd {
+            let i = w.activeIdxs[ai]
+            if w.canSleep[i] != 0u8 {
+                let b = w.bodies[i]
+                b.sleeping = true
+                b.vx = 0.0
+                b.vy = 0.0
+                b.angVel = 0.0
+                b.px = b.x
+                b.py = b.y
+                b.pangle = b.angle
+                w.bodies[i] = b
+                w.cacheValid[i] = 0u8
+                anySlept = true
+            }
+        }
+        if anySlept { w.staticGridDirty = true }
     }
     // 8. contact events for new projectile/character pairs
     for k in 0..w.pendingEvents.len() {

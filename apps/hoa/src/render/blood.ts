@@ -351,40 +351,61 @@ export function paintAllBloodDrops(root: ParentNode = document): void {
   }
 }
 
-// ---------- Color-remap Canvas2D proxy ----------
+// ---------- Color-remap Canvas2D wrapper (zero Proxy / rest-arg overhead) ----------
 
-const proxyCache = new WeakMap<CanvasRenderingContext2D, CanvasRenderingContext2D>();
+const bloodCtxCache = new WeakMap<CanvasRenderingContext2D, CanvasRenderingContext2D>();
 
 export function bloodCtx(ctx: CanvasRenderingContext2D): CanvasRenderingContext2D {
-  const hit = proxyCache.get(ctx);
+  const hit = bloodCtxCache.get(ctx);
   if (hit) return hit;
-  const methodCache = new Map<PropertyKey, (...args: unknown[]) => unknown>();
-  const proxy = new Proxy(ctx, {
-    get(target, prop) {
-      const value = (target as unknown as Record<PropertyKey, unknown>)[prop];
-      if (typeof value === "function") {
-        let wrapped = methodCache.get(prop);
-        if (!wrapped) {
-          wrapped = (...args: unknown[]) =>
-            (value as (...a: unknown[]) => unknown).apply(target, args);
-          methodCache.set(prop, wrapped);
-        }
-        return wrapped;
+  const wrapper: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  let obj: object | null = ctx;
+  while (obj && obj !== Object.prototype) {
+    for (const prop of Object.getOwnPropertyNames(obj)) {
+      if (prop === "constructor" || seen.has(prop)) continue;
+      seen.add(prop);
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, prop);
+      } catch {
+        continue;
       }
-      return value;
-    },
-    set(target, prop, value) {
-      if (prop === "fillStyle" || prop === "strokeStyle" || prop === "shadowColor") {
-        (target as unknown as Record<PropertyKey, unknown>)[prop] =
-          typeof value === "string" ? bloodRemapColor(value) : value;
-        return true;
+      if (!desc) continue;
+      if (typeof desc.value === "function") {
+        wrapper[prop] = (desc.value as (...args: unknown[]) => unknown).bind(ctx);
+      } else if (prop === "fillStyle" || prop === "strokeStyle" || prop === "shadowColor") {
+        const key = prop;
+        Object.defineProperty(wrapper, key, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return (ctx as unknown as Record<string, unknown>)[key];
+          },
+          set(v: unknown) {
+            (ctx as unknown as Record<string, unknown>)[key] =
+              typeof v === "string" ? bloodRemapColor(v) : v;
+          },
+        });
+      } else {
+        const key = prop;
+        Object.defineProperty(wrapper, key, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return (ctx as unknown as Record<string, unknown>)[key];
+          },
+          set(v: unknown) {
+            (ctx as unknown as Record<string, unknown>)[key] = v;
+          },
+        });
       }
-      (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  proxyCache.set(ctx, proxy);
-  return proxy;
+    }
+    obj = Object.getPrototypeOf(obj) as object | null;
+  }
+  const typed = wrapper as unknown as CanvasRenderingContext2D;
+  bloodCtxCache.set(ctx, typed);
+  return typed;
 }
 
 let activeIrisFlag = false;
@@ -400,6 +421,11 @@ export function bloodActiveIris(): boolean {
 // ---------- Glitch slice post-process ----------
 
 let scratchCanvas: HTMLCanvasElement | null = null;
+let scratchCtx: CanvasRenderingContext2D | null = null;
+const glitchBandsY = new Int32Array(5);
+const glitchBandsH = new Int32Array(5);
+const glitchBandsShift = new Int32Array(5);
+const glitchBandsOff = new Int32Array(5);
 
 export function applyGlitchSlices(
   ctx: Ctx,
@@ -409,34 +435,57 @@ export function applyGlitchSlices(
 ): void {
   if (strength <= 0.01) return;
   if (typeof document === "undefined") return;
-  if (!scratchCanvas) scratchCanvas = document.createElement("canvas");
   const pw = canvas.width;
   const ph = canvas.height;
   if (pw < 4 || ph < 4) return;
-  if (scratchCanvas.width !== pw || scratchCanvas.height !== ph) {
-    scratchCanvas.width = pw;
-    scratchCanvas.height = ph;
-  }
-  const sg = scratchCanvas.getContext("2d");
-  if (!sg) return;
-  sg.setTransform(1, 0, 0, 1, 0, 0);
-  sg.clearRect(0, 0, pw, ph);
-  sg.drawImage(canvas, 0, 0);
   let state = seed >>> 0 || 1;
   const rnd = (): number => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
   };
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
   const bands = 5;
+  let totalH = 0;
   for (let i = 0; i < bands; i++) {
     const y = Math.floor(rnd() * ph * 0.9);
-    const h = Math.max(2, Math.floor((0.008 + rnd() * 0.034) * ph));
-    const shift = (rnd() * 2 - 1) * strength * pw * 0.048;
-    ctx.drawImage(scratchCanvas, 0, y, pw, h, Math.round(shift), y, pw, h);
+    const h = Math.max(2, Math.min(ph - y, Math.floor((0.008 + rnd() * 0.034) * ph)));
+    const shift = Math.round((rnd() * 2 - 1) * strength * pw * 0.048);
+    glitchBandsY[i] = y;
+    glitchBandsH[i] = h;
+    glitchBandsShift[i] = shift;
+    glitchBandsOff[i] = totalH;
+    totalH += h;
+  }
+  if (totalH <= 0) return;
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement("canvas");
+    scratchCtx = scratchCanvas.getContext("2d");
+  }
+  if (scratchCanvas.width !== pw || scratchCanvas.height < totalH) {
+    scratchCanvas.width = pw;
+    scratchCanvas.height = Math.max(totalH, Math.min(ph, Math.ceil(ph * 0.25)));
+    scratchCtx = scratchCanvas.getContext("2d");
+  }
+  const sg = scratchCtx;
+  if (!sg) return;
+  // Snapshot only the 5 thin bands (~10% of frame height) before shifting.
+  sg.setTransform(1, 0, 0, 1, 0, 0);
+  for (let i = 0; i < bands; i++) {
+    const y = glitchBandsY[i]!;
+    const h = glitchBandsH[i]!;
+    const off = glitchBandsOff[i]!;
+    sg.drawImage(canvas, 0, y, pw, h, 0, off, pw, h);
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const tintStyle = `rgba(255,64,87,${0.16 * strength})`;
+  for (let i = 0; i < bands; i++) {
+    const y = glitchBandsY[i]!;
+    const h = glitchBandsH[i]!;
+    const off = glitchBandsOff[i]!;
+    const shift = glitchBandsShift[i]!;
+    ctx.drawImage(scratchCanvas, 0, off, pw, h, shift, y, pw, h);
     if (i % 2 === 0) {
-      ctx.fillStyle = `rgba(255,64,87,${0.16 * strength})`;
+      ctx.fillStyle = tintStyle;
       ctx.fillRect(0, y, pw, Math.max(1, h * 0.22));
     }
   }

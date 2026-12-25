@@ -305,6 +305,14 @@ test "controller view ids and schema across phases" {
     g.teams[0].chars[g.activeChar] = ac1
     g.activeWeapon = 4u64
     assert g.fire_active(45.0, 1.0)
+    // During initial straight leg, trigger view is not open yet; once it enters looping, view switches to trigger.
+    let vInit = jview(g, "p0")?
+    assert vInit == "yourturn"
+    let guardLoop = 0u64
+    while guardLoop < 60u64 && g.bullets.len() > 0u64 && g.bullets[0].state != 1u64 {
+        g.tick()
+        guardLoop += 1u64
+    }
     g.sounds.clear()
     g.fx.clear()
     let v486 = jview(g, "p0")?
@@ -312,9 +320,7 @@ test "controller view ids and schema across phases" {
     let vt = std.json.Cursor.new(g.controller_view_json("p0"))
     assert vt.bool_or("canKamikaze", true)? == false
     assert vt.str_or("weaponId", "")? == "skyrocket"
-    // exhaust taps -> view returns to yourturn
-    assert g.trigger_active()
-    assert g.trigger_active()
+    // trigger launches straight -> view returns to yourturn until next loop
     assert g.trigger_active()
     let v486 = jview(g, "p0")?
     assert v486 == "yourturn"
@@ -396,10 +402,40 @@ test "snapshot schema compact rows traj count and fx/sounds drain once" {
     let c1 = std.json.Cursor.new(s1)
     let jc486 = jcount(c1.field("traj")?)?
     assert jc486 == 15u64
-    // fire skyrocket and tick until flight with bullet
+    // fire skyrocket and tick until it enters its spinning loop so triggerHint & tapPrompt activate
     tk_set_weapon(mut g, 4u64, 0u64)
     assert g.fire_active(60.0, 1.0)
-    for _ in 0..5 { g.tick() }
+    let sPreLoop = g.snapshot_json()
+    let cPre = std.json.Cursor.new(sPreLoop)
+    assert cPre.bool_or("triggerHint", true)? == false
+    let preFx = cPre.field("fx")?
+    let preSnd = cPre.field("sounds")?
+    assert jcount(preFx)? >= 1u64
+    assert jcount(preSnd)? >= 1u64
+    // fx contains muzzle flash kind 5 (7 numbers), sounds has fire sound id
+    let sawMuzzle = false
+    let fit = preFx
+    while fit.next_elem()? is .Some(row) {
+        assert jcount(row)? == 7u64
+        if row.index(0u64)?.as_u64()? == 5u64 { sawMuzzle = true }
+    }
+    assert sawMuzzle
+    let sawFire = false
+    let sit = preSnd
+    while sit.next_elem()? is .Some(row) {
+        let id = row.index(0u64)?.as_str()?
+        if id == "skyrocket_fire" { sawFire = true }
+        let g2 = row.index(1u64)?.as_f64()?
+        let r2 = row.index(2u64)?.as_f64()?
+        assert g2 >= 0.0 && g2 <= 1.0
+        assert r2 >= 0.8 && r2 <= 1.2
+    }
+    assert sawFire
+    let loopTicks = 0u64
+    while loopTicks < 60u64 && g.bullets.len() > 0u64 && g.bullets[0].state != 1u64 {
+        g.tick()
+        loopTicks += 1u64
+    }
     let s2 = g.snapshot_json()
     jcheck_snapshot(s2)?
     let c2 = std.json.Cursor.new(s2)
@@ -420,29 +456,6 @@ test "snapshot schema compact rows traj count and fx/sounds drain once" {
     assert kindIdx == BK_SKYROCKET
     let jc486 = jcount(c2.field("traj")?)?
     assert jc486 == 0u64
-    let fx = c2.field("fx")?
-    let snd = c2.field("sounds")?
-    assert jcount(fx)? >= 1u64
-    assert jcount(snd)? >= 1u64
-    // fx contains muzzle flash kind 5 (7 numbers), sounds has fire sound id
-    let sawMuzzle = false
-    let fit = fx
-    while fit.next_elem()? is .Some(row) {
-        assert jcount(row)? == 7u64
-        if row.index(0u64)?.as_u64()? == 5u64 { sawMuzzle = true }
-    }
-    assert sawMuzzle
-    let sawFire = false
-    let sit = snd
-    while sit.next_elem()? is .Some(row) {
-        let id = row.index(0u64)?.as_str()?
-        if id == "skyrocket_fire" { sawFire = true }
-        let g2 = row.index(1u64)?.as_f64()?
-        let r2 = row.index(2u64)?.as_f64()?
-        assert g2 >= 0.0 && g2 <= 1.0
-        assert r2 >= 0.8 && r2 <= 1.2
-    }
-    assert sawFire
     // draining: second call has no fx/sounds
     let s3 = g.snapshot_json()
     let c3 = std.json.Cursor.new(s3)

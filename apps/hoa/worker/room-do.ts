@@ -93,9 +93,18 @@ function makeSocketId(role: RoomRole): string {
 export class HoaRoom {
   private readonly ctx: DurableObjectStateLike;
   private readonly closedIds = new Set<string>();
+  private readonly metaCache = new WeakMap<WebSocketLike, SocketMeta>();
 
   constructor(ctx: DurableObjectStateLike, _env: unknown) {
     this.ctx = ctx;
+  }
+
+  private getMeta(ws: WebSocketLike): SocketMeta | null {
+    const cached = this.metaCache.get(ws);
+    if (cached) return cached;
+    const loaded = readMeta(ws);
+    if (loaded) this.metaCache.set(ws, loaded);
+    return loaded;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -119,22 +128,20 @@ export class HoaRoom {
       count: 0,
     };
     server.serializeAttachment(meta);
+    this.metaCache.set(server, meta);
 
     if (role === "screen") {
       const sockets = this.ctx.getWebSockets();
-      for (const sock of sockets) {
-        const other = readMeta(sock);
-        if (other && other.role === "screen" && other.id !== meta.id) {
-          // Tell the old screen it was replaced before closing with an
-          // application code so it does not auto-reconnect and fight forever.
-          safeSend(sock, JSON.stringify({ t: "__replaced" }));
-          safeClose(sock, 4001, "replaced");
-        }
-      }
       const controllers: Array<{ id: string; sock: WebSocketLike }> = [];
       for (const sock of sockets) {
-        const other = readMeta(sock);
-        if (other && other.role === "controller" && sock.readyState === WS_OPEN) {
+        const other = this.getMeta(sock);
+        if (!other) continue;
+        if (other.role === "screen" && other.id !== meta.id) {
+          // Tell the old screen it was replaced before closing with an
+          // application code so it does not auto-reconnect and fight forever.
+          safeSend(sock, '{"t":"__replaced"}');
+          safeClose(sock, 4001, "replaced");
+        } else if (other.role === "controller" && sock.readyState === WS_OPEN) {
           controllers.push({ id: other.id, sock });
         }
       }
@@ -147,12 +154,12 @@ export class HoaRoom {
         }),
       );
       for (const controller of controllers) {
-        safeSend(controller.sock, JSON.stringify({ t: "__rehello" }));
+        safeSend(controller.sock, '{"t":"__rehello"}');
       }
     } else {
       const screens: WebSocketLike[] = [];
       for (const sock of this.ctx.getWebSockets()) {
-        const other = readMeta(sock);
+        const other = this.getMeta(sock);
         if (other && other.role === "screen" && sock.readyState === WS_OPEN) {
           screens.push(sock);
         }
@@ -161,7 +168,7 @@ export class HoaRoom {
         const payload = JSON.stringify({ t: "__peer_join", id: meta.id });
         for (const screen of screens) safeSend(screen, payload);
       } else {
-        safeSend(server, JSON.stringify({ t: "__waiting_host" }));
+        safeSend(server, '{"t":"__waiting_host"}');
       }
     }
 
@@ -179,7 +186,7 @@ export class HoaRoom {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
     const msg = parsed as Record<string, unknown>;
 
-    const meta = readMeta(ws);
+    const meta = this.getMeta(ws);
     if (!meta) return;
 
     const now = Date.now();
@@ -203,9 +210,11 @@ export class HoaRoom {
         safeSend(ws, JSON.stringify({ t: "pong", ts: msg.ts }));
         return;
       }
-      const payload = JSON.stringify({ t: "__from", id: meta.id, data: msg });
+      // Message was already validated as a JSON object; splice it directly into
+      // the __from envelope instead of re-stringifying msg.
+      const payload = `{"t":"__from","id":${JSON.stringify(meta.id)},"data":${message}}`;
       for (const sock of this.ctx.getWebSockets()) {
-        const other = readMeta(sock);
+        const other = this.getMeta(sock);
         if (other && other.role === "screen" && sock.readyState === WS_OPEN) {
           safeSend(sock, payload);
         }
@@ -216,10 +225,16 @@ export class HoaRoom {
     if (msg.t !== "__to" || typeof msg.to !== "string") return;
     if (!msg.data || typeof msg.data !== "object") return;
     const data = JSON.stringify(msg.data);
+    const targetAll = msg.to === "*";
     for (const sock of this.ctx.getWebSockets()) {
-      const other = readMeta(sock);
+      const other = this.getMeta(sock);
       if (!other || other.role !== "controller" || sock.readyState !== WS_OPEN) continue;
-      if (msg.to === "*" || other.id === msg.to) safeSend(sock, data);
+      if (targetAll) {
+        safeSend(sock, data);
+      } else if (other.id === msg.to) {
+        safeSend(sock, data);
+        break;
+      }
     }
   }
 
@@ -232,7 +247,8 @@ export class HoaRoom {
   }
 
   private handleDisconnect(ws: WebSocketLike, code: number, reason: string): void {
-    const meta = readMeta(ws);
+    const meta = this.getMeta(ws);
+    this.metaCache.delete(ws);
     safeClose(ws, code, reason);
     if (!meta) return;
     if (this.closedIds.has(meta.id)) return;
@@ -241,7 +257,7 @@ export class HoaRoom {
     if (meta.role === "controller") {
       const payload = JSON.stringify({ t: "__peer_leave", id: meta.id });
       for (const sock of this.ctx.getWebSockets()) {
-        const other = readMeta(sock);
+        const other = this.getMeta(sock);
         if (other && other.role === "screen" && sock.readyState === WS_OPEN) {
           safeSend(sock, payload);
         }
@@ -250,13 +266,13 @@ export class HoaRoom {
     }
 
     const otherScreenOpen = this.ctx.getWebSockets().some((sock) => {
-      const other = readMeta(sock);
+      const other = this.getMeta(sock);
       return other?.role === "screen" && other.id !== meta.id && sock.readyState === WS_OPEN;
     });
     if (otherScreenOpen) return;
-    const payload = JSON.stringify({ t: "__host_offline" });
+    const payload = '{"t":"__host_offline"}';
     for (const sock of this.ctx.getWebSockets()) {
-      const other = readMeta(sock);
+      const other = this.getMeta(sock);
       if (other && other.role === "controller" && sock.readyState === WS_OPEN) {
         safeSend(sock, payload);
       }

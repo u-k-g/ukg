@@ -60,12 +60,44 @@ export function segH(a: number, b: number, i: number): number {
   return hash01(a * 7919 + b * 104729 + i * 1299709);
 }
 
+const rgbaRgbCache = new Map<string, string>();
+
 export function rgba(hex: string, alpha: number): string {
-  const h = hex.replace("#", "");
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return `rgba(${r},${g},${b},${alpha})`;
+  let rgb = rgbaRgbCache.get(hex);
+  if (rgb === undefined) {
+    const h = hex.charCodeAt(0) === 35 ? hex.slice(1) : hex.replace("#", "");
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    rgb = `${r},${g},${b}`;
+    if (rgbaRgbCache.size >= 256) rgbaRgbCache.clear();
+    rgbaRgbCache.set(hex, rgb);
+  }
+  return `rgba(${rgb},${alpha})`;
+}
+
+const textWidthCache = new Map<string, number>();
+
+export function measureTextWidth(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string,
+): number {
+  const key = `${font}\0${text}`;
+  const hit = textWidthCache.get(key);
+  if (hit !== undefined) {
+    if (ctx.font !== font) ctx.font = font;
+    return hit;
+  }
+  if (ctx.font !== font) ctx.font = font;
+  const w = ctx.measureText(text).width;
+  if (textWidthCache.size >= 512) textWidthCache.clear();
+  textWidthCache.set(key, w);
+  return w;
+}
+
+export function clearTextMeasureCache(): void {
+  textWidthCache.clear();
 }
 
 export function shade(hex: string, amount: number): string {

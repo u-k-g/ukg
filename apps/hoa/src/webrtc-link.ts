@@ -24,6 +24,7 @@ export interface PeerLinkOptions {
 export const P2P_PING_INTERVAL_MS = 2000;
 export const P2P_PONG_TIMEOUT_MS = 6000;
 export const P2P_CONNECTING_TIMEOUT_MS = 5000;
+export const AIM_CHANNEL_MAX_BUFFERED_BYTES = 4096;
 
 export const PEER_AIM_CHANNEL_OPTIONS: RTCDataChannelInit = {
   ordered: false,
@@ -237,6 +238,15 @@ export class PeerLink {
     if (!this.isOpen()) return false;
     const ch = this.aimChannel;
     if (!ch || ch.readyState !== "open") return false;
+    // Drop ephemeral in-drag aim updates if the unreliable channel is congested
+    // so stale drags never queue; always deliver shot release (touch === false).
+    if (
+      msg.touch !== false &&
+      typeof ch.bufferedAmount === "number" &&
+      ch.bufferedAmount > AIM_CHANNEL_MAX_BUFFERED_BYTES
+    ) {
+      return true;
+    }
     try {
       ch.send(JSON.stringify(msg));
       this.aimSent++;

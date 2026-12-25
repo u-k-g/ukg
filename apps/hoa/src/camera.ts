@@ -54,7 +54,17 @@ export function boundsFromSnapshotBodies(bodies: unknown): CameraBounds {
     const h = Math.abs(Number(row[5]));
     const shape = Math.round(Number(row[6]));
     const flags = Math.round(Number(row[9]));
-    if (![wx, wy, angle, w, h, shape, flags].every(Number.isFinite)) continue;
+    if (
+      !Number.isFinite(wx) ||
+      !Number.isFinite(wy) ||
+      !Number.isFinite(angle) ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(shape) ||
+      !Number.isFinite(flags)
+    ) {
+      continue;
+    }
     if ((flags & FLAG_CART) !== 0 || (flags & FLAG_RAIL) !== 0) continue;
     if ((flags & (FLAG_CRATE_NORMAL | FLAG_CRATE_HAZARD)) !== 0) continue;
     let ex: number;
@@ -129,8 +139,9 @@ export function makeSceneTransform(
   const zoom = clampCameraZoom(cam.zoom);
   const scale = fit.scale * zoom;
   const globalMode = !cam.mode || cam.mode === "global";
-  // Anchor map minY (the arena ground) to the global fit baseline in every mode.
-  const anchoredOy = fit.groundScreenY + fit.minY * scale;
+  // Anchor the world ground line (GROUND_Y) to the global fit baseline in every
+  // mode so the ground art never drifts when bounds extents or zoom change.
+  const anchoredOy = fit.groundScreenY + GROUND_Y * scale;
   let ox: number;
   let oy: number;
   if (globalMode) {

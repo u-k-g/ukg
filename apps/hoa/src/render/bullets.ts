@@ -59,6 +59,11 @@ export function drawBullet(ctx: Ctx, kindIndex: number, o: BulletDrawOptions): v
   ctx.save();
   ctx.translate(o.x, o.y);
   ctx.rotate((-o.angleDeg * Math.PI) / 180);
+  // Keep upright silhouettes right-side-up when fired leftward (Red team).
+  if (kindIndex === 9 || kindIndex === 11 || kindIndex === 14) {
+    const normDeg = ((o.angleDeg % 360) + 360) % 360;
+    if (normDeg > 90 && normDeg < 270) ctx.scale(1, -1);
+  }
   ctx.scale(r, r);
   switch (kindIndex) {
     case 0:

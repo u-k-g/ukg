@@ -8,6 +8,13 @@ import {
   previewBannerBottom,
 } from "../src/render/hud-layout";
 import { computeGlobalFit } from "../src/camera";
+import {
+  WEAPON_CALLOUT_FADE_SECONDS,
+  WEAPON_CALLOUT_SECONDS,
+  createWeaponCalloutState,
+  stepWeaponCallout,
+} from "../src/render/weapon-callout";
+import type { SnapshotMsg } from "../src/protocol";
 
 test("compact HUD activates only for narrow widths", () => {
   assert.equal(isCompactHudWidth(390), true);
@@ -80,4 +87,105 @@ test("compact camera safe-top and preview band clear the compact HUD", () => {
   const fit = computeGlobalFit(bounds, 390, 844);
   assert.ok(fit.scale > 0);
   assert.ok(fit.groundScreenY > hudTopInset(390, 844));
+});
+
+function aimSnap(overrides: Partial<SnapshotMsg> = {}): SnapshotMsg {
+  return {
+    t: "snapshot",
+    phase: "aim",
+    round: 1,
+    activeTeam: 0,
+    activeCharId: "pete",
+    weaponId: "citation",
+    weaponName: "Violation Notice",
+    paused: false,
+    ...overrides,
+  };
+}
+
+test("weapon callout stays visible then auto-hides after 5 seconds", () => {
+  const state = createWeaponCalloutState();
+  const s = aimSnap();
+
+  const f0 = stepWeaponCallout(state, s, 0.016);
+  assert.equal(f0.visible, true);
+  assert.equal(f0.alpha, 1);
+  assert.equal(f0.elapsed, 0);
+
+  const beforeFade = WEAPON_CALLOUT_SECONDS - WEAPON_CALLOUT_FADE_SECONDS - 0.1;
+  const f1 = stepWeaponCallout(state, s, beforeFade);
+  assert.equal(f1.visible, true);
+  assert.equal(f1.alpha, 1);
+
+  const fMidFade = stepWeaponCallout(state, s, 0.25);
+  assert.equal(fMidFade.visible, true);
+  assert.ok(
+    fMidFade.alpha > 0 && fMidFade.alpha < 1,
+    `expected fading alpha, got ${fMidFade.alpha}`,
+  );
+
+  const fDone = stepWeaponCallout(state, s, 0.5);
+  assert.equal(fDone.visible, false);
+  assert.equal(fDone.alpha, 0);
+  assert.ok(fDone.elapsed >= WEAPON_CALLOUT_SECONDS);
+});
+
+test("weapon callout pauses while paused and resets on turn or weapon change", () => {
+  const state = createWeaponCalloutState();
+  const s = aimSnap();
+  stepWeaponCallout(state, s, 0.016);
+  stepWeaponCallout(state, s, 2.0);
+  assert.ok(Math.abs(state.elapsed - 2.0) < 1e-6);
+
+  // Timer freezes while paused.
+  const fPaused = stepWeaponCallout(state, aimSnap({ paused: true }), 4.0);
+  assert.equal(fPaused.visible, true);
+  assert.equal(fPaused.alpha, 1);
+  assert.ok(Math.abs(state.elapsed - 2.0) < 1e-6);
+
+  // Expire the callout.
+  const fExpired = stepWeaponCallout(state, s, 3.5);
+  assert.equal(fExpired.visible, false);
+
+  // Switching turn or weapon resets cleanly.
+  const fNextTeam = stepWeaponCallout(
+    state,
+    aimSnap({
+      activeTeam: 1,
+      activeCharId: "chad",
+      weaponId: "skyrocket",
+      weaponName: "Skyrocket Loop",
+    }),
+    0.016,
+  );
+  assert.equal(fNextTeam.visible, true);
+  assert.equal(fNextTeam.alpha, 1);
+  assert.equal(fNextTeam.elapsed, 0);
+
+  // Leaving aim and returning to aim (even with the same character) resets cleanly.
+  stepWeaponCallout(
+    state,
+    aimSnap({
+      activeTeam: 1,
+      activeCharId: "chad",
+      weaponId: "skyrocket",
+      weaponName: "Skyrocket Loop",
+    }),
+    6.0,
+  );
+  const fFlight = stepWeaponCallout(state, aimSnap({ phase: "flight" }), 0.016);
+  assert.equal(fFlight.visible, false);
+  const fNextAim = stepWeaponCallout(
+    state,
+    aimSnap({
+      activeTeam: 1,
+      activeCharId: "chad",
+      weaponId: "skyrocket",
+      weaponName: "Skyrocket Loop",
+    }),
+    0.016,
+  );
+  assert.equal(fNextAim.visible, true);
+  assert.equal(fNextAim.alpha, 1);
+  assert.equal(fNextAim.elapsed, 0);
 });

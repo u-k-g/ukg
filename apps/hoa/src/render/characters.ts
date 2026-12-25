@@ -1377,6 +1377,71 @@ export interface HeadPortraitOptions {
   blood?: boolean;
 }
 
+const portraitCache = new Map<string, { canvas: HTMLCanvasElement; pad: number; r: number }>();
+
+function portraitDpr(): number {
+  try {
+    return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  } catch {
+    return 1;
+  }
+}
+
+function getPortraitSprite(
+  idx: number,
+  r: number,
+  bg: string,
+  ring: string,
+  ringWidth: number,
+  state: number,
+  blood: boolean,
+  blink: boolean,
+): { canvas: HTMLCanvasElement; pad: number; r: number } | null {
+  if (typeof document === "undefined") return null;
+  const dpr = portraitDpr();
+  const rQ = Math.max(4, Math.round(r * 2) / 2);
+  const rwQ = Math.round(ringWidth * 2) / 2;
+  const key = `${idx}|${rQ}|${dpr}|${bg}|${ring}|${rwQ}|${state}|${blood ? 1 : 0}|${blink ? 1 : 0}`;
+  const hit = portraitCache.get(key);
+  if (hit) return hit;
+  const pad = Math.ceil(rwQ + 2);
+  const cssSize = (rQ + pad) * 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(cssSize * dpr));
+  canvas.height = Math.max(1, Math.ceil(cssSize * dpr));
+  const raw = canvas.getContext("2d");
+  if (!raw) return null;
+  raw.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const g = blood ? bloodCtx(raw) : raw;
+  const cx = rQ + pad;
+  const cy = rQ + pad;
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, rQ, 0, Math.PI * 2);
+  g.closePath();
+  g.clip();
+  g.fillStyle = bg;
+  g.fillRect(cx - rQ, cy - rQ, rQ * 2, rQ * 2);
+  g.fillStyle = "rgba(255,255,255,0.28)";
+  g.fillRect(cx - rQ, cy - rQ, rQ * 2, rQ * 0.45);
+  g.translate(cx, cy + rQ * 0.03);
+  const s = idx === 8 ? rQ / 0.56 : rQ / 0.44;
+  g.scale(s, s);
+  drawHeadArt(g, idx, state, 0, 0.35, 0.05, blink);
+  g.restore();
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, rQ - rwQ / 2, 0, Math.PI * 2);
+  g.strokeStyle = ring;
+  g.lineWidth = rwQ;
+  g.stroke();
+  g.restore();
+  if (portraitCache.size >= 64) portraitCache.clear();
+  const entry = { canvas, pad, r: rQ };
+  portraitCache.set(key, entry);
+  return entry;
+}
+
 export function drawHeadPortrait(
   ctx: Ctx,
   charIndex: number,
@@ -1386,29 +1451,40 @@ export function drawHeadPortrait(
   opts: HeadPortraitOptions = {},
 ): void {
   const idx = clamp(Math.round(charIndex), 0, 8);
+  const bg = opts.bg ?? "#fff4dc";
+  const ring = opts.ring ?? "rgba(255,255,255,0.95)";
+  const ringWidth = opts.ringWidth ?? 2;
+  const state = opts.state ?? 0;
+  const blood = Boolean(opts.blood);
+  const blink = isBlinking(opts.time ?? 0, idx + 2);
+  const sprite = getPortraitSprite(idx, r, bg, ring, ringWidth, state, blood, blink);
+  if (sprite) {
+    const scale = r / sprite.r;
+    const drawHalf = (sprite.r + sprite.pad) * scale;
+    ctx.drawImage(sprite.canvas, cx - drawHalf, cy - drawHalf, drawHalf * 2, drawHalf * 2);
+    return;
+  }
   const cfg = CFG[idx]!;
-  if (opts.blood) ctx = bloodCtx(ctx);
+  if (blood) ctx = bloodCtx(ctx);
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.closePath();
   ctx.clip();
-  ctx.fillStyle = opts.bg ?? "#fff4dc";
+  ctx.fillStyle = bg;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-  // Subtle sky tint at the top of the portrait.
   ctx.fillStyle = "rgba(255,255,255,0.28)";
   ctx.fillRect(cx - r, cy - r, r * 2, r * 0.45);
   ctx.translate(cx, cy + r * 0.03);
   const s = idx === 8 ? r / 0.56 : r / 0.44;
   ctx.scale(s, s);
-  const blink = isBlinking(opts.time ?? 0, idx + 2);
-  drawHeadArt(ctx, idx, opts.state ?? 0, opts.time ?? 0, 0.35, 0.05, blink);
+  drawHeadArt(ctx, idx, state, opts.time ?? 0, 0.35, 0.05, blink);
   ctx.restore();
   ctx.save();
   ctx.beginPath();
-  ctx.arc(cx, cy, r - (opts.ringWidth ?? 2) / 2, 0, Math.PI * 2);
-  ctx.strokeStyle = opts.ring ?? "rgba(255,255,255,0.95)";
-  ctx.lineWidth = opts.ringWidth ?? 2;
+  ctx.arc(cx, cy, r - ringWidth / 2, 0, Math.PI * 2);
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = ringWidth;
   ctx.stroke();
   ctx.restore();
   void cfg;

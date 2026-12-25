@@ -38,6 +38,7 @@ export const CLIENT_KEY_STORAGE = "hoa_client_key";
 export const SEQ_STORAGE = "hoa_seq";
 export const MAX_VALID_RTT_MS = 1500;
 export const WS_PING_INTERVAL_MS = 1000;
+export const WS_PING_IDLE_P2P_INTERVAL_MS = 15_000;
 export const RTC_RETRY_DELAY_MS = 1500;
 export const RTC_RETRY_MIN_INTERVAL_MS = 4000;
 
@@ -546,7 +547,11 @@ export class Net {
         } catch {
           // retry errors must not break the ticker
         }
-        if (this.isWsOpen() && now - this.lastWsPingAt >= WS_PING_INTERVAL_MS) {
+        const wsPingInterval =
+          this.peerLink && this.peerLink.isOpen()
+            ? WS_PING_IDLE_P2P_INTERVAL_MS
+            : WS_PING_INTERVAL_MS;
+        if (this.isWsOpen() && now - this.lastWsPingAt >= wsPingInterval) {
           this.sendWsPing();
         }
       }

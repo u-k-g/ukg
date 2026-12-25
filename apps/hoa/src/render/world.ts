@@ -18,6 +18,137 @@ import { drawGlow, drawHalftoneOrb, drawStamp } from "./blood";
 
 type Ctx = CanvasRenderingContext2D;
 
+function worldDpr(): number {
+  try {
+    return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  } catch {
+    return 1;
+  }
+}
+
+function makeOffscreen(
+  cssW: number,
+  cssH: number,
+  dpr: number,
+): { canvas: HTMLCanvasElement; ctx: Ctx } | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(cssW * dpr));
+  canvas.height = Math.max(1, Math.ceil(cssH * dpr));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { canvas, ctx };
+}
+
+interface NormalSceneryCache {
+  w: number;
+  h: number;
+  dpr: number;
+  hy: number;
+  flipped: boolean;
+  sky: HTMLCanvasElement;
+  fg: HTMLCanvasElement;
+}
+
+interface BloodSceneryCache {
+  w: number;
+  h: number;
+  dpr: number;
+  hy: number;
+  flipped: boolean;
+  sky: HTMLCanvasElement;
+  fg: HTMLCanvasElement;
+  full: HTMLCanvasElement;
+}
+
+interface GroundCache {
+  w: number;
+  h: number;
+  dpr: number;
+  gy: number;
+  blood: boolean;
+  canvas: HTMLCanvasElement;
+  topY: number;
+  cssH: number;
+}
+
+let normalSceneryCache: NormalSceneryCache | null = null;
+let bloodSceneryCache: BloodSceneryCache | null = null;
+let groundCache: GroundCache | null = null;
+
+interface BlockSpriteEntry {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  drawW: number;
+  drawH: number;
+  halfW: number;
+  halfH: number;
+}
+
+const ATLAS_SIZE = 1024;
+const blockSpriteCache = new Map<string, BlockSpriteEntry>();
+let atlasCanvas: HTMLCanvasElement | null = null;
+let atlasCtx: Ctx | null = null;
+let atlasX = 0;
+let atlasY = 0;
+let atlasRowH = 0;
+let atlasDpr = 0;
+
+function resetBlockAtlas(dpr: number): void {
+  blockSpriteCache.clear();
+  atlasX = 0;
+  atlasY = 0;
+  atlasRowH = 0;
+  atlasDpr = dpr;
+  if (atlasCanvas && atlasCtx) {
+    atlasCtx.setTransform(1, 0, 0, 1, 0, 0);
+    atlasCtx.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
+  }
+}
+
+interface WorldLayerState {
+  key: string;
+  prevKey: string;
+  w: number;
+  h: number;
+  dpr: number;
+  solidCanvas: HTMLCanvasElement | null;
+  solidCtx: Ctx | null;
+  ghostCanvas: HTMLCanvasElement | null;
+  ghostCtx: Ctx | null;
+  hasSolid: boolean;
+  hasGhost: boolean;
+  baked: boolean;
+}
+
+const worldLayer: WorldLayerState = {
+  key: "",
+  prevKey: "",
+  w: 0,
+  h: 0,
+  dpr: 1,
+  solidCanvas: null,
+  solidCtx: null,
+  ghostCanvas: null,
+  ghostCtx: null,
+  hasSolid: false,
+  hasGhost: false,
+  baked: false,
+};
+
+export function clearWorldCaches(): void {
+  resetBlockAtlas(0);
+  normalSceneryCache = null;
+  bloodSceneryCache = null;
+  groundCache = null;
+  worldLayer.baked = false;
+  worldLayer.key = "";
+  worldLayer.prevKey = "";
+}
+
 function cloud(ctx: Ctx, x: number, y: number, s: number, alpha: number): void {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -153,18 +284,7 @@ function bloodTreeSilhouette(ctx: Ctx, x: number, y: number, s: number): void {
   fillCircle(ctx, x + 2 * s, y - 22 * s, 11 * s, ink);
 }
 
-function drawBloodScenery(
-  ctx: Ctx,
-  w: number,
-  h: number,
-  horizonY: number,
-  sidesFlipped: boolean,
-  time: number,
-  ripples?: ReadonlyArray<BloodRipple>,
-): void {
-  const hy = horizonY;
-  ctx.save();
-  // Near-black sky with a faint oxblood gradient near the horizon.
+function paintBloodScenerySky(ctx: Ctx, w: number, h: number, hy: number): void {
   const sky = ctx.createLinearGradient(0, 0, 0, Math.max(hy + 60, 120));
   sky.addColorStop(0, "#090909");
   sky.addColorStop(0.55, "#100609");
@@ -176,31 +296,9 @@ function drawBloodScenery(
   bloodGlowPool(ctx, w * 0.24, hy * 0.86, w * 0.24, h * 0.34, BLOOD_COLORS.red, 0.17);
   bloodGlowPool(ctx, w * 0.76, hy * 0.86, w * 0.24, h * 0.34, BLOOD_COLORS.red, 0.14);
   bloodGlowPool(ctx, w * 0.5, hy * 0.62, w * 0.26, h * 0.26, BLOOD_COLORS.redBright, 0.1);
+}
 
-  // Expanding ink ripple ellipses behind the skyline (explosion feedback).
-  if (ripples) {
-    for (const rp of ripples) {
-      if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
-      const cx = rp.x * w;
-      const cy = rp.y * h;
-      const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
-      const ry = rx * 0.36;
-      ctx.save();
-      ctx.globalAlpha = rp.alpha;
-      ctx.strokeStyle = "#8f1c2b";
-      ctx.lineWidth = Math.max(2, rx * 0.012);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(220,31,58,0.45)";
-      ctx.lineWidth = Math.max(1, rx * 0.005);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
+function paintBloodSceneryFg(ctx: Ctx, w: number, hy: number, sidesFlipped: boolean): void {
   // Crimson halftone blood moon high in the sky.
   const moonX = w * 0.82;
   const moonY = Math.max(70, Math.min(hy * 0.23, 176));
@@ -268,22 +366,20 @@ function drawBloodScenery(
   // Dark horizon haze strip.
   ctx.fillStyle = "#0a0708";
   ctx.fillRect(0, hy - 10, w, 44);
-  // Black grass silhouette spikes.
+  // Black grass silhouette spikes (batched).
+  ctx.fillStyle = BLOOD_COLORS.silhouette;
+  ctx.beginPath();
   for (let i = 0; i < 26; i++) {
     const gx = (((i * 373) % 1000) / 1000) * w;
     const gy = hy - 8 + ((i * 7) % 12);
-    fillPoly(
-      ctx,
-      [
-        [gx, gy],
-        [gx + 4, gy - 11],
-        [gx + 7, gy],
-        [gx + 12, gy - 8],
-        [gx + 14, gy],
-      ],
-      BLOOD_COLORS.silhouette,
-    );
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + 4, gy - 11);
+    ctx.lineTo(gx + 7, gy);
+    ctx.lineTo(gx + 12, gy - 8);
+    ctx.lineTo(gx + 14, gy);
+    ctx.closePath();
   }
+  ctx.fill();
   // Thin crimson horizon rim.
   ctx.fillStyle = "rgba(220,31,58,0.45)";
   ctx.fillRect(0, hy - 10, w, 2);
@@ -295,27 +391,133 @@ function drawBloodScenery(
   haze.addColorStop(1, "rgba(220,31,58,0.16)");
   ctx.fillStyle = haze;
   ctx.fillRect(0, hy - 90, w, 110);
-  ctx.restore();
-  void time;
 }
 
-export function drawScenery(
+function getBloodSceneryCache(
+  w: number,
+  h: number,
+  horizonY: number,
+  sidesFlipped: boolean,
+): BloodSceneryCache | null {
+  const dpr = worldDpr();
+  const c = bloodSceneryCache;
+  if (
+    c &&
+    c.w === w &&
+    c.h === h &&
+    c.dpr === dpr &&
+    c.flipped === sidesFlipped &&
+    Math.abs(horizonY - c.hy) <= 18
+  ) {
+    return c;
+  }
+  const skyOff = makeOffscreen(w, h, dpr);
+  const fgOff = makeOffscreen(w, h, dpr);
+  const fullOff = makeOffscreen(w, h, dpr);
+  if (!skyOff || !fgOff || !fullOff) return null;
+  const hy = Math.round(horizonY);
+  paintBloodScenerySky(skyOff.ctx, w, h, hy);
+  paintBloodSceneryFg(fgOff.ctx, w, hy, sidesFlipped);
+  fullOff.ctx.drawImage(skyOff.canvas, 0, 0, w, h);
+  fullOff.ctx.drawImage(fgOff.canvas, 0, 0, w, h);
+  bloodSceneryCache = {
+    w,
+    h,
+    dpr,
+    hy,
+    flipped: sidesFlipped,
+    sky: skyOff.canvas,
+    fg: fgOff.canvas,
+    full: fullOff.canvas,
+  };
+  return bloodSceneryCache;
+}
+
+function drawBloodScenery(
   ctx: Ctx,
   w: number,
   h: number,
   horizonY: number,
   sidesFlipped: boolean,
   time: number,
-  blood = false,
   ripples?: ReadonlyArray<BloodRipple>,
 ): void {
-  if (blood) {
-    drawBloodScenery(ctx, w, h, horizonY, sidesFlipped, time, ripples);
+  const hasRipples = Boolean(ripples && ripples.length > 0);
+  const cache = getBloodSceneryCache(w, h, horizonY, sidesFlipped);
+  if (cache) {
+    const dy = horizonY - cache.hy;
+    if (dy > 0.25) {
+      ctx.fillStyle = "#090909";
+      ctx.fillRect(0, 0, w, dy + 2);
+    }
+    if (!hasRipples) {
+      ctx.drawImage(cache.full, 0, dy, w, h);
+      void time;
+      return;
+    }
+    ctx.drawImage(cache.sky, 0, dy, w, h);
+    for (const rp of ripples!) {
+      if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
+      const cx = rp.x * w;
+      const cy = rp.y * h;
+      const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
+      const ry = rx * 0.36;
+      ctx.save();
+      ctx.globalAlpha = rp.alpha;
+      ctx.strokeStyle = "#8f1c2b";
+      ctx.lineWidth = Math.max(2, rx * 0.012);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(220,31,58,0.45)";
+      ctx.lineWidth = Math.max(1, rx * 0.005);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.drawImage(cache.fg, 0, dy, w, h);
+    void time;
     return;
   }
+  const hy = horizonY;
   ctx.save();
-  // Sky gradient.
-  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(horizonY + 60, 100));
+  paintBloodScenerySky(ctx, w, h, hy);
+  if (ripples) {
+    for (const rp of ripples) {
+      if (rp.alpha <= 0.01 || rp.radius <= 0) continue;
+      const cx = rp.x * w;
+      const cy = rp.y * h;
+      const rx = rp.radius * clamp(w / 1920, 0.62, 1.1);
+      const ry = rx * 0.36;
+      ctx.save();
+      ctx.globalAlpha = rp.alpha;
+      ctx.strokeStyle = "#8f1c2b";
+      ctx.lineWidth = Math.max(2, rx * 0.012);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(220,31,58,0.45)";
+      ctx.lineWidth = Math.max(1, rx * 0.005);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.76, ry * 0.76, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  paintBloodSceneryFg(ctx, w, hy, sidesFlipped);
+  ctx.restore();
+  void time;
+}
+
+function paintNormalScenerySky(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  hy: number,
+  sidesFlipped: boolean,
+): void {
+  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(hy + 60, 100));
   sky.addColorStop(0, "#9fdcf7");
   sky.addColorStop(0.65, "#c6ecfb");
   sky.addColorStop(1, "#dff6ff");
@@ -327,8 +529,6 @@ export function drawScenery(
     ctx.translate(w, 0);
     ctx.scale(-1, 1);
   }
-  const hy = horizonY;
-  // Sun with flat halo rings.
   const sunX = w * 0.8;
   const sunY = Math.max(66, Math.min(hy * 0.24, 170));
   const sunR = clamp(w * 0.042, 34, 86);
@@ -336,15 +536,15 @@ export function drawScenery(
   fillCircle(ctx, sunX, sunY, sunR * 1.28, "rgba(255,236,140,0.42)");
   fillCircle(ctx, sunX, sunY, sunR, "#ffe066");
   fillCircle(ctx, sunX - sunR * 0.25, sunY - sunR * 0.25, sunR * 0.55, "#fff3ad");
+  ctx.restore();
+}
 
-  // Drifting pill clouds.
-  const drift = (time * 6) % (w + 320);
-  cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, hy * 0.18), 0.9, 0.9);
-  cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, hy * 0.32), 0.72, 0.82);
-  cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, hy * 0.13), 0.55, 0.75);
-  cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, hy * 0.46), 0.6, 0.68);
-  cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, hy * 0.42), 0.5, 0.62);
-
+function paintNormalSceneryFg(ctx: Ctx, w: number, hy: number, sidesFlipped: boolean): void {
+  ctx.save();
+  if (sidesFlipped) {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
   // Layered rolling hills.
   rollingHill(ctx, w, hy - 118, 30, "#b7d79f", 0.6);
   rollingHill(ctx, w, hy - 76, 26, "#93c184", 2.1);
@@ -362,12 +562,13 @@ export function drawScenery(
     [0.83, 1.05, 0],
     [0.94, 0.85, 1],
   ];
+  const scaleK = clamp(w / 1920, 0.8, 1.2);
   for (const [fx, s, alt] of houses) {
     smallHouseSilhouette(
       ctx,
       fx * w,
       skylineY,
-      s * clamp(w / 1920, 0.8, 1.2),
+      s * scaleK,
       alt ? "#8fb39a" : "#9cbca2",
       alt ? "#6f9a7d" : "#7aa587",
     );
@@ -398,22 +599,19 @@ export function drawScenery(
   // Meadow strip behind the soil lip.
   ctx.fillStyle = "#9ed27a";
   ctx.fillRect(0, hy - 10, w, 44);
-  ctx.fillStyle = "#8ac368";
+  ctx.fillStyle = "#7cb85c";
+  ctx.beginPath();
   for (let i = 0; i < 26; i++) {
     const gx = (((i * 373) % 1000) / 1000) * w;
     const gy = hy - 8 + ((i * 7) % 12);
-    fillPoly(
-      ctx,
-      [
-        [gx, gy],
-        [gx + 4, gy - 10],
-        [gx + 7, gy],
-        [gx + 12, gy - 7],
-        [gx + 14, gy],
-      ],
-      "#7cb85c",
-    );
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + 4, gy - 10);
+    ctx.lineTo(gx + 7, gy);
+    ctx.lineTo(gx + 12, gy - 7);
+    ctx.lineTo(gx + 14, gy);
+    ctx.closePath();
   }
+  ctx.fill();
   for (let i = 0; i < 18; i++) {
     const fx = (((i * 521 + 90) % 1000) / 1000) * w;
     const fy = hy - 12 + ((i * 5) % 9);
@@ -427,18 +625,131 @@ export function drawScenery(
   haze.addColorStop(1, "rgba(223,246,255,0.22)");
   ctx.fillStyle = haze;
   ctx.fillRect(0, hy - 90, w, 110);
+}
+
+function getNormalSceneryCache(
+  w: number,
+  h: number,
+  horizonY: number,
+  sidesFlipped: boolean,
+): NormalSceneryCache | null {
+  const dpr = worldDpr();
+  const c = normalSceneryCache;
+  if (
+    c &&
+    c.w === w &&
+    c.h === h &&
+    c.dpr === dpr &&
+    c.flipped === sidesFlipped &&
+    Math.abs(horizonY - c.hy) <= 18
+  ) {
+    return c;
+  }
+  const skyOff = makeOffscreen(w, h, dpr);
+  const fgOff = makeOffscreen(w, h, dpr);
+  if (!skyOff || !fgOff) return null;
+  const hy = Math.round(horizonY);
+  paintNormalScenerySky(skyOff.ctx, w, h, hy, sidesFlipped);
+  paintNormalSceneryFg(fgOff.ctx, w, hy, sidesFlipped);
+  normalSceneryCache = {
+    w,
+    h,
+    dpr,
+    hy,
+    flipped: sidesFlipped,
+    sky: skyOff.canvas,
+    fg: fgOff.canvas,
+  };
+  return normalSceneryCache;
+}
+
+export function drawScenery(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  horizonY: number,
+  sidesFlipped: boolean,
+  time: number,
+  blood = false,
+  ripples?: ReadonlyArray<BloodRipple>,
+): void {
+  if (blood) {
+    drawBloodScenery(ctx, w, h, horizonY, sidesFlipped, time, ripples);
+    return;
+  }
+  const cache = getNormalSceneryCache(w, h, horizonY, sidesFlipped);
+  const hy = horizonY;
+  if (cache) {
+    const dy = horizonY - cache.hy;
+    if (dy > 0.25) {
+      ctx.fillStyle = "#9fdcf7";
+      ctx.fillRect(0, 0, w, dy + 2);
+    }
+    ctx.drawImage(cache.sky, 0, dy, w, h);
+    ctx.save();
+    if (sidesFlipped) {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
+    const drift = (time * 6) % (w + 320);
+    cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, hy * 0.18), 0.9, 0.9);
+    cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, hy * 0.32), 0.72, 0.82);
+    cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, hy * 0.13), 0.55, 0.75);
+    cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, hy * 0.46), 0.6, 0.68);
+    cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, hy * 0.42), 0.5, 0.62);
+    ctx.restore();
+    ctx.drawImage(cache.fg, 0, dy, w, h);
+    return;
+  }
+  ctx.save();
+  paintNormalScenerySky(ctx, w, h, hy, sidesFlipped);
+  ctx.save();
+  if (sidesFlipped) {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
+  const drift = (time * 6) % (w + 320);
+  cloud(ctx, ((w * 0.12 + drift) % (w + 320)) - 160, Math.max(58, hy * 0.18), 0.9, 0.9);
+  cloud(ctx, w * 0.42 - ((drift * 0.35) % 200), Math.max(96, hy * 0.32), 0.72, 0.82);
+  cloud(ctx, w * 0.64 + ((drift * 0.2) % 160), Math.max(48, hy * 0.13), 0.55, 0.75);
+  cloud(ctx, w * 0.25 - ((drift * 0.15) % 120), Math.max(140, hy * 0.46), 0.6, 0.68);
+  cloud(ctx, w * 0.9 - ((drift * 0.25) % 160), Math.max(150, hy * 0.42), 0.5, 0.62);
+  ctx.restore();
+  paintNormalSceneryFg(ctx, w, hy, sidesFlipped);
   ctx.restore();
 }
 
-function drawBloodGround(ctx: Ctx, t: ViewTransform, w: number, h: number): void {
-  const gy = t.sy(-41.8);
-  if (gy > h + 40) return;
-  // Dark charcoal ground strip.
-  ctx.fillStyle = BLOOD_COLORS.ground;
-  ctx.fillRect(0, gy, w, Math.max(0, h - gy + 4));
-  ctx.fillStyle = "#0f0c0e";
+function paintStaticGround(ctx: Ctx, w: number, h: number, gy: number, blood: boolean): void {
+  if (blood) {
+    ctx.fillStyle = BLOOD_COLORS.ground;
+    ctx.fillRect(0, gy, w, Math.max(0, h - gy + 24));
+    ctx.fillStyle = "#0f0c0e";
+    const bandH = 26;
+    for (let y = gy + 26; y < h + bandH + 24; y += bandH) {
+      ctx.fillRect(0, y, w, 7);
+    }
+    const soilTop = Math.max(0, gy);
+    const soilH = Math.max(1, h - soilTop);
+    for (let i = 0; i < 46; i++) {
+      const px = hash01(i * 37 + 5) * w;
+      const py = gy + 20 + hash01(i * 91 + 3) * Math.max(40, soilH);
+      const rr = 2 + hash01(i * 17) * 4;
+      fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#2a1d22" : "#1a1215");
+    }
+    const lipH = clamp(Math.min(w, h) * 0.006, 5, 10);
+    ctx.fillStyle = "#0a0809";
+    ctx.fillRect(0, gy - 3, w, lipH);
+    ctx.fillStyle = BLOOD_COLORS.red;
+    ctx.fillRect(0, gy - 3, w, Math.max(2, lipH * 0.32));
+    ctx.fillStyle = "rgba(255,64,87,0.18)";
+    ctx.fillRect(0, gy + lipH - 4, w, 5);
+    return;
+  }
+  ctx.fillStyle = "#8a5a3b";
+  ctx.fillRect(0, gy, w, Math.max(0, h - gy + 24));
+  ctx.fillStyle = "#7c4d31";
   const bandH = 26;
-  for (let y = gy + 26; y < h + bandH; y += bandH) {
+  for (let y = gy + 26; y < h + bandH + 24; y += bandH) {
     ctx.fillRect(0, y, w, 7);
   }
   const soilTop = Math.max(0, gy);
@@ -447,16 +758,46 @@ function drawBloodGround(ctx: Ctx, t: ViewTransform, w: number, h: number): void
     const px = hash01(i * 37 + 5) * w;
     const py = gy + 20 + hash01(i * 91 + 3) * Math.max(40, soilH);
     const rr = 2 + hash01(i * 17) * 4;
-    fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#2a1d22" : "#1a1215");
+    fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#9c6a48" : "#73462c");
   }
-  // Dark ink lip with a thin crimson rim highlight (viewport-stable, not zoom-scaled).
-  const lipH = clamp(Math.min(w, h) * 0.006, 5, 10);
-  ctx.fillStyle = "#0a0809";
+  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18);
+  ctx.fillStyle = "#7fc45a";
   ctx.fillRect(0, gy - 3, w, lipH);
-  ctx.fillStyle = BLOOD_COLORS.red;
-  ctx.fillRect(0, gy - 3, w, Math.max(2, lipH * 0.32));
-  ctx.fillStyle = "rgba(255,64,87,0.18)";
-  ctx.fillRect(0, gy + lipH - 4, w, 5);
+  ctx.fillStyle = "#5fa33f";
+  ctx.fillRect(0, gy + lipH - 3, w, 4);
+}
+
+function getGroundCache(w: number, h: number, gy: number, blood: boolean): GroundCache | null {
+  const dpr = worldDpr();
+  const c = groundCache;
+  if (
+    c &&
+    c.w === w &&
+    c.h === h &&
+    c.dpr === dpr &&
+    c.blood === blood &&
+    Math.abs(gy - c.gy) <= 18
+  ) {
+    return c;
+  }
+  const gyR = Math.round(gy);
+  const topPad = 6;
+  const cssH = Math.max(32, Math.ceil(h - gyR + topPad + 24));
+  const off = makeOffscreen(w, cssH, dpr);
+  if (!off) return null;
+  off.ctx.translate(0, -(gyR - topPad));
+  paintStaticGround(off.ctx, w, h, gyR, blood);
+  groundCache = {
+    w,
+    h,
+    dpr,
+    gy: gyR,
+    blood,
+    canvas: off.canvas,
+    topY: gyR - topPad,
+    cssH,
+  };
+  return groundCache;
 }
 
 export function drawGround(
@@ -467,51 +808,39 @@ export function drawGround(
   time: number,
   blood = false,
 ): void {
-  if (blood) {
-    drawBloodGround(ctx, t, w, h);
-    return;
-  }
   const gy = t.sy(-41.8);
   if (gy > h + 40) return;
-  // Soil band.
-  ctx.fillStyle = "#8a5a3b";
-  ctx.fillRect(0, gy, w, Math.max(0, h - gy + 4));
-  // Soil horizontal strata.
-  ctx.fillStyle = "#7c4d31";
-  const bandH = 26;
-  for (let y = gy + 26; y < h + bandH; y += bandH) {
-    ctx.fillRect(0, y, w, 7);
+  const cache = getGroundCache(w, h, gy, blood);
+  if (cache) {
+    ctx.drawImage(cache.canvas, 0, cache.topY + (gy - cache.gy), w, cache.cssH);
+  } else {
+    paintStaticGround(ctx, w, h, gy, blood);
   }
-  // Little pebbles and roots.
-  const soilTop = Math.max(0, gy);
-  const soilH = Math.max(1, h - soilTop);
-  for (let i = 0; i < 46; i++) {
-    const px = hash01(i * 37 + 5) * w;
-    const py = gy + 20 + hash01(i * 91 + 3) * Math.max(40, soilH);
-    const rr = 2 + hash01(i * 17) * 4;
-    fillEllipse(ctx, px, py, rr * 1.5, rr, i % 3 === 0 ? "#9c6a48" : "#73462c");
-  }
-  // Grass lip (viewport-stable height so zoom never thickens/thins the ground).
-  const lipH = clamp(Math.min(w, h) * 0.01, 10, 18);
-  ctx.fillStyle = "#7fc45a";
-  ctx.fillRect(0, gy - 3, w, lipH);
-  ctx.fillStyle = "#5fa33f";
-  ctx.fillRect(0, gy + lipH - 3, w, 4);
-  // Grass blades along the lip, gently swaying.
-  ctx.fillStyle = "#8fd468";
-  for (let i = 0; i < 70; i++) {
+  if (blood) return;
+  // Grass blades along the lip, gently swaying (2 batched fills instead of 70 fillPoly calls).
+  const tPhase = time * 1.6;
+  ctx.fillStyle = "#6db24b";
+  ctx.beginPath();
+  for (let i = 0; i < 70; i += 2) {
     const gx = (((i * 241 + 13) % 1000) / 1000) * w;
-    const sway = Math.sin(time * 1.6 + i * 0.7) * 1.6;
-    fillPoly(
-      ctx,
-      [
-        [gx, gy + 1],
-        [gx + 3 + sway, gy - 7],
-        [gx + 6, gy + 1],
-      ],
-      i % 2 ? "#93d86c" : "#6db24b",
-    );
+    const sway = Math.sin(tPhase + i * 0.7) * 1.6;
+    ctx.moveTo(gx, gy + 1);
+    ctx.lineTo(gx + 3 + sway, gy - 7);
+    ctx.lineTo(gx + 6, gy + 1);
+    ctx.closePath();
   }
+  ctx.fill();
+  ctx.fillStyle = "#93d86c";
+  ctx.beginPath();
+  for (let i = 1; i < 70; i += 2) {
+    const gx = (((i * 241 + 13) % 1000) / 1000) * w;
+    const sway = Math.sin(tPhase + i * 0.7) * 1.6;
+    ctx.moveTo(gx, gy + 1);
+    ctx.lineTo(gx + 3 + sway, gy - 7);
+    ctx.lineTo(gx + 6, gy + 1);
+    ctx.closePath();
+  }
+  ctx.fill();
 }
 
 function crackPath(ctx: Ctx, pts: Array<[number, number]>, color: string, width: number): void {
@@ -712,18 +1041,34 @@ function blockMatArt(ctx: Ctx, mat: number, w: number, h: number, id: number, ti
       break;
     }
     case 6: {
-      // Pumice slab.
+      // Pumice slab (batched into 2 paths instead of up to 60 fillCircle calls).
       ctx.fillStyle = "#aebfc8";
       ctx.fillRect(x0, y0, w, h);
       ctx.fillStyle = "#c9d8df";
       ctx.fillRect(x0, y0, w, h * 0.18);
       ctx.fillStyle = "#93a7b1";
       ctx.fillRect(x0, y0 + h * 0.84, w, h * 0.16);
-      for (let i = 0; i < Math.max(3, Math.round(w * 0.5)); i++) {
-        const sx = x0 + 3 + hash01(id * 17 + i * 3) * Math.max(1, w - 6);
+      const count = Math.max(3, Math.round(w * 0.5));
+      const rr = Math.max(1, h * 0.045);
+      const spanW = Math.max(1, w - 6);
+      ctx.fillStyle = "#d5e2e8";
+      ctx.beginPath();
+      for (let i = 0; i < count; i += 2) {
+        const sx = x0 + 3 + hash01(id * 17 + i * 3) * spanW;
         const sy = y0 + h * 0.24 + hash01(id * 23 + i * 5) * h * 0.58;
-        fillCircle(ctx, sx, sy, Math.max(1, h * 0.045), i % 2 ? "#8fa3ad" : "#d5e2e8");
+        ctx.moveTo(sx + rr, sy);
+        ctx.arc(sx, sy, rr, 0, Math.PI * 2);
       }
+      ctx.fill();
+      ctx.fillStyle = "#8fa3ad";
+      ctx.beginPath();
+      for (let i = 1; i < count; i += 2) {
+        const sx = x0 + 3 + hash01(id * 17 + i * 3) * spanW;
+        const sy = y0 + h * 0.24 + hash01(id * 23 + i * 5) * h * 0.58;
+        ctx.moveTo(sx + rr, sy);
+        ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+      }
+      ctx.fill();
       break;
     }
     case 7: {
@@ -971,11 +1316,10 @@ function drawDamageBlood(ctx: Ctx, w: number, h: number, id: number, hpFrac: num
   const main = heavy ? "#ff4057" : "#ff6b7c";
   const core = heavy ? "#ffd0d6" : "#ff4057";
   const crack = (pts: Array<[number, number]>, width: number): void => {
-    ctx.save();
-    ctx.shadowColor = BLOOD_COLORS.redBright;
-    ctx.shadowBlur = Math.max(2, Math.min(9, h * 0.14));
+    // Crisp layered crimson stroke glow (zero ctx.shadowBlur GPU pass, warm: 0).
+    crackPath(ctx, pts, "rgba(255,64,87,0.22)", width * 2.5);
+    crackPath(ctx, pts, "rgba(255,64,87,0.45)", width * 1.55);
     crackPath(ctx, pts, main, width);
-    ctx.restore();
     crackPath(ctx, pts, core, Math.max(1, width * 0.32));
   };
   const sx = (segH(id, 1, 0) - 0.5) * w * 0.5;
@@ -1173,18 +1517,34 @@ function blockMatArtBlood(
       break;
     }
     case 6: {
-      // Cool ash-grey pumice for neutral value contrast.
+      // Cool ash-grey pumice for neutral value contrast (batched into 2 paths).
       ctx.fillStyle = "#8a7a86";
       ctx.fillRect(x0, y0, w, h);
       ctx.fillStyle = "#a596a1";
       ctx.fillRect(x0, y0, w, h * 0.18);
       ctx.fillStyle = "#6b5d68";
       ctx.fillRect(x0, y0 + h * 0.84, w, h * 0.16);
-      for (let i = 0; i < Math.max(3, Math.round(w * 0.5)); i++) {
-        const sx = x0 + 3 + hash01(id * 17 + i * 3) * Math.max(1, w - 6);
+      const count = Math.max(3, Math.round(w * 0.5));
+      const rr = Math.max(1, h * 0.045);
+      const spanW = Math.max(1, w - 6);
+      ctx.fillStyle = "#c4b6c0";
+      ctx.beginPath();
+      for (let i = 0; i < count; i += 2) {
+        const sx = x0 + 3 + hash01(id * 17 + i * 3) * spanW;
         const sy = y0 + h * 0.24 + hash01(id * 23 + i * 5) * h * 0.58;
-        fillCircle(ctx, sx, sy, Math.max(1, h * 0.045), i % 2 ? "#564a54" : "#c4b6c0");
+        ctx.moveTo(sx + rr, sy);
+        ctx.arc(sx, sy, rr, 0, Math.PI * 2);
       }
+      ctx.fill();
+      ctx.fillStyle = "#564a54";
+      ctx.beginPath();
+      for (let i = 1; i < count; i += 2) {
+        const sx = x0 + 3 + hash01(id * 17 + i * 3) * spanW;
+        const sy = y0 + h * 0.24 + hash01(id * 23 + i * 5) * h * 0.58;
+        ctx.moveTo(sx + rr, sy);
+        ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+      }
+      ctx.fill();
       break;
     }
     case 7: {
@@ -1452,6 +1812,400 @@ export function activeGhostTeam(
   return team === 0 || team === 1 ? team : null;
 }
 
+function blockDamageBucket(hpFrac: number, blood: boolean): number {
+  if (hpFrac >= 0.85) return 0;
+  return hpFrac < (blood ? 0.42 : 0.4) ? 2 : 1;
+}
+
+function drawBlockGeometry(
+  ctx: Ctx,
+  id: number,
+  wpx: number,
+  hpx: number,
+  shape: number,
+  mat: number,
+  hpFrac: number,
+  flags: number,
+  team: number,
+  blood: boolean,
+  time: number,
+): void {
+  if (flags & 128 && !(flags & 64)) {
+    if (blood) drawRailBlood(ctx, wpx, Math.max(2, hpx), id);
+    else drawRail(ctx, wpx, Math.max(2, hpx), id);
+  } else if (flags & 64) {
+    if (blood) drawRigCartBlood(ctx, wpx, hpx);
+    else drawRigCart(ctx, wpx, hpx);
+  } else if (flags & 16) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-wpx / 2 - 2, -hpx / 2 - 2, wpx + 4, hpx + 4);
+    ctx.clip();
+    if (blood) drawBounceBarBlood(ctx, wpx, hpx, time);
+    else drawBounceBar(ctx, wpx, hpx, time);
+    ctx.restore();
+  } else if (flags & 8) {
+    if (blood) drawFencePanelBlood(ctx, wpx, hpx);
+    else drawFencePanel(ctx, wpx, hpx);
+  } else if (flags & 4) {
+    if (blood) drawCrateBlood(ctx, wpx, hpx, true);
+    else drawCrate(ctx, wpx, hpx, true);
+  } else if (flags & 2) {
+    if (blood) drawCrateBlood(ctx, wpx, hpx, false);
+    else drawCrate(ctx, wpx, hpx, false);
+  } else if (shape === 1) {
+    const r = wpx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.clip();
+    if (blood) blockMatArtBlood(ctx, mat, r * 2, r * 2, id, time);
+    else blockMatArt(ctx, mat, r * 2, r * 2, id, time);
+    fillCircle(
+      ctx,
+      -r * 0.3,
+      -r * 0.32,
+      r * 0.42,
+      blood ? "rgba(255,64,87,0.2)" : "rgba(255,255,255,0.18)",
+    );
+    ctx.restore();
+  } else {
+    if (blood) blockMatArtBlood(ctx, mat, wpx, hpx, id, time);
+    else blockMatArt(ctx, mat, wpx, hpx, id, time);
+    if (hpFrac < 0.85) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-wpx / 2, -hpx / 2, wpx, hpx);
+      ctx.clip();
+      if (blood) drawDamageBlood(ctx, wpx, hpx, id, hpFrac);
+      else drawDamage(ctx, wpx, hpx, id, hpFrac);
+      ctx.restore();
+    }
+  }
+  // Team identity in both skins: White (team 0) vs Red (team 1) accents.
+  if (team === 0 || team === 1) {
+    const accent = blood
+      ? team === 0
+        ? "#f4f0ea"
+        : "#ff4057"
+      : team === 0
+        ? "#fffaf0"
+        : "#d21f33";
+    const outline = blood ? accent : "#1d2a33";
+    const tint = blood
+      ? team === 0
+        ? "rgba(244,240,234,0.10)"
+        : "rgba(220,31,58,0.11)"
+      : team === 0
+        ? "rgba(255,250,240,0.12)"
+        : "rgba(210,31,51,0.10)";
+    const lw = Math.max(1.4, Math.min(wpx, hpx) * 0.05);
+    ctx.save();
+    if (shape === 1) {
+      const rr = wpx;
+      fillCircle(ctx, 0, 0, rr, tint);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(1, rr - lw * 0.5), 0, Math.PI * 2);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = blood ? lw : lw * 2;
+      ctx.stroke();
+      if (!blood) {
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1, rr - lw * 1.6), 0, Math.PI * 2);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = lw;
+        ctx.stroke();
+      }
+    } else {
+      if (!(flags & (8 | 16 | 64 | 128))) {
+        ctx.fillStyle = tint;
+        ctx.fillRect(-wpx / 2, -hpx / 2, wpx, hpx);
+      }
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = blood ? lw : lw * 2;
+      const insetO = blood ? lw * 0.5 : lw;
+      ctx.strokeRect(
+        -wpx / 2 + insetO,
+        -hpx / 2 + insetO,
+        Math.max(1, wpx - insetO * 2),
+        Math.max(1, hpx - insetO * 2),
+      );
+      if (!blood) {
+        const insetI = lw * 2.6;
+        if (wpx > insetI * 2 + 1 && hpx > insetI * 2 + 1) {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = lw;
+          ctx.strokeRect(
+            -wpx / 2 + insetI,
+            -hpx / 2 + insetI,
+            Math.max(1, wpx - insetI * 2),
+            Math.max(1, hpx - insetI * 2),
+          );
+        }
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function getBlockSprite(
+  id: number,
+  wpx: number,
+  hpx: number,
+  shape: number,
+  mat: number,
+  hpFrac: number,
+  flags: number,
+  team: number,
+  blood: boolean,
+  dpr: number,
+): BlockSpriteEntry | null {
+  if (typeof document === "undefined") return null;
+  // Bounce bars animate with time and damaged blocks are rare; draw those live.
+  if (flags & 16) return null;
+  const dmgBucket =
+    shape === 1 || (flags & (2 | 4 | 8 | 16 | 64 | 128)) !== 0
+      ? 0
+      : blockDamageBucket(hpFrac, blood);
+  if (dmgBucket > 0) return null;
+
+  const effH = flags & 128 && !(flags & 64) ? Math.max(2, hpx) : hpx;
+  const wQ = Math.max(1, Math.round(wpx * 2) / 2);
+  const hQ = Math.max(1, Math.round(effH * 2) / 2);
+  let variantId = 0;
+  if (flags & 128 && !(flags & 64)) {
+    variantId = id & 1;
+  } else if ((flags & (2 | 4 | 8 | 64)) === 0) {
+    if (mat === 0) variantId = ((id % 3) + 3) % 3;
+    else if (mat === 3 || mat === 5 || mat === 6) variantId = id & 3;
+  }
+  if (atlasDpr !== dpr) resetBlockAtlas(dpr);
+  const key = `${blood ? 1 : 0}|${flags}|${shape}|${mat}|${wQ}|${hQ}|${team}|${variantId}`;
+  const hit = blockSpriteCache.get(key);
+  if (hit) return hit;
+
+  const pad = 2;
+  const baseW = shape === 1 ? wQ * 2 : wQ;
+  const baseH = shape === 1 ? wQ * 2 : hQ;
+  const drawW = baseW + pad * 2;
+  const drawH = baseH + pad * 2;
+  const pw = Math.max(2, Math.ceil(drawW * dpr));
+  const ph = Math.max(2, Math.ceil(drawH * dpr));
+  // Large or oversized blocks draw directly without consuming atlas space.
+  if (pw > 256 || ph > 256) return null;
+
+  if (!atlasCanvas) {
+    atlasCanvas = document.createElement("canvas");
+    atlasCanvas.width = ATLAS_SIZE;
+    atlasCanvas.height = ATLAS_SIZE;
+    atlasCtx = atlasCanvas.getContext("2d");
+  }
+  const ag = atlasCtx;
+  if (!ag) return null;
+
+  // Shelf-pack into the single 1024x1024 atlas canvas.
+  if (atlasX + pw + 1 > ATLAS_SIZE) {
+    atlasX = 0;
+    atlasY += atlasRowH + 1;
+    atlasRowH = 0;
+  }
+  if (atlasY + ph + 1 > ATLAS_SIZE) {
+    resetBlockAtlas(dpr);
+  }
+  const sx = atlasX;
+  const sy = atlasY;
+  atlasX += pw + 1;
+  if (ph > atlasRowH) atlasRowH = ph;
+
+  ag.save();
+  ag.setTransform(1, 0, 0, 1, 0, 0);
+  ag.beginPath();
+  ag.rect(sx, sy, pw, ph);
+  ag.clip();
+  ag.clearRect(sx, sy, pw, ph);
+  ag.setTransform(dpr, 0, 0, dpr, sx + (drawW * dpr) / 2, sy + (drawH * dpr) / 2);
+  drawBlockGeometry(ag, id, wQ, hQ, shape, mat, 1, flags, team, blood, 0);
+  ag.restore();
+
+  const entry: BlockSpriteEntry = {
+    sx,
+    sy,
+    sw: pw,
+    sh: ph,
+    drawW,
+    drawH,
+    halfW: drawW / 2,
+    halfH: drawH / 2,
+  };
+  blockSpriteCache.set(key, entry);
+  return entry;
+}
+
+function drawSingleBlock(
+  ctx: Ctx,
+  id: number,
+  sx: number,
+  sy: number,
+  angle: number,
+  wpx: number,
+  hpx: number,
+  shape: number,
+  mat: number,
+  hpFrac: number,
+  flags: number,
+  team: number,
+  blood: boolean,
+  time: number,
+  dpr: number,
+): void {
+  const sprite = getBlockSprite(id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, dpr);
+  if (sprite && atlasCanvas) {
+    const scaleX = shape === 1 ? wpx / Math.max(0.5, (sprite.drawW - 4) / 2) : 1;
+    if (Math.abs(angle) < 0.01) {
+      if (scaleX === 1) {
+        ctx.drawImage(
+          atlasCanvas,
+          sprite.sx,
+          sprite.sy,
+          sprite.sw,
+          sprite.sh,
+          sx - sprite.halfW,
+          sy - sprite.halfH,
+          sprite.drawW,
+          sprite.drawH,
+        );
+      } else {
+        const dw = sprite.drawW * scaleX;
+        const dh = sprite.drawH * scaleX;
+        ctx.drawImage(
+          atlasCanvas,
+          sprite.sx,
+          sprite.sy,
+          sprite.sw,
+          sprite.sh,
+          sx - dw / 2,
+          sy - dh / 2,
+          dw,
+          dh,
+        );
+      }
+      return;
+    }
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate((-angle * Math.PI) / 180);
+    if (scaleX === 1) {
+      ctx.drawImage(
+        atlasCanvas,
+        sprite.sx,
+        sprite.sy,
+        sprite.sw,
+        sprite.sh,
+        -sprite.halfW,
+        -sprite.halfH,
+        sprite.drawW,
+        sprite.drawH,
+      );
+    } else {
+      const dw = sprite.drawW * scaleX;
+      const dh = sprite.drawH * scaleX;
+      ctx.drawImage(
+        atlasCanvas,
+        sprite.sx,
+        sprite.sy,
+        sprite.sw,
+        sprite.sh,
+        -dw / 2,
+        -dh / 2,
+        dw,
+        dh,
+      );
+    }
+    ctx.restore();
+    return;
+  }
+  ctx.save();
+  ctx.translate(sx, sy);
+  if (Math.abs(angle) >= 0.01) ctx.rotate((-angle * Math.PI) / 180);
+  drawBlockGeometry(ctx, id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, time);
+  ctx.restore();
+}
+
+function computeStaticBodiesKey(
+  bodies: ReadonlyArray<readonly unknown[]>,
+  t: ViewTransform,
+  cssW: number,
+  cssH: number,
+  dpr: number,
+  blood: boolean,
+  ghostTeam: number | null,
+): string {
+  let h1 = 2166136261 | 0;
+  let h2 = 33554467 | 0;
+  let n = 0;
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    if (!Array.isArray(b) || b.length < 10) continue;
+    const flags = Math.round(Number(b[9]));
+    if (flags & 16) continue;
+    const id = Number(b[0]) | 0;
+    const wx = Math.round(Number(b[1]) * 100) | 0;
+    const wy = Math.round(Number(b[2]) * 100) | 0;
+    const ang = Math.round(Number(b[3]) * 50) | 0;
+    const w = Math.round(Number(b[4]) * 100) | 0;
+    const h = Math.round(Number(b[5]) * 100) | 0;
+    const shape = Number(b[6]) | 0;
+    const mat = clamp(Math.round(Number(b[7])), 0, 8) | 0;
+    const dmg = blockDamageBucket(clamp(Number(b[8]), 0, 1), blood);
+    const team = b.length >= 11 ? Number(b[10]) | 0 : -1;
+    h1 = Math.imul(h1 ^ id, 16777619);
+    h1 = Math.imul(h1 ^ wx, 16777619);
+    h1 = Math.imul(h1 ^ wy, 16777619);
+    h1 = Math.imul(h1 ^ ang, 16777619);
+    h2 = Math.imul(h2 ^ w, 16777619);
+    h2 = Math.imul(h2 ^ h, 16777619);
+    h2 = Math.imul(
+      h2 ^ ((flags << 12) ^ (mat << 6) ^ (dmg << 4) ^ (shape << 2) ^ (team + 2)),
+      16777619,
+    );
+    n++;
+  }
+  const scaleQ = Math.round(t.scale * 1000);
+  const oxQ = Math.round(t.ox * 10);
+  const oyQ = Math.round(t.oy * 10);
+  return `${cssW}|${cssH}|${dpr}|${blood ? 1 : 0}|${ghostTeam ?? -1}|${scaleQ}|${oxQ}|${oyQ}|${n}|${h1 >>> 0}|${h2 >>> 0}`;
+}
+
+function ensureLayerCanvas(
+  which: "solid" | "ghost",
+  cssW: number,
+  cssH: number,
+  dpr: number,
+): Ctx | null {
+  if (typeof document === "undefined") return null;
+  const pw = Math.max(1, Math.ceil(cssW * dpr));
+  const ph = Math.max(1, Math.ceil(cssH * dpr));
+  let canvas = which === "solid" ? worldLayer.solidCanvas : worldLayer.ghostCanvas;
+  let g = which === "solid" ? worldLayer.solidCtx : worldLayer.ghostCtx;
+  if (!canvas) {
+    canvas = document.createElement("canvas");
+    if (which === "solid") worldLayer.solidCanvas = canvas;
+    else worldLayer.ghostCanvas = canvas;
+  }
+  if (canvas.width !== pw || canvas.height !== ph || !g) {
+    canvas.width = pw;
+    canvas.height = ph;
+    g = canvas.getContext("2d");
+    if (which === "solid") worldLayer.solidCtx = g;
+    else worldLayer.ghostCtx = g;
+  }
+  if (!g) return null;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, pw, ph);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return g;
+}
+
 export function drawBodies(
   ctx: Ctx,
   bodies: ReadonlyArray<readonly unknown[]>,
@@ -1462,8 +2216,258 @@ export function drawBodies(
   blood = false,
   ghostTeam: number | null = null,
 ): void {
-  for (const b of bodies) {
+  const dpr = worldDpr();
+  const canCacheLayer = typeof document !== "undefined" && bodies.length >= 16;
+  const bounceIndices: number[] = [];
+
+  if (canCacheLayer) {
+    const sceneKey = computeStaticBodiesKey(bodies, t, cssW, cssH, dpr, blood, ghostTeam);
+    if (worldLayer.baked && worldLayer.key === sceneKey) {
+      // Fast path: static scene — blit 1–2 pre-composited layers + live bounce bars.
+      if (worldLayer.hasSolid && worldLayer.solidCanvas) {
+        ctx.drawImage(worldLayer.solidCanvas, 0, 0, cssW, cssH);
+      }
+      if (worldLayer.hasGhost && worldLayer.ghostCanvas) {
+        ctx.save();
+        ctx.globalAlpha *= GHOST_ALPHA;
+        ctx.drawImage(worldLayer.ghostCanvas, 0, 0, cssW, cssH);
+        ctx.restore();
+      }
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i];
+        if (!Array.isArray(b) || b.length < 10) continue;
+        if ((Math.round(Number(b[9])) & 16) !== 0) bounceIndices.push(i);
+      }
+      if (bounceIndices.length > 0) {
+        drawBouncePass(ctx, bodies, bounceIndices, t, cssW, cssH, time, blood, ghostTeam);
+      }
+      return;
+    }
+
+    // Bake into offscreen layers once the scene has settled for 2 consecutive frames
+    // so actively zooming/panning/exploding frames do not pay double-blit cost.
+    if (worldLayer.prevKey === sceneKey) {
+      const solidG = ensureLayerCanvas("solid", cssW, cssH, dpr);
+      const ghostG =
+        ghostTeam === 0 || ghostTeam === 1 ? ensureLayerCanvas("ghost", cssW, cssH, dpr) : null;
+      if (solidG) {
+        let hasSolid = false;
+        let hasGhost = false;
+        for (let i = 0; i < bodies.length; i++) {
+          const b = bodies[i];
+          if (!Array.isArray(b) || b.length < 10) continue;
+          const flags = Math.round(Number(b[9]));
+          if (flags & 16) {
+            bounceIndices.push(i);
+            continue;
+          }
+          const id = Number(b[0]);
+          const wx = Number(b[1]);
+          const wy = Number(b[2]);
+          const angle = Number(b[3]);
+          const w = Number(b[4]);
+          const h = Number(b[5]);
+          const shape = Number(b[6]);
+          const mat = clamp(Math.round(Number(b[7])), 0, 8);
+          const hpFrac = clamp(Number(b[8]), 0, 1);
+          const team = b.length >= 11 ? Number(b[10]) : -1;
+          const sx = t.sx(wx);
+          const sy = t.sy(wy);
+          const margin = Math.max(w, h) * t.scale + 30;
+          if (
+            sx < -margin * 2 ||
+            sx > cssW + margin * 2 ||
+            sy < -margin * 2 ||
+            sy > cssH + margin * 2
+          ) {
+            continue;
+          }
+          const wpx = w * t.scale;
+          const hpx = h * t.scale;
+          if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+          const ghost = (ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam;
+          if (ghost && ghostG) {
+            hasGhost = true;
+            drawSingleBlock(
+              ghostG,
+              id,
+              sx,
+              sy,
+              angle,
+              wpx,
+              hpx,
+              shape,
+              mat,
+              hpFrac,
+              flags,
+              team,
+              blood,
+              time,
+              dpr,
+            );
+          } else {
+            hasSolid = true;
+            drawSingleBlock(
+              solidG,
+              id,
+              sx,
+              sy,
+              angle,
+              wpx,
+              hpx,
+              shape,
+              mat,
+              hpFrac,
+              flags,
+              team,
+              blood,
+              time,
+              dpr,
+            );
+          }
+        }
+        worldLayer.key = sceneKey;
+        worldLayer.prevKey = sceneKey;
+        worldLayer.w = cssW;
+        worldLayer.h = cssH;
+        worldLayer.dpr = dpr;
+        worldLayer.hasSolid = hasSolid;
+        worldLayer.hasGhost = hasGhost;
+        worldLayer.baked = true;
+        if (hasSolid && worldLayer.solidCanvas) {
+          ctx.drawImage(worldLayer.solidCanvas, 0, 0, cssW, cssH);
+        }
+        if (hasGhost && worldLayer.ghostCanvas) {
+          ctx.save();
+          ctx.globalAlpha *= GHOST_ALPHA;
+          ctx.drawImage(worldLayer.ghostCanvas, 0, 0, cssW, cssH);
+          ctx.restore();
+        }
+        if (bounceIndices.length > 0) {
+          drawBouncePass(ctx, bodies, bounceIndices, t, cssW, cssH, time, blood, ghostTeam);
+        }
+        return;
+      }
+    }
+    worldLayer.prevKey = sceneKey;
+    worldLayer.baked = false;
+  }
+
+  // Dynamic / moving frame: draw per-block sprites directly with batched ghost alpha.
+  const ghostIndices: number[] = [];
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
     if (!Array.isArray(b) || b.length < 10) continue;
+    const team = b.length >= 11 ? Number(b[10]) : -1;
+    if ((ghostTeam === 0 || ghostTeam === 1) && team === ghostTeam) {
+      ghostIndices.push(i);
+      continue;
+    }
+    const id = Number(b[0]);
+    const wx = Number(b[1]);
+    const wy = Number(b[2]);
+    const angle = Number(b[3]);
+    const w = Number(b[4]);
+    const h = Number(b[5]);
+    const shape = Number(b[6]);
+    const mat = clamp(Math.round(Number(b[7])), 0, 8);
+    const hpFrac = clamp(Number(b[8]), 0, 1);
+    const flags = Math.round(Number(b[9]));
+    const sx = t.sx(wx);
+    const sy = t.sy(wy);
+    const margin = Math.max(w, h) * t.scale + 30;
+    if (sx < -margin * 2 || sx > cssW + margin * 2 || sy < -margin * 2 || sy > cssH + margin * 2) {
+      continue;
+    }
+    const wpx = w * t.scale;
+    const hpx = h * t.scale;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+    drawSingleBlock(
+      ctx,
+      id,
+      sx,
+      sy,
+      angle,
+      wpx,
+      hpx,
+      shape,
+      mat,
+      hpFrac,
+      flags,
+      team,
+      blood,
+      time,
+      dpr,
+    );
+  }
+  if (ghostIndices.length > 0) {
+    ctx.save();
+    ctx.globalAlpha *= GHOST_ALPHA;
+    for (let gi = 0; gi < ghostIndices.length; gi++) {
+      const b = bodies[ghostIndices[gi]!]!;
+      const id = Number(b[0]);
+      const wx = Number(b[1]);
+      const wy = Number(b[2]);
+      const angle = Number(b[3]);
+      const w = Number(b[4]);
+      const h = Number(b[5]);
+      const shape = Number(b[6]);
+      const mat = clamp(Math.round(Number(b[7])), 0, 8);
+      const hpFrac = clamp(Number(b[8]), 0, 1);
+      const flags = Math.round(Number(b[9]));
+      const team = b.length >= 11 ? Number(b[10]) : -1;
+      const sx = t.sx(wx);
+      const sy = t.sy(wy);
+      const margin = Math.max(w, h) * t.scale + 30;
+      if (
+        sx < -margin * 2 ||
+        sx > cssW + margin * 2 ||
+        sy < -margin * 2 ||
+        sy > cssH + margin * 2
+      ) {
+        continue;
+      }
+      const wpx = w * t.scale;
+      const hpx = h * t.scale;
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+      drawSingleBlock(
+        ctx,
+        id,
+        sx,
+        sy,
+        angle,
+        wpx,
+        hpx,
+        shape,
+        mat,
+        hpFrac,
+        flags,
+        team,
+        blood,
+        time,
+        dpr,
+      );
+    }
+    ctx.restore();
+  }
+  void segH;
+  void fillEllipse;
+  void strokeLine;
+}
+
+function drawBouncePass(
+  ctx: Ctx,
+  bodies: ReadonlyArray<readonly unknown[]>,
+  indices: number[],
+  t: ViewTransform,
+  cssW: number,
+  cssH: number,
+  time: number,
+  blood: boolean,
+  ghostTeam: number | null,
+): void {
+  for (let i = 0; i < indices.length; i++) {
+    const b = bodies[indices[i]!]!;
     const id = Number(b[0]);
     const wx = Number(b[1]);
     const wy = Number(b[2]);
@@ -1479,10 +2483,8 @@ export function drawBodies(
     const sx = t.sx(wx);
     const sy = t.sy(wy);
     const margin = Math.max(w, h) * t.scale + 30;
-    if (sx < -margin || sx > cssW + margin || sy < -margin || sy > cssH + margin) {
-      // Still render big structural pieces near edges; only skip far away.
-      if (sx < -margin * 2 || sx > cssW + margin * 2 || sy < -margin * 2 || sy > cssH + margin * 2)
-        continue;
+    if (sx < -margin * 2 || sx > cssW + margin * 2 || sy < -margin * 2 || sy > cssH + margin * 2) {
+      continue;
     }
     const wpx = w * t.scale;
     const hpx = h * t.scale;
@@ -1490,126 +2492,8 @@ export function drawBodies(
     ctx.save();
     if (ghost) ctx.globalAlpha *= GHOST_ALPHA;
     ctx.translate(sx, sy);
-    ctx.rotate((-angle * Math.PI) / 180);
-    if (flags & 128 && !(flags & 64)) {
-      if (blood) drawRailBlood(ctx, wpx, Math.max(2, hpx), id);
-      else drawRail(ctx, wpx, Math.max(2, hpx), id);
-    } else if (flags & 64) {
-      if (blood) drawRigCartBlood(ctx, wpx, hpx);
-      else drawRigCart(ctx, wpx, hpx);
-    } else if (flags & 16) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(-wpx / 2 - 2, -hpx / 2 - 2, wpx + 4, hpx + 4);
-      ctx.clip();
-      if (blood) drawBounceBarBlood(ctx, wpx, hpx, time);
-      else drawBounceBar(ctx, wpx, hpx, time);
-      ctx.restore();
-    } else if (flags & 8) {
-      if (blood) drawFencePanelBlood(ctx, wpx, hpx);
-      else drawFencePanel(ctx, wpx, hpx);
-    } else if (flags & 4) {
-      if (blood) drawCrateBlood(ctx, wpx, hpx, true);
-      else drawCrate(ctx, wpx, hpx, true);
-    } else if (flags & 2) {
-      if (blood) drawCrateBlood(ctx, wpx, hpx, false);
-      else drawCrate(ctx, wpx, hpx, false);
-    } else if (shape === 1) {
-      // Circular material body (radius = w world units).
-      const r = w * t.scale;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.clip();
-      if (blood) blockMatArtBlood(ctx, mat, r * 2, r * 2, id, time);
-      else blockMatArt(ctx, mat, r * 2, r * 2, id, time);
-      fillCircle(
-        ctx,
-        -r * 0.3,
-        -r * 0.32,
-        r * 0.42,
-        blood ? "rgba(255,64,87,0.2)" : "rgba(255,255,255,0.18)",
-      );
-      ctx.restore();
-    } else {
-      if (blood) blockMatArtBlood(ctx, mat, wpx, hpx, id, time);
-      else blockMatArt(ctx, mat, wpx, hpx, id, time);
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(-wpx / 2, -hpx / 2, wpx, hpx);
-      ctx.clip();
-      if (blood) drawDamageBlood(ctx, wpx, hpx, id, hpFrac);
-      else drawDamage(ctx, wpx, hpx, id, hpFrac);
-      ctx.restore();
-    }
-    // Team identity in both skins: White (team 0) vs Red (team 1) accents.
-    // Natural material art stays intact; a bordered tint makes ownership read.
-    if (team === 0 || team === 1) {
-      const accent = blood
-        ? team === 0
-          ? "#f4f0ea"
-          : "#ff4057"
-        : team === 0
-          ? "#fffaf0"
-          : "#d21f33";
-      const outline = blood ? accent : "#1d2a33";
-      const tint = blood
-        ? team === 0
-          ? "rgba(244,240,234,0.10)"
-          : "rgba(220,31,58,0.11)"
-        : team === 0
-          ? "rgba(255,250,240,0.12)"
-          : "rgba(210,31,51,0.10)";
-      const lw = Math.max(1.4, Math.min(wpx, hpx) * 0.05);
-      ctx.save();
-      if (shape === 1) {
-        const rr = w * t.scale;
-        fillCircle(ctx, 0, 0, rr, tint);
-        ctx.beginPath();
-        ctx.arc(0, 0, Math.max(1, rr - lw * 0.5), 0, Math.PI * 2);
-        ctx.strokeStyle = outline;
-        ctx.lineWidth = blood ? lw : lw * 2;
-        ctx.stroke();
-        if (!blood) {
-          ctx.beginPath();
-          ctx.arc(0, 0, Math.max(1, rr - lw * 1.6), 0, Math.PI * 2);
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = lw;
-          ctx.stroke();
-        }
-      } else {
-        if (!(flags & (8 | 16 | 64 | 128))) {
-          ctx.fillStyle = tint;
-          ctx.fillRect(-wpx / 2, -hpx / 2, wpx, hpx);
-        }
-        ctx.strokeStyle = outline;
-        ctx.lineWidth = blood ? lw : lw * 2;
-        const insetO = blood ? lw * 0.5 : lw;
-        ctx.strokeRect(
-          -wpx / 2 + insetO,
-          -hpx / 2 + insetO,
-          Math.max(1, wpx - insetO * 2),
-          Math.max(1, hpx - insetO * 2),
-        );
-        if (!blood) {
-          const insetI = lw * 2.6;
-          if (wpx > insetI * 2 + 1 && hpx > insetI * 2 + 1) {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = lw;
-            ctx.strokeRect(
-              -wpx / 2 + insetI,
-              -hpx / 2 + insetI,
-              Math.max(1, wpx - insetI * 2),
-              Math.max(1, hpx - insetI * 2),
-            );
-          }
-        }
-      }
-      ctx.restore();
-    }
+    if (Math.abs(angle) >= 0.01) ctx.rotate((-angle * Math.PI) / 180);
+    drawBlockGeometry(ctx, id, wpx, hpx, shape, mat, hpFrac, flags, team, blood, time);
     ctx.restore();
   }
-  void segH;
-  void fillEllipse;
-  void strokeLine;
 }

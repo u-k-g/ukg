@@ -84,6 +84,14 @@ const BLOOD_DUST_COLORS: readonly string[] = [
   "#1d181b",
 ];
 
+const MAX_PARTICLES = 240;
+const MAX_RINGS = 48;
+const MAX_CORES = 24;
+
+function trimArray<T>(arr: T[], max: number): void {
+  if (arr.length > max) arr.splice(0, arr.length - max);
+}
+
 export class FxSystem {
   particles: Particle[] = [];
   rings: Ring[] = [];
@@ -124,6 +132,7 @@ export class FxSystem {
       });
     }
     this.addPuddle(wx, wy, Math.max(0.75, radius * 0.5), seedBase);
+    trimArray(this.particles, MAX_PARTICLES);
   }
 
   addPuddle(wx: number, _wy: number, size: number, seed: number): void {
@@ -144,6 +153,9 @@ export class FxSystem {
     const seedBase = this.seq++ * 17.31;
     if (this.blood) {
       this.spawnBlood(kind, wx, wy, radius, extra0, seedBase);
+      trimArray(this.particles, MAX_PARTICLES);
+      trimArray(this.rings, MAX_RINGS);
+      trimArray(this.cores, MAX_CORES);
       return;
     }
     switch (kind) {
@@ -479,6 +491,8 @@ export class FxSystem {
         break;
       }
     }
+    trimArray(this.particles, MAX_PARTICLES);
+    trimArray(this.rings, MAX_RINGS);
   }
 
   private spawnBlood(
@@ -831,14 +845,19 @@ export class FxSystem {
         break;
       }
     }
+    trimArray(this.particles, MAX_PARTICLES);
+    trimArray(this.rings, MAX_RINGS);
   }
 
   update(dt: number): void {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i]!;
+    const particles = this.particles;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i]!;
       p.life -= dt;
       if (p.life <= 0) {
-        this.particles.splice(i, 1);
+        const last = particles.length - 1;
+        if (i !== last) particles[i] = particles[last]!;
+        particles.pop();
         continue;
       }
       const drag = Math.max(0, 1 - p.drag * dt);
@@ -850,123 +869,150 @@ export class FxSystem {
       p.rot += p.vrot * dt;
       p.size += p.grow * dt;
     }
-    for (let i = this.rings.length - 1; i >= 0; i--) {
-      const r = this.rings[i]!;
+    const rings = this.rings;
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i]!;
       r.life -= dt;
-      if (r.life <= 0) this.rings.splice(i, 1);
+      if (r.life <= 0) {
+        const last = rings.length - 1;
+        if (i !== last) rings[i] = rings[last]!;
+        rings.pop();
+      }
     }
-    for (let i = this.cores.length - 1; i >= 0; i--) {
-      const c = this.cores[i]!;
+    const cores = this.cores;
+    for (let i = cores.length - 1; i >= 0; i--) {
+      const c = cores[i]!;
       c.life -= dt;
-      if (c.life <= 0) this.cores.splice(i, 1);
+      if (c.life <= 0) {
+        const last = cores.length - 1;
+        if (i !== last) cores[i] = cores[last]!;
+        cores.pop();
+      }
     }
-    for (let i = this.puddles.length - 1; i >= 0; i--) {
-      const p = this.puddles[i]!;
+    const puddles = this.puddles;
+    for (let i = puddles.length - 1; i >= 0; i--) {
+      const p = puddles[i]!;
       p.life -= dt;
-      if (p.life <= 0) this.puddles.splice(i, 1);
+      if (p.life <= 0) {
+        const last = puddles.length - 1;
+        if (i !== last) puddles[i] = puddles[last]!;
+        puddles.pop();
+      }
     }
   }
 
   draw(ctx: Ctx, t: ViewTransform): void {
     // Flat crimson puddle decals under everything else.
-    for (const p of this.puddles) {
-      const alpha = clamp(p.life / 0.9, 0, 1) * 0.72;
-      if (alpha <= 0.01) continue;
-      const px = t.sx(p.x);
-      const py = t.sy(p.y);
-      const rx = Math.max(1.5, p.rx * t.scale);
-      const ry = Math.max(1, p.ry * t.scale);
+    if (this.puddles.length > 0) {
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = "#8f1c2b";
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(px - rx * 0.16, py - ry * 0.08, rx * 0.52, ry * 0.56, 0, 0, Math.PI * 2);
-      ctx.fillStyle = "#5e0b17";
-      ctx.fill();
-      // Small satellite droplets.
-      for (let i = 0; i < 3; i++) {
-        const a = rand(p.seed + i * 7);
-        const ox = (a * 2 - 1) * rx * 1.15;
-        const oy = (rand(p.seed + i * 11) * 2 - 1) * ry * 0.9;
+      for (const p of this.puddles) {
+        const alpha = clamp(p.life / 0.9, 0, 1) * 0.72;
+        if (alpha <= 0.01) continue;
+        const px = t.sx(p.x);
+        const py = t.sy(p.y);
+        const rx = Math.max(1.5, p.rx * t.scale);
+        const ry = Math.max(1, p.ry * t.scale);
+        ctx.globalAlpha = alpha;
         ctx.beginPath();
-        ctx.arc(px + ox, py + oy, Math.max(1, ry * (0.24 + a * 0.2)), 0, Math.PI * 2);
+        ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "#8f1c2b";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(px - rx * 0.16, py - ry * 0.08, rx * 0.52, ry * 0.56, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "#5e0b17";
+        ctx.fill();
+        // Small satellite droplets batched in one path.
         ctx.fillStyle = "#a01d2f";
+        ctx.beginPath();
+        for (let i = 0; i < 3; i++) {
+          const a = rand(p.seed + i * 7);
+          const ox = (a * 2 - 1) * rx * 1.15;
+          const oy = (rand(p.seed + i * 11) * 2 - 1) * ry * 0.9;
+          const sr = Math.max(1, ry * (0.24 + a * 0.2));
+          ctx.moveTo(px + ox + sr, py + oy);
+          ctx.arc(px + ox, py + oy, sr, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
       ctx.restore();
     }
-    for (const r of this.rings) {
-      const k = 1 - Math.max(0, r.life) / r.maxLife;
-      const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
-      ctx.beginPath();
-      ctx.arc(t.sx(r.x), t.sy(r.y), Math.max(1, rad * t.scale), 0, Math.PI * 2);
-      ctx.globalAlpha = Math.max(0, 1 - k) * 0.9;
-      ctx.strokeStyle = this.blood ? (r.bloodColor ?? bloodRemapColor(r.color)) : r.color;
-      ctx.lineWidth = Math.max(1, r.width * t.scale * (1 - k * 0.5));
-      ctx.stroke();
+    if (this.rings.length > 0) {
+      for (const r of this.rings) {
+        const k = 1 - Math.max(0, r.life) / r.maxLife;
+        const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
+        ctx.beginPath();
+        ctx.arc(t.sx(r.x), t.sy(r.y), Math.max(1, rad * t.scale), 0, Math.PI * 2);
+        ctx.globalAlpha = Math.max(0, 1 - k) * 0.9;
+        ctx.strokeStyle = this.blood ? (r.bloodColor ?? bloodRemapColor(r.color)) : r.color;
+        ctx.lineWidth = Math.max(1, r.width * t.scale * (1 - k * 0.5));
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1;
     }
-    for (const p of this.particles) {
-      const alpha = Math.max(0, Math.min(1, p.life / (p.maxLife * 0.55)));
-      const pColor = this.blood ? (p.bloodColor ?? bloodRemapColor(p.color)) : p.color;
-      const px = t.sx(p.x);
-      const py = t.sy(p.y);
-      const size = Math.max(0.6, p.size * t.scale * (p.shape === "streak" ? 1 : 1));
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(px, py);
-      if (p.shape === "circle") {
-        ctx.fillStyle = pColor;
-        ctx.beginPath();
-        ctx.arc(0, 0, size, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.shape === "square") {
-        ctx.rotate(p.rot);
-        ctx.fillStyle = pColor;
-        ctx.fillRect(-size, -size * 0.7, size * 2, size * 1.4);
-      } else if (p.shape === "confetti") {
-        ctx.rotate(p.rot);
-        ctx.fillStyle = pColor;
-        const sq = Math.abs(Math.cos(p.rot * 1.7));
-        ctx.fillRect(-size, -size * sq, size * 2, size * 2 * Math.max(0.25, sq));
-      } else if (p.shape === "drop") {
-        // Teardrop ink droplet oriented along its trajectory.
-        ctx.rotate(p.rot + Math.PI / 2);
-        ctx.fillStyle = pColor;
-        ctx.beginPath();
-        ctx.moveTo(0, -size * 1.7);
-        ctx.bezierCurveTo(size * 0.7, -size * 0.4, size * 0.95, size * 0.2, 0, size);
-        ctx.bezierCurveTo(-size * 0.95, size * 0.2, -size * 0.7, -size * 0.4, 0, -size * 1.7);
-        ctx.closePath();
-        ctx.fill();
-      } else if (p.shape === "streak") {
-        ctx.rotate(-p.rot);
-        ctx.strokeStyle = pColor;
-        ctx.lineWidth = Math.max(1.5, size * 4);
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(size * 9, 0);
-        ctx.stroke();
-      } else {
-        ctx.rotate(p.rot);
-        ctx.fillStyle = pColor;
-        ctx.beginPath();
-        for (let i = 0; i < 10; i++) {
-          const rr = i % 2 === 0 ? size : size * 0.45;
-          const a = (Math.PI * i) / 5 - Math.PI / 2;
-          const x = Math.cos(a) * rr;
-          const y = Math.sin(a) * rr;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+    if (this.particles.length > 0) {
+      for (const p of this.particles) {
+        const alpha = Math.max(0, Math.min(1, p.life / (p.maxLife * 0.55)));
+        const pColor = this.blood ? (p.bloodColor ?? bloodRemapColor(p.color)) : p.color;
+        const px = t.sx(p.x);
+        const py = t.sy(p.y);
+        const size = Math.max(0.6, p.size * t.scale);
+        if (p.shape === "circle") {
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = pColor;
+          ctx.beginPath();
+          ctx.arc(px, py, size, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
         }
-        ctx.closePath();
-        ctx.fill();
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(px, py);
+        if (p.shape === "square") {
+          ctx.rotate(p.rot);
+          ctx.fillStyle = pColor;
+          ctx.fillRect(-size, -size * 0.7, size * 2, size * 1.4);
+        } else if (p.shape === "confetti") {
+          ctx.rotate(p.rot);
+          ctx.fillStyle = pColor;
+          const sq = Math.abs(Math.cos(p.rot * 1.7));
+          ctx.fillRect(-size, -size * sq, size * 2, size * 2 * Math.max(0.25, sq));
+        } else if (p.shape === "drop") {
+          // Teardrop ink droplet oriented along its trajectory.
+          ctx.rotate(p.rot + Math.PI / 2);
+          ctx.fillStyle = pColor;
+          ctx.beginPath();
+          ctx.moveTo(0, -size * 1.7);
+          ctx.bezierCurveTo(size * 0.7, -size * 0.4, size * 0.95, size * 0.2, 0, size);
+          ctx.bezierCurveTo(-size * 0.95, size * 0.2, -size * 0.7, -size * 0.4, 0, -size * 1.7);
+          ctx.closePath();
+          ctx.fill();
+        } else if (p.shape === "streak") {
+          ctx.rotate(-p.rot);
+          ctx.strokeStyle = pColor;
+          ctx.lineWidth = Math.max(1.5, size * 4);
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(size * 9, 0);
+          ctx.stroke();
+        } else {
+          ctx.rotate(p.rot);
+          ctx.fillStyle = pColor;
+          ctx.beginPath();
+          for (let i = 0; i < 10; i++) {
+            const rr = i % 2 === 0 ? size : size * 0.45;
+            const a = (Math.PI * i) / 5 - Math.PI / 2;
+            const x = Math.cos(a) * rr;
+            const y = Math.sin(a) * rr;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
       }
-      ctx.restore();
+      ctx.globalAlpha = 1;
     }
     // Halftone crimson sphere explosion cores on top so the dithered orb stays
     // crisp while smoke and debris fly around it.

@@ -18,6 +18,7 @@ import {
   fillCircle,
   fillPoly,
   fillRoundRect,
+  measureTextWidth,
   rgba,
   strokeLine,
   type ViewTransform,
@@ -25,7 +26,7 @@ import {
 import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
 import { drawStar } from "./common";
 import { drawBloodAimAndTraj, drawBloodHud, drawBloodWorldPrompts } from "./blood-hud";
-import { compactHudLayout, isCompactHudWidth } from "./hud-layout";
+import { compactHudLayout, hudTopInset, isCompactHudWidth } from "./hud-layout";
 import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
 
 type Ctx = CanvasRenderingContext2D;
@@ -69,13 +70,14 @@ export function drawHud(
   snap: SnapshotMsg,
   time: number,
   blood = false,
+  weaponCalloutAlpha = 1,
 ): void {
   if (blood) {
-    drawBloodHud(ctx, w, h, snap, time);
+    drawBloodHud(ctx, w, h, snap, time, weaponCalloutAlpha);
     return;
   }
   if (isCompactHudWidth(w)) {
-    drawCompactHud(ctx, w, h, snap, time);
+    drawCompactHud(ctx, w, h, snap, time, weaponCalloutAlpha);
     return;
   }
   const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
@@ -165,15 +167,20 @@ export function drawHud(
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(28 * k)}px ${BANGERS}`;
     ctx.fillStyle = teamOnColor(team);
-    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), labelX, badgeY - 12 * k);
+    ctx.fillText(TEAM_NAMES[team]!.toUpperCase(), labelX, badgeY - 15 * k);
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.font = `700 ${Math.round(13 * k)}px ${SANS}`;
     ctx.fillStyle = team === 0 ? "rgba(35,42,51,0.82)" : "rgba(255,255,255,0.9)";
-    ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 15 * k);
+    ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 7 * k);
 
+    const badgeStart = 166 * k;
+    const badgeStep = Math.min(
+      70 * k,
+      Math.max(badgeR * 2 + 2 * k, (inner - badgeStart - badgeR - 8 * k) / 5),
+    );
     for (let j = 0; j < 6; j++) {
       const c = chars[j];
-      const bx = left ? 150 * k + j * 70 * k : w - 150 * k - j * 70 * k;
+      const bx = left ? badgeStart + j * badgeStep : w - badgeStart - j * badgeStep;
       const by = badgeY;
       if (!c) {
         // Empty slot: subtle translucent ring.
@@ -222,13 +229,12 @@ export function drawHud(
     // Active player nickname pill near the inner end of the ribbon.
     if (team === activeTeam && snap.activePlayerName) {
       const name = String(snap.activePlayerName).toUpperCase().slice(0, 14);
-      ctx.font = `${Math.round(20 * k)}px ${BANGERS}`;
-      const tw = ctx.measureText(name).width;
+      const tw = measureTextWidth(ctx, `${Math.round(20 * k)}px ${BANGERS}`, name);
       const pillW = Math.max(78 * k, tw + 30 * k);
       const pillH = 32 * k;
       const pillX = left ? inner - 40 * k - pillW : w - inner + 40 * k;
       const pillY = ribbonTop + 48 * k;
-      const badgeEdge = 150 * k + 5 * 70 * k + badgeR;
+      const badgeEdge = badgeStart + 5 * badgeStep + badgeR;
       const pillFits = left ? pillX >= badgeEdge + 4 * k : pillX + pillW <= w - badgeEdge - 4 * k;
       if (pillFits) {
         fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 16 * k, "rgba(0,0,0,0.2)");
@@ -361,9 +367,12 @@ export function drawHud(
 
   const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
 
-  // ---------- Picture-in-Picture shooter cam ----------
-  if (!isEndPhase && snap.cam?.pip) {
+  // ---------- Picture-in-Picture shooter cam (auto-hides after 5s) ----------
+  if (!isEndPhase && snap.cam?.pip && weaponCalloutAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha *= clamp(weaponCalloutAlpha, 0, 1);
     drawPip(ctx, w, h, k, snap, time, activeTeam, flipped);
+    ctx.restore();
   }
 
   // ---------- Banners / tutorial / countdown / trigger hint ----------
@@ -389,8 +398,7 @@ export function drawHud(
   if (!isEndPhase && snap.triggerHint) {
     const pulse = 1 + Math.sin(time * 9) * 0.03;
     const text = "TAP!";
-    ctx.font = `${Math.round(27 * k)}px ${BANGERS}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `${Math.round(27 * k)}px ${BANGERS}`, text);
     const bw = tw + 56 * k;
     const bh = 46 * k;
     const bx = cx - bw / 2;
@@ -407,8 +415,7 @@ export function drawHud(
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
     const text = "PULL BACK";
-    ctx.font = `700 ${Math.round(13 * k)}px ${SANS}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `700 ${Math.round(13 * k)}px ${SANS}`, text);
     ctx.fillStyle = "rgba(35,42,51,0.52)";
     fillRoundRect(
       ctx,
@@ -460,12 +467,10 @@ function drawBannerCard(
 ): void {
   const titleSize = 42 * k;
   const subSize = 20 * k;
-  ctx.font = `${Math.round(titleSize)}px ${BANGERS}`;
-  const tw = ctx.measureText(title).width;
+  const tw = measureTextWidth(ctx, `${Math.round(titleSize)}px ${BANGERS}`, title);
   let sw = 0;
   if (sub) {
-    ctx.font = `700 ${Math.round(subSize)}px ${SANS}`;
-    sw = ctx.measureText(sub).width;
+    sw = measureTextWidth(ctx, `700 ${Math.round(subSize)}px ${SANS}`, sub);
   }
   const bw = Math.max(300 * k, Math.max(tw, sw) + 110 * k);
   const bh = sub ? 112 * k : 84 * k;
@@ -587,9 +592,9 @@ function drawPip(
   activeTeam: number,
   flipped: boolean,
 ): void {
-  const width = clamp(w * 0.175, 230, 400);
+  const width = clamp(Math.min(w * 0.175, h * 0.44), 148, 400);
   const height = Math.round(width * 0.6);
-  const signH = Math.round(40 * k);
+  const signH = Math.round(clamp(width * 0.16, 22, 42));
   const left = teamSideLeft(activeTeam, flipped);
   const x = left ? 22 * k : w - width - 22 * k;
   const y = 106 * k;
@@ -699,8 +704,7 @@ function drawPip(
   const name = String(snap.activePlayerName ?? "PLAYER")
     .toUpperCase()
     .slice(0, 12);
-  ctx.font = `${Math.round(18 * k)}px ${BANGERS}`;
-  const nw = ctx.measureText(name).width + 26 * k;
+  const nw = measureTextWidth(ctx, `${Math.round(18 * k)}px ${BANGERS}`, name) + 26 * k;
   fillRoundRect(ctx, x + 7 * k, y + 7 * k, nw + 6 * k, 34 * k, 17 * k, "#1d2a33");
   fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 28 * k, 14 * k, teamColor);
   ctx.textAlign = "center";
@@ -744,10 +748,10 @@ function drawPip(
   );
   const wname = String(snap.weaponName ?? "").toUpperCase();
   let fontSize = Math.round(27 * k);
-  ctx.font = `italic ${fontSize}px ${BANGERS}`;
-  while (ctx.measureText(wname).width > sw - 34 * k && fontSize > 14) {
+  let wFont = `italic ${fontSize}px ${BANGERS}`;
+  while (measureTextWidth(ctx, wFont, wname) > sw - 34 * k && fontSize > 14) {
     fontSize -= 2;
-    ctx.font = `italic ${fontSize}px ${BANGERS}`;
+    wFont = `italic ${fontSize}px ${BANGERS}`;
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -918,12 +922,47 @@ export function drawWorldPrompts(
   snap: SnapshotMsg,
   time: number,
   blood = false,
+  cssW = 0,
+  cssH = 0,
 ): void {
   if (blood) {
-    drawBloodWorldPrompts(ctx, t, snap, time);
+    drawBloodWorldPrompts(ctx, t, snap, time, cssW, cssH);
     return;
   }
   const scaleK = clamp(t.scale / 14, 0.72, 1.5);
+  // Off-screen sky projectile indicator when a bullet rises above the top edge.
+  if (cssW > 0 && cssH > 0 && Array.isArray(snap.bullets) && snap.bullets.length > 0) {
+    const topEdge = hudTopInset(cssW, cssH) + 8;
+    let shown = 0;
+    for (const row of snap.bullets) {
+      if (shown >= 4 || !Array.isArray(row) || row.length < 3) continue;
+      const sx = t.sx(Number(row[1]));
+      const sy = t.sy(Number(row[2]));
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || sy >= topEdge - 4) continue;
+      const mx = clamp(sx, 20, cssW - 20);
+      const my = topEdge + 6;
+      ctx.save();
+      fillPoly(
+        ctx,
+        [
+          [mx, my - 7],
+          [mx + 8, my + 5],
+          [mx - 8, my + 5],
+        ],
+        "#ffcc01",
+      );
+      ctx.beginPath();
+      ctx.moveTo(mx, my - 7);
+      ctx.lineTo(mx + 8, my + 5);
+      ctx.lineTo(mx - 8, my + 5);
+      ctx.closePath();
+      ctx.strokeStyle = "#1d2a33";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+      shown += 1;
+    }
+  }
   // Demolition rig countdown numeral.
   const hz = snap.hazardTurns;
   if (hz) {
@@ -1079,7 +1118,50 @@ function drawCompactTutorialCard(
   ctx.fillText(text, w / 2, by + 37, bw - 24);
 }
 
-function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time: number): void {
+function drawCompactWeaponCallout(
+  ctx: Ctx,
+  w: number,
+  topY: number,
+  weaponName: string,
+  activeTeam: number,
+  alpha: number,
+): void {
+  const label = weaponName.toUpperCase();
+  if (!label || alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha *= clamp(alpha, 0, 1);
+  let fontSize = 18;
+  let calloutFont = `italic ${fontSize}px ${BANGERS}`;
+  const maxW = Math.max(120, w - 44);
+  while (fontSize > 12 && measureTextWidth(ctx, calloutFont, label) > maxW - 28) {
+    fontSize -= 1;
+    calloutFont = `italic ${fontSize}px ${BANGERS}`;
+  }
+  const tw = measureTextWidth(ctx, calloutFont, label);
+  const bw = Math.min(maxW, Math.max(128, tw + 30));
+  const bh = 30;
+  const bx = (w - bw) / 2;
+  fillRoundRect(ctx, bx + 2, topY + 3, bw, bh, 8, "rgba(0,0,0,0.2)");
+  fillRoundRect(ctx, bx - 2, topY - 2, bw + 4, bh + 4, 9, "#1d2a33");
+  fillRoundRect(ctx, bx, topY, bw, bh, 8, "#9a6238");
+  fillRoundRect(ctx, bx + 6, topY + 6, 5, bh - 12, 2.5, TEAM_COLORS[activeTeam]!);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(40,20,8,0.55)";
+  ctx.fillText(label, w / 2 + 1, topY + bh / 2 + 1.5, bw - 22);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(label, w / 2, topY + bh / 2 + 0.5, bw - 22);
+  ctx.restore();
+}
+
+function drawCompactHud(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  snap: SnapshotMsg,
+  time: number,
+  weaponCalloutAlpha = 1,
+): void {
   const L = compactHudLayout(w);
   const ck = L.ck;
   const flipped = Boolean(snap.sidesFlipped);
@@ -1234,12 +1316,12 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     const maxW = Math.min(L.centerGapW - 2, 112);
     const nameFull = String(snap.activePlayerName).toUpperCase();
     const fontSize = Math.round(clamp(maxW * 0.12, 9, 12));
-    ctx.font = `${fontSize}px ${BANGERS}`;
+    const nameFont = `${fontSize}px ${BANGERS}`;
     let name = nameFull.slice(0, 14);
-    while (name.length > 1 && ctx.measureText(name).width > maxW - 12) {
+    while (name.length > 1 && measureTextWidth(ctx, nameFont, name) > maxW - 12) {
       name = name.slice(0, -1);
     }
-    const tw = ctx.measureText(name).width;
+    const tw = measureTextWidth(ctx, nameFont, name);
     const pillW = Math.max(34, Math.min(maxW, tw + 12));
     const pillH = Math.max(18, Math.round(22 * ck));
     const pillX = cx - pillW / 2;
@@ -1258,6 +1340,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
   ctx.save();
   ctx.textBaseline = "middle";
   const banner = !isEndPhase ? snap.banner : null;
+  const hasBanner = Boolean(banner && banner.title);
   if (banner && banner.title) {
     drawCompactBannerCard(
       ctx,
@@ -1267,6 +1350,17 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
       banner.sub ?? "",
       String(banner.kind ?? "info"),
       activeTeam,
+    );
+  }
+  if (!isEndPhase && snap.phase === "aim" && snap.weaponName && weaponCalloutAlpha > 0.01) {
+    const calloutTop = hasBanner ? L.hudBottom + (banner?.sub ? 96 : 76) : L.hudBottom + 10;
+    drawCompactWeaponCallout(
+      ctx,
+      w,
+      calloutTop,
+      String(snap.weaponName),
+      activeTeam,
+      weaponCalloutAlpha,
     );
   }
   if (!isEndPhase && snap.tutorialTitle) {
@@ -1283,8 +1377,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
   if (!isEndPhase && snap.triggerHint) {
     const text = "TAP!";
     const pulse = 1 + Math.sin(time * 9) * 0.03;
-    ctx.font = `20px ${BANGERS}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `20px ${BANGERS}`, text);
     const bw = tw + 32;
     const bh = 38;
     const bx = cx - bw / 2;
@@ -1301,8 +1394,7 @@ function drawCompactHud(ctx: Ctx, w: number, h: number, snap: SnapshotMsg, time:
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
     const text = "PULL BACK";
-    ctx.font = `700 10.5px ${SANS}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `700 10.5px ${SANS}`, text);
     const bw = tw + 24;
     const bh = 24;
     fillRoundRect(ctx, cx - bw / 2, h - 116, bw, bh, 12, "rgba(35,42,51,0.5)");

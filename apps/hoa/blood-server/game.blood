@@ -194,6 +194,16 @@ pub struct Game {
     pub blastZoom: f64 = 1.0
     pub advanceAcc: f64 = 0.0
     pub chargeNoise: u64 = 0
+    pub trajCacheValid: bool = false
+    pub trajCacheTeam: u64 = 0
+    pub trajCacheChar: u64 = 0
+    pub trajCacheWeapon: u64 = 0
+    pub trajCacheAimX: f64 = 0.0
+    pub trajCacheAimY: f64 = 0.0
+    pub trajCacheAngle: f64 = 0.0
+    pub trajCachePower: f64 = 0.0
+    pub trajCacheSeq: u64 = 0
+    pub trajCacheJson: str = ""
 }
 
 pub fn team_state_new() -> TeamState {
@@ -792,6 +802,17 @@ pub fn place_chars(mut g: Game, team: u64, l: Layout, chosenChar: Vec<u64>, chos
 // Round / match lifecycle
 // ---------------------------------------------------------------------------
 
+pub fn default_aim_angle(team: u64, weaponIndex: u64) -> f64 {
+    let base = if weaponIndex == 3u64 {
+        10.0
+    } else if weaponIndex == 4u64 {
+        25.0
+    } else {
+        45.0
+    }
+    if team == 0u64 { base } else { 180.0 - base }
+}
+
 pub fn first_team_for_round(round: u64) -> u64 {
     if round % 2u64 == 1u64 { 0u64 } else { 1u64 }
 }
@@ -916,6 +937,7 @@ pub fn Game.start_round(mut g: Game) {
     g.previewSlot = ""
     g.paused = false
     g.world = world_new()
+    g.trajCacheValid = false
     g.spawn_arena_ground()
     g.bullets = []
     g.effects = []
@@ -1046,13 +1068,13 @@ pub fn Game.start_round(mut g: Game) {
     g.forceSettleTimer = 0.0
     g.betweenTimer = 0.0
     g.aimVisible = false
-    g.aimAngle = if g.firstTeam == 0u64 { 45.0 } else { 135.0 }
     g.aimPower = 0.5
     g.activePlayerId = ""
     g.activePlayerName = ""
     // preview the first team's controller and weapon during the countdown
     let cfirst = g.teams[g.firstTeam].chars[0]
     g.activeWeapon = weapon_for_char(cfirst.charIndex, g.round_pool())
+    g.aimAngle = default_aim_angle(g.firstTeam, g.activeWeapon)
     let hsFirst = g.humans_for_team(g.firstTeam)
     if hsFirst.len() == 0u64 {
         g.activePlayerId = ""
@@ -1141,7 +1163,7 @@ pub fn Game.begin_turn(mut g: Game, team: u64) {
     let ch = g.teams[team].chars[cidx]
     let wIdx = weapon_for_char(ch.charIndex, pool)
     g.activeWeapon = wIdx
-    g.aimAngle = if team == 0u64 { 45.0 } else { 135.0 }
+    g.aimAngle = default_aim_angle(team, wIdx)
     g.aimPower = 0.5
     g.aimVisible = true
     g.timerTimed = g.turn_is_timed()
@@ -1550,6 +1572,7 @@ pub fn Game.quit_match(mut g: Game) {
     g.scoreA = 0u64
     g.scoreB = 0u64
     g.world = world_new()
+    g.trajCacheValid = false
     g.bullets = []
     g.effects = []
     g.storms = []

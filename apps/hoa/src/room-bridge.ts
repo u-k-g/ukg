@@ -6,6 +6,10 @@ import type { GameCoreEngine } from "./wasm-core";
 export interface RoomBridgeOptions {
   room: string;
   publicOrigin: string;
+  /** Cap fixed-step catch-up iterations per tickFrame (default 5). */
+  maxSteps?: number;
+  /** Skip snapshotJson()/JSON.parse() when no ticks or inputs ran (default false). */
+  skipIdleSnapshots?: boolean;
 }
 
 export interface RoomBridgeCallbacks {
@@ -85,10 +89,20 @@ export class RoomBridge {
   private readonly lastViewObj = new Map<string, Record<string, unknown>>();
   private readonly lastMasterSent = new Map<string, boolean>();
 
+  private readonly maxSteps: number;
+  private readonly skipIdleSnapshots: boolean;
+
   private bloodMode = false;
   private lobbyDirty = false;
   private forceLobby = true;
   private lastLobbyStr = "";
+  private lastRawLobby = "";
+  private lastLobbyBloodMode = false;
+  private cachedLobbyObj: Record<string, unknown> | null = null;
+  private cachedPassPlay = false;
+  private cachedMasterId = "";
+  private snapshotDirty = true;
+  private lastSnapshotRaw = "";
   private accumulator = 0;
 
   constructor(deps: RoomBridgeDeps) {
@@ -97,6 +111,8 @@ export class RoomBridge {
     this.callbacks = deps.callbacks;
     this.nowMs =
       deps.nowMs ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now()));
+    this.maxSteps = Math.max(1, Math.floor(deps.opts.maxSteps ?? MAX_STEPS));
+    this.skipIdleSnapshots = Boolean(deps.opts.skipIdleSnapshots);
     this.core.configure({
       room: this.opts.room,
       publicOrigin: this.opts.publicOrigin,
@@ -229,6 +245,7 @@ export class RoomBridge {
     }
 
     this.lobbyDirty = t !== "aim";
+    this.snapshotDirty = true;
     const reply = this.forwardToCore(clientId, clean);
     if (reply) this.deliverClientReply(clientId, reply);
     if (t !== "aim") this.flushLobbyIfDirty();
@@ -297,6 +314,7 @@ export class RoomBridge {
     if (t === "start_pass") {
       const clean = stripKeys(msg, ["fromScreen"]);
       this.lobbyDirty = true;
+      this.snapshotDirty = true;
       const reply = this.forwardToCore("__screen__", clean);
       if (reply) this.deliverLocalReply(reply);
       this.flushLobby(true);
@@ -305,6 +323,7 @@ export class RoomBridge {
     if (t === "aim" || t === "trigger" || t === "kamikaze") {
       if (!this.canLocalControl()) return;
       const clean = stripKeys(msg, ["fromScreen"]);
+      this.snapshotDirty = true;
       const reply = this.forwardToCore("__screen__", clean);
       if (reply) this.deliverLocalReply(reply);
       return;
@@ -318,6 +337,7 @@ export class RoomBridge {
       // Escape key regardless of which phone currently owns master.
       const clean = stripKeys(msg, ["fromScreen"]);
       this.lobbyDirty = true;
+      this.snapshotDirty = true;
       const reply = this.forwardToCore("__screen__", clean);
       if (reply) this.deliverLocalReply(reply);
       this.flushLobbyIfDirty();
@@ -328,6 +348,7 @@ export class RoomBridge {
     const pid = this.adminPlayerId();
     const clean = stripKeys(msg, ["fromScreen"]);
     this.lobbyDirty = true;
+    this.snapshotDirty = true;
     const reply = this.forwardToCore(pid, clean);
     if (reply) this.deliverLocalReply(reply);
     this.flushLobbyIfDirty();
@@ -352,8 +373,32 @@ export class RoomBridge {
 
   /** Big-screen local input is enabled only during pass-and-play on the TV. */
   canLocalControl(): boolean {
-    const L = this.readCoreLobby();
-    return L.passPlay === true;
+    if (!this.cachedLobbyObj || this.lobbyDirty) {
+      const L = this.readCoreLobby();
+      this.cachedPassPlay = L.passPlay === true;
+      this.cachedMasterId = typeof L.masterId === "string" ? L.masterId : "";
+    }
+    return this.cachedPassPlay;
+  }
+
+  /** Immediately drain and emit a fresh snapshot to the local screen (e.g. after trigger/fire). */
+  flushSnapshot(): void {
+    this.snapshotDirty = false;
+    let snapshotRaw = "";
+    try {
+      snapshotRaw = this.core.snapshotJson();
+    } catch {
+      snapshotRaw = "";
+    }
+    if (!snapshotRaw) return;
+    if (this.skipIdleSnapshots && snapshotRaw === this.lastSnapshotRaw) return;
+    const snap = parseObject(snapshotRaw);
+    if (!snap) return;
+    const hasFx = Array.isArray(snap.fx) && snap.fx.length > 0;
+    const hasSounds = Array.isArray(snap.sounds) && snap.sounds.length > 0;
+    this.lastSnapshotRaw = !hasFx && !hasSounds ? snapshotRaw : "";
+    snap.t = "snapshot";
+    this.callbacks.onLocalScreen(snap);
   }
 
   // ---------- Frame tick ----------
@@ -364,36 +409,35 @@ export class RoomBridge {
     const dt = Number.isFinite(rawDt) ? Math.min(MAX_DT, Math.max(0, rawDt)) : 0;
     this.accumulator += dt;
     let steps = Math.floor((this.accumulator + 1e-9) / FIXED_DT);
-    if (steps > MAX_STEPS) {
-      steps = MAX_STEPS;
+    if (steps > this.maxSteps) {
+      steps = this.maxSteps;
       this.accumulator = 0;
     } else {
       this.accumulator = Math.max(0, this.accumulator - steps * FIXED_DT);
     }
-    if (steps > 0) this.core.tick(steps);
+    if (steps > 0) {
+      this.core.tick(steps);
+      this.snapshotDirty = true;
+    }
 
     const L = this.flushLobby();
-    const masterId = typeof L.masterId === "string" ? L.masterId : "";
-    for (const clientId of this.welcomed) {
-      this.syncClientView(clientId);
-      const master = masterId === clientId;
-      if (this.lastMasterSent.get(clientId) !== master) {
-        this.lastMasterSent.set(clientId, master);
-        this.callbacks.onToClient(clientId, { t: "master", master });
+    if (this.welcomed.size > 0) {
+      const masterId = typeof L.masterId === "string" ? L.masterId : "";
+      for (const clientId of this.welcomed) {
+        this.syncClientView(clientId);
+        const master = masterId === clientId;
+        if (this.lastMasterSent.get(clientId) !== master) {
+          this.lastMasterSent.set(clientId, master);
+          this.callbacks.onToClient(clientId, { t: "master", master });
+        }
       }
     }
 
-    // Snapshot drains fx & sounds inside the core: call exactly once per frame.
-    let snapshotRaw = "";
-    try {
-      snapshotRaw = this.core.snapshotJson();
-    } catch {
-      snapshotRaw = "";
+    // Snapshot drains fx & sounds inside the core: call at most once per frame.
+    if (this.skipIdleSnapshots && steps === 0 && !this.snapshotDirty) {
+      return;
     }
-    if (snapshotRaw) {
-      const snap = parseObject(snapshotRaw);
-      if (snap) this.callbacks.onLocalScreen({ ...snap, t: "snapshot" });
-    }
+    this.flushSnapshot();
   }
 
   private syncClientView(clientId: string): void {
@@ -431,13 +475,7 @@ export class RoomBridge {
 
   // ---------- Lobby / core helpers ----------
 
-  private buildLobby(): { L: Record<string, unknown>; str: string } {
-    let raw = "";
-    try {
-      raw = this.core.lobbyJson();
-    } catch {
-      raw = "";
-    }
+  private buildLobbyFromRaw(raw: string): { L: Record<string, unknown>; str: string } {
     let L = parseObject(raw);
     if (!L) L = { t: "lobby" };
     L.t = "lobby";
@@ -445,11 +483,33 @@ export class RoomBridge {
     L.lanOrigin = this.opts.publicOrigin;
     L.joinPath = `/play?room=${this.opts.room}`;
     L.bloodMode = this.bloodMode;
+    this.cachedLobbyObj = L;
+    this.cachedPassPlay = L.passPlay === true;
+    this.cachedMasterId = typeof L.masterId === "string" ? L.masterId : "";
+    this.lastRawLobby = raw;
+    this.lastLobbyBloodMode = this.bloodMode;
     return { L, str: JSON.stringify(L) };
   }
 
   private flushLobby(force = false): Record<string, unknown> {
-    const { L, str } = this.buildLobby();
+    let raw = "";
+    try {
+      raw = this.core.lobbyJson();
+    } catch {
+      raw = "";
+    }
+    // Fast path: raw core lobby string and host bloodMode are identical to last flush.
+    if (
+      !force &&
+      !this.forceLobby &&
+      !this.lobbyDirty &&
+      this.cachedLobbyObj !== null &&
+      raw === this.lastRawLobby &&
+      this.bloodMode === this.lastLobbyBloodMode
+    ) {
+      return this.cachedLobbyObj;
+    }
+    const { L, str } = this.buildLobbyFromRaw(raw);
     if (force || this.forceLobby || this.lobbyDirty || str !== this.lastLobbyStr) {
       this.lastLobbyStr = str;
       this.forceLobby = false;
@@ -473,8 +533,12 @@ export class RoomBridge {
   }
 
   private currentMasterId(): string {
-    const L = this.readCoreLobby();
-    return typeof L.masterId === "string" ? L.masterId : "";
+    if (!this.cachedLobbyObj || this.lobbyDirty) {
+      const L = this.readCoreLobby();
+      this.cachedPassPlay = L.passPlay === true;
+      this.cachedMasterId = typeof L.masterId === "string" ? L.masterId : "";
+    }
+    return this.cachedMasterId;
   }
 
   private adminPlayerId(): string {

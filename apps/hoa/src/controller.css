@@ -65,6 +65,7 @@ body {
   font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
   overscroll-behavior: none;
 }
 

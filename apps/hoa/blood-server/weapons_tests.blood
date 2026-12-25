@@ -15,7 +15,7 @@ priv fn live_has_kind(g: Game, kind: u64) -> bool {
     false
 }
 
-test "weapon flamingo bounces three times then explodes on fourth" {
+test "weapon flamingo explodes on every bounce and big boom on fourth" {
     let g = tk_arena(11u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
@@ -23,6 +23,8 @@ test "weapon flamingo bounces three times then explodes on fourth" {
     assert fired
     let bounces = 0u64
     let booms = 0u64
+    let bounceBooms = 0u64
+    let finalBooms = 0u64
     let boomRadius = 0.0
     let i = 0u64
     while i < 900u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
@@ -33,15 +35,50 @@ test "weapon flamingo bounces three times then explodes on fourth" {
             if s.id == "flamingo_boom" { booms += 1u64 }
         }
         for f in g.fx {
-            if f.kind == 1u64 && f.radius > 5.0 { boomRadius = f.radius }
+            if f.kind == 1u64 && f.radius == 5.0 { bounceBooms += 1u64 }
+            if f.kind == 1u64 && f.radius > 5.0 {
+                finalBooms += 1u64
+                boomRadius = f.radius
+            }
         }
         g.sounds.clear()
         g.fx.clear()
     }
     assert g.subphase != SUB_FLIGHT
     assert bounces == 3u64
-    assert booms == 1u64
+    assert bounceBooms == 3u64
+    assert finalBooms == 1u64
+    assert booms == 4u64
     assert boomRadius == 10.0
+}
+
+test "weapon flamingo bounce explosions damage nearby blocks on bounce" {
+    let g = tk_arena(111u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
+    // Place an enemy wood block near the first bounce zone and verify bounce 1 damages it.
+    let bid = g.world.spawn(tk_static_block(-10.0, -40.5, 2.0, 2.5, 0u64))
+    let bIdx = g.world.find(bid)
+    assert bIdx >= 0
+    let nb = g.world.bodies[bIdx.to_u64()]
+    nb.team = 1
+    let initHp = nb.hp
+    g.world.bodies[bIdx.to_u64()] = nb
+    assert g.fire_active(25.0, 0.25)
+    let blasts = 0u64
+    let i = 0u64
+    while i < 900u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
+        g.tick()
+        i += 1u64
+        for f in g.fx {
+            if f.kind == 1u64 && f.radius >= 5.0 { blasts += 1u64 }
+        }
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert blasts >= 4u64
+    let after = g.world.get(bid)
+    assert !after.alive || after.hp < initHp
 }
 
 test "weapon leafblower bursts on impact and breaks lumber" {
@@ -170,27 +207,43 @@ test "weapon citation pierces blocks, stops on foundation, and respects lifeSeco
     assert hitSounds >= 4u64
 }
 
-test "weapon citation TTL 6.4s expires cleanly" {
+test "weapon citation upper-Y OOB exits promptly and in-bounds TTL 6.4s expires cleanly" {
+    // Steeper upward shot exits via upper-Y OOB instead of hanging off-screen for 6.4s
     let g = tk_arena(16u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -40.0, 0.0)
     tk_set_weapon(mut g, 3u64, 0u64)
-    // fire up where nothing blocks
     g.fire_active(90.0, 1.0)
     let i = 0u64
-    while i < 400u64 && g.bullets.len() > 0u64 && g.phase == PHASE_PLAYING {
+    while i < 200u64 && g.bullets.len() > 0u64 && g.phase == PHASE_PLAYING {
         g.tick()
         i += 1u64
         g.sounds.clear()
         g.fx.clear()
         if g.subphase != SUB_FLIGHT && g.subphase != SUB_AIM { break }
     }
-    // 6.4s / 0.02 = 320 ticks (plus settle)
-    assert i >= 315u64 && i <= 330u64
+    assert i >= 40u64 && i <= 65u64
     assert g.bullets.len() == 0u64
+
+    // Slow in-bounds citation still respects TTL 6.4s cleanly
+    let g2 = tk_arena(116u64)
+    tk_only_shooter(mut g2)
+    g2.bullets = []
+    let cbid = spawn_projectile_body(mut g2, BK_CITATION, 0.0, 10.0, 1.0, 0.0, 0i64, 0.0)
+    let _ = g2.new_bullet(BK_CITATION, cbid, 0u64, 0u64, 3u64, false, true, 1.0)
+    g2.subphase = SUB_FLIGHT
+    let i2 = 0u64
+    while i2 < 400u64 && g2.bullets.len() > 0u64 && g2.phase == PHASE_PLAYING {
+        g2.tick()
+        i2 += 1u64
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    assert i2 >= 315u64 && i2 <= 330u64
+    assert g2.bullets.len() == 0u64
 }
 
-test "weapon skyrocket straight 42 units then loops, three taps straighten and halve speed" {
+test "weapon skyrocket straight leg then tight spin until tap, taps relaunch at full speed" {
     let g = tk_arena(17u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, -40.0, -20.0)
@@ -199,35 +252,58 @@ test "weapon skyrocket straight 42 units then loops, three taps straighten and h
     assert fired
     let b0 = g.world.get(g.bullets[0].bid)
     assert (b0.vx - 50.0).abs() < 0.01 && b0.vy.abs() < 0.01
-    // after 0.5s still straight (25 units < 42)
-    for _ in 0..25 { g.tick() }
+    // During initial straight flight (< 32 units), trigger is not active yet
+    for _ in 0..15 { g.tick() }
+    assert g.bullets[0].state == 0u64
+    assert g.actionable_bullet() < 0
+    assert !g.trigger_active()
     let head1 = g.bullets[0].heading
     assert head1.abs() < 0.01
-    // after 1.2s total, looping: heading turned
-    for _ in 0..35 { g.tick() }
+    // After 0.8s total (40u > 32u), enters tight spin state == 1 and trigger becomes ready
+    for _ in 0..25 { g.tick() }
+    assert g.bullets[0].state == 1u64
+    assert g.actionable_bullet() == 0
     let head2 = g.bullets[0].heading
-    assert (head2 - 0.0).abs() > 20.0
-    // speed stays 50 in loop
+    assert (head2 - 0.0).abs() > 15.0
+    // Tight spin slows translation speed so rocket spins visibly in a small circle
     let bLoop = g.world.get(g.bullets[0].bid)
-    let sp = (bLoop.vx * bLoop.vx + bLoop.vy * bLoop.vy).sqrt()
-    assert (sp - 50.0).abs() < 0.1
-    // tap 1: speed 25, heading frozen for 0.6s
+    let spLoop = (bLoop.vx * bLoop.vx + bLoop.vy * bLoop.vy).sqrt()
+    let expectedLoopSp = 50.0 * SKYROCKET_LOOP_SPEED_FACTOR
+    assert (spLoop - expectedLoopSp).abs() < 0.5
+    // Tap 1: launches STRAIGHT in current facing direction at FULL speed (50 u/s)
+    let hTap1 = g.bullets[0].heading
     assert g.trigger_active()
+    assert g.bullets[0].state == 0u64
+    assert g.actionable_bullet() < 0
     for _ in 0..10 { g.tick() }
+    assert g.bullets.len() == 1u64
     let bb1 = g.world.get(g.bullets[0].bid)
     let sp1 = (bb1.vx * bb1.vx + bb1.vy * bb1.vy).sqrt()
-    assert (sp1 - 25.0).abs() < 0.5
-    let hAfterTap = g.bullets[0].heading
-    for _ in 0..10 { g.tick() }
-    assert (g.bullets[0].heading - hAfterTap).abs() < 0.5
-    // tap 2 and 3 allowed, 4th rejected
+    assert (sp1 - 50.0).abs() < 0.5
+    assert (g.bullets[0].heading - hTap1).abs() < 0.5
+    // Keep rocket in bounds and wait until it loops again for tap 2 and tap 3
+    let wb1 = g.world.find(g.bullets[0].bid).to_u64()
+    g.world.bodies[wb1].x = 0.0
+    g.world.bodies[wb1].y = -10.0
+    g.bullets[0].aux = 1.0
+    for _ in 0..5 { g.tick() }
+    assert g.bullets[0].state == 1u64
     assert g.trigger_active()
+    // Tap 3 enters state == 2 (final permanent full-speed straight flight, no 4th tap)
+    let wb2 = g.world.find(g.bullets[0].bid).to_u64()
+    g.world.bodies[wb2].x = 0.0
+    g.world.bodies[wb2].y = -10.0
+    g.bullets[0].aux = 1.0
+    for _ in 0..5 { g.tick() }
+    assert g.bullets[0].state == 1u64
     assert g.trigger_active()
+    assert g.bullets[0].state == 2u64
+    assert g.bullets[0].tapsUsed == 3u64
     assert !g.trigger_active()
     let bb3 = g.world.get(g.bullets[0].bid)
     let sp3 = (bb3.vx * bb3.vx + bb3.vy * bb3.vy).sqrt()
-    assert (sp3 - 6.25).abs() < 0.3
-    // TTL explosion
+    assert (sp3 - 50.0).abs() < 0.5
+    // TTL explosion still works cleanly
     g.bullets[0].ttl = 0.01
     let booms = 0u64
     for _ in 0..5 {
@@ -238,6 +314,66 @@ test "weapon skyrocket straight 42 units then loops, three taps straighten and h
     }
     assert booms >= 1u64
     assert g.bullets.len() == 0u64
+}
+
+test "skyrocket aimed steeply upward clamps into visible spin below sky ceiling" {
+    let g = tk_arena(117u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -40.0, -5.0)
+    tk_set_weapon(mut g, 4u64, 0u64)
+    assert g.fire_active(85.0, 1.0)
+    let enteredLoop = false
+    let maxY = -100.0
+    for _ in 0..40 {
+        g.tick()
+        if g.bullets.len() == 0u64 { break }
+        let bb = g.world.get(g.bullets[0].bid)
+        if bb.y > maxY { maxY = bb.y }
+        if g.bullets[0].state == 1u64 { enteredLoop = true }
+    }
+    assert enteredLoop
+    assert maxY < 20.0
+}
+
+test "default aim angles point citation flat and skyrocket low-arc toward enemy" {
+    assert (default_aim_angle(0u64, 3u64) - 10.0).abs() < 0.01
+    assert (default_aim_angle(1u64, 3u64) - 170.0).abs() < 0.01
+    assert (default_aim_angle(0u64, 4u64) - 25.0).abs() < 0.01
+    assert (default_aim_angle(1u64, 4u64) - 155.0).abs() < 0.01
+    assert (default_aim_angle(0u64, 0u64) - 45.0).abs() < 0.01
+    assert (default_aim_angle(1u64, 0u64) - 135.0).abs() < 0.01
+}
+
+test "drone stays upright during patrol and untapped triples main damages block" {
+    let g = tk_arena(118u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, 40.0, -34.0)
+    tk_set_weapon(mut g, 8u64, 0u64)
+    assert g.fire_active(135.0, 0.5)
+    for _ in 0..60 {
+        g.tick()
+        g.sounds.clear()
+        g.fx.clear()
+    }
+    assert g.bullets.len() == 1u64
+    let db = g.world.get(g.bullets[0].bid)
+    assert db.angle.abs() < 0.001
+
+    // Untapped triples main deals 225 direct impact damage to a granite block
+    let g2 = tk_arena(119u64)
+    tk_only_shooter(mut g2)
+    tk_move_char(mut g2, 0u64, 0u64, -30.0, -36.0)
+    let gid = g2.world.spawn(tk_static_block(-10.0, -34.0, 4.0, 10.0, 7u64))
+    tk_set_weapon(mut g2, 5u64, 0u64)
+    assert g2.fire_active(15.0, 0.7)
+    for _ in 0..80 {
+        g2.tick()
+        g2.sounds.clear()
+        g2.fx.clear()
+    }
+    let gb = g2.world.get(gid)
+    assert gb.alive
+    assert (gb.hp - (5000000.0 - 225.0)).abs() < 0.001
 }
 
 test "weapon triples tap splits into 3 or 5 droplets and minis explode" {
@@ -417,16 +553,16 @@ test "boost variants: flamingo mini blasts, drone eight drops, boosted boulder s
     tk_move_char(mut g, 0u64, 0u64, -25.0, -40.0)
     g.teams[0].boost = true
     assert g.fire_active(25.0, 0.25)
-    let sawMini = false
+    let sawBoostedBounce = false
     let i = 0u64
     while i < 600u64 && g.subphase == SUB_FLIGHT && g.phase == PHASE_PLAYING {
         g.tick()
         i += 1u64
-        for f in g.fx { if f.kind == 1u64 && f.radius == 5.0 { sawMini = true } }
+        for f in g.fx { if f.kind == 1u64 && f.radius == 7.0 { sawBoostedBounce = true } }
         g.sounds.clear()
         g.fx.clear()
     }
-    assert sawMini
+    assert sawBoostedBounce
     // boosted drone: 8 drops
     let g2 = tk_arena(27u64)
     tk_only_shooter(mut g2)

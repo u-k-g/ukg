@@ -17,6 +17,7 @@ import { fixtureScreenMessages, fixtureSnapshot, fixtureTick } from "./fixtures"
 import { BLOOD_COLORS, BLOOD_FONTS, applyForcedBlood, bloodRemapTeamText } from "./blood-core";
 import {
   clamp,
+  clearTextMeasureCache,
   fillCircle,
   fillEllipse,
   fillPoly,
@@ -26,6 +27,7 @@ import {
 } from "./render/common";
 import {
   activeGhostTeam,
+  clearWorldCaches,
   drawScenery,
   drawGround,
   drawBodies,
@@ -40,6 +42,11 @@ import {
 } from "./render/bullets";
 import { FxSystem } from "./render/fx";
 import { drawHud, drawAimAndTraj, drawWorldPrompts, type LocalDrag } from "./render/hud";
+import {
+  createWeaponCalloutState,
+  stepWeaponCallout,
+  type WeaponCalloutFrame,
+} from "./render/weapon-callout";
 import { applyGlitchSlices, paintAllBloodDrops } from "./render/blood";
 import { drawQrToCanvas } from "./qr";
 import { AimThrottle, angleDelta, computeAim } from "./aim-core";
@@ -149,6 +156,13 @@ let endOverlayKey = "";
 let menuOpen = false;
 let debugGroundY = 0;
 let debugHorizonY = 0;
+const weaponCalloutState = createWeaponCalloutState();
+let lastWeaponCallout: WeaponCalloutFrame = {
+  visible: false,
+  alpha: 0,
+  elapsed: 0,
+  weaponName: "",
+};
 let bulletRecords: BulletRec[] = [];
 let fixtureTickIndex = 0;
 
@@ -235,7 +249,11 @@ if (hostSession && typeof window !== "undefined") {
     snap: () => snap,
     lobby: () => lobby,
     send: (msg: Record<string, unknown>) => hostSession.sendLocal(msg),
-    screenDebug: () => ({ groundY: debugGroundY, horizonY: debugHorizonY }),
+    screenDebug: () => ({
+      groundY: debugGroundY,
+      horizonY: debugHorizonY,
+      weaponCallout: { ...lastWeaponCallout },
+    }),
     takeOver: () => hostSession.takeOver(),
     isReplaced: () => hostSession.isReplaced(),
     session: hostSession,
@@ -243,34 +261,58 @@ if (hostSession && typeof window !== "undefined") {
 }
 
 let lastNetStatusMs = 0;
+let lastNetStatusText = "";
+let cachedNetStatusEl: HTMLElement | null | undefined;
+let prevBloodBody: boolean | null = null;
+let prevStatusKey = "";
+let prevInGame: boolean | null = null;
+let prevLobbyHidden: boolean | null = null;
+let prevEndHidden: boolean | null = null;
+let prevPauseBtnHidden: boolean | null = null;
+let prevPauseBtnPressed: string | null = null;
+let prevPauseOverlayHidden: boolean | null = null;
+let lastBoundsBodiesRef: unknown = null;
+let cachedBounds = FALLBACK_BOUNDS;
+let cachedCanvasRect: DOMRect | null = null;
+
+function invalidateCanvasRect(): void {
+  cachedCanvasRect = null;
+}
 
 function updateNetStatus(): void {
   if (typeof document === "undefined") return;
-  const el = document.getElementById("net-status");
+  if (cachedNetStatusEl === undefined || (cachedNetStatusEl && !cachedNetStatusEl.isConnected)) {
+    cachedNetStatusEl = document.getElementById("net-status");
+  }
+  const el = cachedNetStatusEl;
   if (!el) return;
-  if (!hostSession) {
-    el.textContent = "";
-    return;
+  let nextText = "";
+  if (hostSession) {
+    const stats = hostSession.getLinkStats();
+    const total = stats.p2pCount + stats.wsCount;
+    if (total > 0) {
+      const parts: string[] = [];
+      if (stats.p2pCount > 0) {
+        parts.push(`${stats.p2pCount} ${stats.p2pCount === 1 ? "phone" : "phones"} on P2P`);
+      }
+      if (stats.wsCount > 0) parts.push(`${stats.wsCount} on Cloud`);
+      nextText = parts.join(" · ");
+    }
   }
-  const stats = hostSession.getLinkStats();
-  const total = stats.p2pCount + stats.wsCount;
-  if (total === 0) {
-    el.textContent = "";
-    return;
+  if (nextText !== lastNetStatusText) {
+    lastNetStatusText = nextText;
+    el.textContent = nextText;
   }
-  const parts: string[] = [];
-  if (stats.p2pCount > 0) {
-    parts.push(`${stats.p2pCount} ${stats.p2pCount === 1 ? "phone" : "phones"} on P2P`);
-  }
-  if (stats.wsCount > 0) parts.push(`${stats.wsCount} on Cloud`);
-  el.textContent = parts.join(" · ");
 }
 
 function syncBloodMode(): void {
   const next = forcedBlood || Boolean(lobby?.bloodMode);
   bloodMode = next;
   fx.blood = next;
-  document.body.classList.toggle("blood-mode", next);
+  if (prevBloodBody !== next) {
+    prevBloodBody = next;
+    document.body.classList.toggle("blood-mode", next);
+  }
   if (!next) {
     glitchTimer = 0;
     bloodRipples = [];
@@ -328,6 +370,8 @@ function triggerGlitch(strength = 1): void {
 }
 
 function handleStatus(status: ConnStatus): void {
+  if (status === prevStatusKey) return;
+  prevStatusKey = status;
   if (status === "fixture") {
     connPill.classList.add("hidden");
     fixtureBadge.classList.remove("hidden");
@@ -387,6 +431,7 @@ function startFixtureLoop(): void {
 
 function applySnapshot(msg: SnapshotMsg): void {
   snap = msg;
+  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, snap, 0);
   fx.blood = bloodMode;
   const now = performance.now();
   const events = msg.fx ?? [];
@@ -525,14 +570,24 @@ function updatePauseUi(): void {
   const inGame = gameInProgress();
   const paused = isPausedNow();
   if (pauseBtn) {
-    const showPause = !fixtureName && Boolean(snap) && inGame && !paused;
-    pauseBtn.classList.toggle("hidden", !showPause);
-    pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+    const hidePause = !(!fixtureName && Boolean(snap) && inGame && !paused);
+    if (prevPauseBtnHidden !== hidePause) {
+      prevPauseBtnHidden = hidePause;
+      pauseBtn.classList.toggle("hidden", hidePause);
+    }
+    const pressed = paused ? "true" : "false";
+    if (prevPauseBtnPressed !== pressed) {
+      prevPauseBtnPressed = pressed;
+      pauseBtn.setAttribute("aria-pressed", pressed);
+    }
   }
   if (pauseOverlay) {
-    const showOverlay = paused && inGame;
-    pauseOverlay.classList.toggle("hidden", !showOverlay);
-    pauseOverlay.setAttribute("aria-hidden", showOverlay ? "false" : "true");
+    const hideOverlay = !(paused && inGame);
+    if (prevPauseOverlayHidden !== hideOverlay) {
+      prevPauseOverlayHidden = hideOverlay;
+      pauseOverlay.classList.toggle("hidden", hideOverlay);
+      pauseOverlay.setAttribute("aria-hidden", hideOverlay ? "true" : "false");
+    }
   }
 }
 
@@ -540,7 +595,10 @@ function updateOverlays(): void {
   const inGame = lobby
     ? lobby.phase !== "lobby" && lobby.phase !== "matchEnd"
     : Boolean(snap && snap.phase !== "roundEnd" && snap.phase !== "matchEnd");
-  document.body.classList.toggle("in-game", inGame);
+  if (prevInGame !== inGame) {
+    prevInGame = inGame;
+    document.body.classList.toggle("in-game", inGame);
+  }
   let mode: "none" | "lobby" | "end" = "none";
   let endKind: "roundEnd" | "matchEnd" = "roundEnd";
   if (lobby) {
@@ -560,8 +618,16 @@ function updateOverlays(): void {
     }
   }
   if (menuOpen && mode !== "lobby") closeMenu();
-  lobbyOverlay.classList.toggle("hidden", mode !== "lobby");
-  endOverlay.classList.toggle("hidden", mode !== "end");
+  const hideLobby = mode !== "lobby";
+  if (prevLobbyHidden !== hideLobby) {
+    prevLobbyHidden = hideLobby;
+    lobbyOverlay.classList.toggle("hidden", hideLobby);
+  }
+  const hideEnd = mode !== "end";
+  if (prevEndHidden !== hideEnd) {
+    prevEndHidden = hideEnd;
+    endOverlay.classList.toggle("hidden", hideEnd);
+  }
   if (mode === "lobby" && lobby) {
     const key = JSON.stringify([
       lobby.phase,
@@ -796,21 +862,24 @@ window.addEventListener("keydown", unlockAudio, { capture: true });
 
 // ---------- Local keyboard & mouse controls ----------
 
-const screenAimThrottle = new AimThrottle((u) => {
-  net.send({
-    t: "aim",
-    distance: u.distance,
-    degree: u.degree,
-    cancelled: u.cancelled,
-    touch: u.touch,
-    fromScreen: true,
-  });
-});
+const screenAimThrottle = new AimThrottle(
+  (u) => {
+    net.send({
+      t: "aim",
+      distance: u.distance,
+      degree: u.degree,
+      cancelled: u.cancelled,
+      touch: u.touch,
+      fromScreen: true,
+    });
+  },
+  { minIntervalMs: 16 },
+);
 
 let activePointerId: number | null = null;
 
 function canvasPoint(ev: PointerEvent): { x: number; y: number } {
-  const rect = canvas.getBoundingClientRect();
+  const rect = cachedCanvasRect ?? (cachedCanvasRect = canvas.getBoundingClientRect());
   return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
 }
 
@@ -845,6 +914,7 @@ canvas.addEventListener("pointerdown", (ev) => {
     net.send({ t: "trigger" });
     return;
   }
+  if (activePointerId !== null) return;
   if (!canLocalAim()) return;
   ev.preventDefault();
   const p = canvasPoint(ev);
@@ -863,7 +933,9 @@ canvas.addEventListener("pointermove", (ev) => {
   ev.preventDefault();
   const p = canvasPoint(ev);
   const aim = computeAim(localDrag.x0, localDrag.y0, p.x, p.y, true);
-  localDrag = { ...localDrag, x1: p.x, y1: p.y, cancelled: aim.cancelled };
+  localDrag.x1 = p.x;
+  localDrag.y1 = p.y;
+  localDrag.cancelled = aim.cancelled;
   screenAimThrottle.pointerMove(p.x, p.y, true);
 });
 
@@ -883,6 +955,7 @@ function finishLocalAim(ev: PointerEvent, cancelled: boolean): void {
 
 canvas.addEventListener("pointerup", (ev) => finishLocalAim(ev, false));
 canvas.addEventListener("pointercancel", (ev) => finishLocalAim(ev, true));
+canvas.addEventListener("lostpointercapture", (ev) => finishLocalAim(ev, true));
 canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
 window.addEventListener("keydown", (ev) => {
@@ -916,9 +989,9 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
-window.addEventListener("resize", () => {
-  // Canvas is resized each frame; nothing else needed.
-});
+window.addEventListener("resize", invalidateCanvasRect);
+window.addEventListener("orientationchange", invalidateCanvasRect);
+window.addEventListener("scroll", invalidateCanvasRect, { passive: true });
 
 // ---------- Canvas rendering ----------
 
@@ -1276,6 +1349,7 @@ function resizeCanvas(): { cssW: number; cssH: number } {
   if (canvas.width !== pw || canvas.height !== ph) {
     canvas.width = pw;
     canvas.height = ph;
+    cachedCanvasRect = null;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { cssW, cssH };
@@ -1303,7 +1377,15 @@ function renderFrame(nowMs: number, dt: number): void {
   const shakeY = Math.cos(time * 55) * shake * 8 * shakeScale;
   const previewActive = Boolean(lobby && lobby.phase === "lobby" && lobby.previewSlot);
   const lobbyOnly = Boolean(lobby && lobby.phase === "lobby" && !previewActive);
-  const bounds = previewActive ? FALLBACK_BOUNDS : boundsFromSnapshotBodies(snap?.bodies);
+  let bounds = FALLBACK_BOUNDS;
+  if (!previewActive) {
+    const snapBodies = snap?.bodies;
+    if (snapBodies !== lastBoundsBodiesRef) {
+      lastBoundsBodiesRef = snapBodies;
+      cachedBounds = boundsFromSnapshotBodies(snapBodies);
+    }
+    bounds = cachedBounds;
+  }
   const t = makeSceneTransform(
     cssW,
     cssH,
@@ -1315,13 +1397,15 @@ function renderFrame(nowMs: number, dt: number): void {
     },
     bounds,
   );
+  // Report the unshaken anchored ground baseline for camera-stability tests.
+  const anchoredHorizonY = t.sy(GROUND_Y);
+  debugGroundY = anchoredHorizonY;
+  debugHorizonY = anchoredHorizonY;
   t.ox += shakeX;
   t.oy += shakeY;
   // The ground line is anchored to the global fit baseline in every camera
   // mode; scenery/background follow it directly (never separately clamped).
   const horizonY = t.sy(GROUND_Y);
-  debugGroundY = horizonY;
-  debugHorizonY = horizonY;
   const flipped = Boolean(snap?.sidesFlipped);
   let ripples: BloodRipple[] | undefined;
   if (blood && bloodRipples.length > 0) {
@@ -1355,8 +1439,8 @@ function renderFrame(nowMs: number, dt: number): void {
     drawAimAndTraj(ctx, t, snap, time, localDrag, blood, cssW);
     drawSceneBullets(ctx, t, nowMs, time);
     fx.draw(ctx, t);
-    drawWorldPrompts(ctx, t, snap, time, blood);
-    drawHud(ctx, cssW, cssH, snap, time, blood);
+    drawWorldPrompts(ctx, t, snap, time, blood, cssW, cssH);
+    drawHud(ctx, cssW, cssH, snap, time, blood, lastWeaponCallout.alpha);
   } else {
     fx.draw(ctx, t);
   }
@@ -1382,21 +1466,36 @@ function renderFrame(nowMs: number, dt: number): void {
 }
 
 function frame(nowMs: number): void {
-  const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameTs) / 1000));
+  const rawDt = Math.max(0.001, (nowMs - lastFrameTs) / 1000);
+  const dt = Math.min(0.05, rawDt);
   lastFrameTs = nowMs;
   time += dt;
   fx.update(dt);
+  if (localDrag !== null && !canLocalAim()) {
+    screenAimThrottle.pointerCancel(localDrag.x1, localDrag.y1);
+    localDrag = null;
+    activePointerId = null;
+  }
+  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, snap, Math.min(0.5, rawDt));
   if (glitchTimer > 0) glitchTimer = Math.max(0, glitchTimer - dt);
   if (bloodRipples.length > 0) {
     for (let i = bloodRipples.length - 1; i >= 0; i--) {
       bloodRipples[i]!.life -= dt;
-      if (bloodRipples[i]!.life <= 0) bloodRipples.splice(i, 1);
+      if (bloodRipples[i]!.life <= 0) {
+        const last = bloodRipples.length - 1;
+        if (i !== last) bloodRipples[i] = bloodRipples[last]!;
+        bloodRipples.pop();
+      }
     }
   }
   if (tapRipples.length > 0) {
     for (let i = tapRipples.length - 1; i >= 0; i--) {
       tapRipples[i]!.life -= dt;
-      if (tapRipples[i]!.life <= 0) tapRipples.splice(i, 1);
+      if (tapRipples[i]!.life <= 0) {
+        const last = tapRipples.length - 1;
+        if (i !== last) tapRipples[i] = tapRipples[last]!;
+        tapRipples.pop();
+      }
     }
   }
   if (hostSession && nowMs - lastNetStatusMs >= 500) {
@@ -1416,6 +1515,8 @@ if (typeof document !== "undefined" && "fonts" in document) {
     void document.fonts.load('20px "HoaMono"');
     void document.fonts.load('700 20px "HoaMono"');
     void document.fonts.ready.then(() => {
+      clearTextMeasureCache();
+      clearWorldCaches();
       try {
         paintAllBloodDrops(lobbyOverlay);
       } catch {

@@ -47,6 +47,7 @@
 
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -55,10 +56,12 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #9fdcf7;
   color: var(--ink);
   font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   user-select: none;
 }
 

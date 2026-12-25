@@ -23,6 +23,7 @@ import {
   fillEllipse,
   fillPoly,
   fillRoundRect,
+  measureTextWidth,
   rgba,
   strokeLine,
   type ViewTransform,
@@ -30,7 +31,7 @@ import {
 import { drawGlow, drawHalftoneOrb, drawRoughEdge, drawStamp, getGlowSprite } from "./blood";
 import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
 import type { LocalDrag } from "./hud";
-import { compactHudLayout, isCompactHudWidth } from "./hud-layout";
+import { compactHudLayout, hudTopInset, isCompactHudWidth } from "./hud-layout";
 import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
 
 type Ctx = CanvasRenderingContext2D;
@@ -85,11 +86,22 @@ function glowText(
   glowColor: string,
   blur: number,
 ): void {
+  // Crisp layered alpha-stroke phosphor glow (zero ctx.shadowBlur GPU pass, warm: 0).
   ctx.save();
   ctx.font = font;
+  if (blur > 0.5) {
+    const outerW = Math.max(2, Math.min(10, blur * 0.45));
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = glowColor;
+    ctx.globalAlpha = 0.22;
+    ctx.lineWidth = outerW;
+    ctx.strokeText(text, x, y);
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = outerW * 0.48;
+    ctx.strokeText(text, x, y);
+    ctx.globalAlpha = 1;
+  }
   ctx.fillStyle = color;
-  ctx.shadowColor = glowColor;
-  ctx.shadowBlur = blur;
   ctx.fillText(text, x, y);
   ctx.restore();
 }
@@ -104,8 +116,7 @@ function stampedLabel(
   h: number,
   seed: number,
 ): void {
-  ctx.font = font;
-  const tw = ctx.measureText(text).width;
+  const tw = measureTextWidth(ctx, font, text);
   const bw = tw + padX * 2;
   drawStamp(ctx, cx - bw / 2, cy - h / 2, bw, h, BLOOD_COLORS.red, seed, 2);
   ctx.save();
@@ -123,9 +134,10 @@ export function drawBloodHud(
   h: number,
   snap: SnapshotMsg,
   time: number,
+  weaponCalloutAlpha = 1,
 ): void {
   if (isCompactHudWidth(w)) {
-    drawCompactBloodHud(ctx, w, h, snap, time);
+    drawCompactBloodHud(ctx, w, h, snap, time, weaponCalloutAlpha);
     return;
   }
   const k = clamp(Math.min(w / 1920, h / 1080), 0.58, 1.3);
@@ -220,15 +232,20 @@ export function drawBloodHud(
     ctx.textAlign = left ? "left" : "right";
     ctx.font = `${Math.round(29 * k)}px ${BLOOD_FONTS.display}`;
     ctx.fillStyle = teamColor;
-    ctx.fillText(bloodTeamName(team).toUpperCase(), labelX, badgeY - 12 * k);
+    ctx.fillText(bloodTeamName(team).toUpperCase(), labelX, badgeY - 15 * k);
     const aliveCount = chars.filter((c) => c.alive).length;
     ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
     ctx.fillStyle = team === 0 ? "#cfc9c4" : "#ff8f9c";
-    ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 17 * k);
+    ctx.fillText(`${aliveCount} STANDING`, labelX, badgeY + 9 * k);
 
+    const badgeStart = 166 * k;
+    const badgeStep = Math.min(
+      70 * k,
+      Math.max(badgeR * 2 + 2 * k, (inner - badgeStart - badgeR - 8 * k) / 5),
+    );
     for (let j = 0; j < 6; j++) {
       const c = chars[j];
-      const bx = left ? 150 * k + j * 70 * k : w - 150 * k - j * 70 * k;
+      const bx = left ? badgeStart + j * badgeStep : w - badgeStart - j * badgeStep;
       const by = badgeY;
       if (!c) {
         ctx.beginPath();
@@ -281,13 +298,13 @@ export function drawBloodHud(
     // Active player nickname pill near the inner end of the ribbon.
     if (team === activeTeam && snap.activePlayerName) {
       const name = String(snap.activePlayerName).toUpperCase().slice(0, 14);
-      ctx.font = `${Math.round(20 * k)}px ${BLOOD_FONTS.display}`;
-      const tw = ctx.measureText(name).width;
+      const nameFont = `${Math.round(20 * k)}px ${BLOOD_FONTS.display}`;
+      const tw = measureTextWidth(ctx, nameFont, name);
       const pillW = Math.max(82 * k, tw + 32 * k);
       const pillH = 32 * k;
       const pillX = left ? inner - 40 * k - pillW : w - inner + 40 * k;
       const pillY = ribbonTop + 48 * k;
-      const badgeEdge = 150 * k + 5 * 70 * k + badgeR;
+      const badgeEdge = badgeStart + 5 * badgeStep + badgeR;
       const pillFits = left ? pillX >= badgeEdge + 4 * k : pillX + pillW <= w - badgeEdge - 4 * k;
       if (pillFits) {
         fillRoundRect(ctx, pillX + 2 * k, pillY + 3 * k, pillW, pillH, 6 * k, "rgba(0,0,0,0.4)");
@@ -420,9 +437,12 @@ export function drawBloodHud(
 
   const isEndPhase = snap.phase === "roundEnd" || snap.phase === "matchEnd";
 
-  // ---------- Picture-in-Picture shooter cam ----------
-  if (!isEndPhase && snap.cam?.pip) {
+  // ---------- Picture-in-Picture shooter cam (auto-hides after 5s) ----------
+  if (!isEndPhase && snap.cam?.pip && weaponCalloutAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha *= clamp(weaponCalloutAlpha, 0, 1);
     drawBloodPip(ctx, w, h, k, snap, time, activeTeam, flipped);
+    ctx.restore();
   }
 
   // ---------- Banners / tutorial / countdown / prompts ----------
@@ -467,8 +487,7 @@ export function drawBloodHud(
     const pulse = 1 + Math.sin(time * 9) * 0.025;
     const text = "TAP!";
     const font = `${Math.round(27 * k)}px ${BLOOD_FONTS.display}`;
-    ctx.font = font;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, font, text);
     const bw = tw + 64 * k;
     const bh = 48 * k;
     const bx = cx - bw / 2;
@@ -486,8 +505,8 @@ export function drawBloodHud(
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
     const text = "PULL BACK";
-    ctx.font = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
-    const tw = ctx.measureText(text).width;
+    const pullFont = `700 ${Math.round(12 * k)}px ${BLOOD_FONTS.mono}`;
+    const tw = measureTextWidth(ctx, pullFont, text);
     fillRoundRect(ctx, cx - tw / 2 - 18 * k, h - 39 * k, tw + 36 * k, 25 * k, 4 * k, "#0e0e0e");
     ctx.strokeStyle = rgba(activeColor, 0.65);
     ctx.lineWidth = 1.2 * k;
@@ -540,12 +559,10 @@ function drawBloodBanner(
     ? `${Math.round(54 * k)}px ${BLOOD_FONTS.serif}`
     : `${Math.round(42 * k)}px ${BLOOD_FONTS.display}`;
   const subFont = `700 ${Math.round(16 * k)}px ${BLOOD_FONTS.mono}`;
-  ctx.font = titleFont;
-  const tw = ctx.measureText(title).width;
+  const tw = measureTextWidth(ctx, titleFont, title);
   let sw = 0;
   if (sub) {
-    ctx.font = subFont;
-    sw = ctx.measureText(sub).width;
+    sw = measureTextWidth(ctx, subFont, sub);
   }
   const bw = Math.max(340 * k, Math.max(tw, sw) + 104 * k);
   const bh = sub ? 116 * k : 86 * k;
@@ -654,15 +671,13 @@ function drawBloodCountdown(ctx: Ctx, w: number, h: number, k: number, snap: Sna
   ctx.save();
   ctx.translate(cx, cy + 38 * k);
   ctx.scale(pop, pop);
-  ctx.font = `${Math.round(182 * k)}px ${BLOOD_FONTS.serif}`;
+  const numFont = `${Math.round(182 * k)}px ${BLOOD_FONTS.serif}`;
+  ctx.font = numFont;
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#2a080e";
   ctx.lineWidth = 10 * k;
   ctx.strokeText(String(num), 0, 0);
-  ctx.shadowColor = "rgba(255,32,56,0.9)";
-  ctx.shadowBlur = 32 * k;
-  ctx.fillStyle = BLOOD_COLORS.redBright;
-  ctx.fillText(String(num), 0, 0);
+  glowText(ctx, String(num), 0, 0, numFont, BLOOD_COLORS.redBright, "rgba(255,32,56,0.9)", 32 * k);
   ctx.restore();
   ctx.restore();
 }
@@ -677,9 +692,9 @@ function drawBloodPip(
   activeTeam: number,
   flipped: boolean,
 ): void {
-  const width = clamp(w * 0.175, 230, 400);
+  const width = clamp(Math.min(w * 0.175, h * 0.44), 148, 400);
   const height = Math.round(width * 0.6);
-  const signH = Math.round(40 * k);
+  const signH = Math.round(clamp(width * 0.16, 22, 42));
   const accent = bloodTeamColor(activeTeam);
   const left = teamSideLeft(activeTeam, flipped);
   const x = left ? 22 * k : w - width - 22 * k;
@@ -824,8 +839,8 @@ function drawBloodPip(
   const name = String(snap.activePlayerName ?? "PLAYER")
     .toUpperCase()
     .slice(0, 12);
-  ctx.font = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
-  const nw = ctx.measureText(name).width + 24 * k;
+  const nameFont = `700 ${Math.round(12.5 * k)}px ${BLOOD_FONTS.mono}`;
+  const nw = measureTextWidth(ctx, nameFont, name) + 24 * k;
   fillRoundRect(ctx, x + 10 * k, y + 10 * k, nw, 26 * k, 4 * k, "#0c0c0c");
   ctx.strokeStyle = accent;
   ctx.lineWidth = 1.4 * k;
@@ -844,10 +859,10 @@ function drawBloodPip(
   drawStamp(ctx, sx, sy, sw, signH, accent, 51, 2.6);
   const wname = String(snap.weaponName ?? "").toUpperCase();
   let fontSize = Math.round(23 * k);
-  ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
-  while (ctx.measureText(wname).width > sw - 34 * k && fontSize > 11) {
+  let wFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+  while (measureTextWidth(ctx, wFont, wname) > sw - 34 * k && fontSize > 11) {
     fontSize -= 1;
-    ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+    wFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -957,12 +972,46 @@ function drawCompactBloodTutorial(
   ctx.fillText(text, w / 2, by + 37, bw - 24);
 }
 
+function drawCompactBloodWeaponCallout(
+  ctx: Ctx,
+  w: number,
+  topY: number,
+  weaponName: string,
+  activeTeam: number,
+  alpha: number,
+): void {
+  const label = weaponName.toUpperCase();
+  if (!label || alpha <= 0.01) return;
+  const accent = bloodTeamColor(activeTeam);
+  ctx.save();
+  ctx.globalAlpha *= clamp(alpha, 0, 1);
+  let fontSize = 13;
+  let calloutFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+  const maxW = Math.max(120, w - 44);
+  while (fontSize > 9 && measureTextWidth(ctx, calloutFont, label) > maxW - 24) {
+    fontSize -= 1;
+    calloutFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+  }
+  const tw = measureTextWidth(ctx, calloutFont, label);
+  const bw = Math.min(maxW, Math.max(124, tw + 26));
+  const bh = 28;
+  const bx = (w - bw) / 2;
+  fillRoundRect(ctx, bx + 2, topY + 3, bw, bh, 4, "rgba(0,0,0,0.45)");
+  drawStamp(ctx, bx, topY, bw, bh, accent, 53, 2.0);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#0a0a0a";
+  ctx.fillText(label, w / 2, topY + bh / 2 + 0.5, bw - 18);
+  ctx.restore();
+}
+
 function drawCompactBloodHud(
   ctx: Ctx,
   w: number,
   h: number,
   snap: SnapshotMsg,
   time: number,
+  weaponCalloutAlpha = 1,
 ): void {
   const L = compactHudLayout(w);
   const ck = L.ck;
@@ -1139,12 +1188,12 @@ function drawCompactBloodHud(
     const maxW = Math.min(L.centerGapW - 2, 112);
     const nameFull = String(snap.activePlayerName).toUpperCase();
     const fontSize = Math.round(clamp(maxW * 0.11, 8.5, 11));
-    ctx.font = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
+    const nameFont = `700 ${fontSize}px ${BLOOD_FONTS.mono}`;
     let name = nameFull.slice(0, 14);
-    while (name.length > 1 && ctx.measureText(name).width > maxW - 12) {
+    while (name.length > 1 && measureTextWidth(ctx, nameFont, name) > maxW - 12) {
       name = name.slice(0, -1);
     }
-    const tw = ctx.measureText(name).width;
+    const tw = measureTextWidth(ctx, nameFont, name);
     const pillW = Math.max(36, Math.min(maxW, tw + 12));
     const pillH = Math.max(18, Math.round(22 * ck));
     const pillX = cx - pillW / 2;
@@ -1164,6 +1213,7 @@ function drawCompactBloodHud(
   ctx.save();
   ctx.textBaseline = "middle";
   const banner = !isEndPhase ? snap.banner : null;
+  const hasBanner = Boolean(banner && banner.title);
   if (banner && banner.title) {
     drawCompactBloodBanner(
       ctx,
@@ -1173,6 +1223,17 @@ function drawCompactBloodHud(
       bloodRemapTeamText(String(banner.sub ?? "")),
       String(banner.kind ?? "info"),
       activeTeam,
+    );
+  }
+  if (!isEndPhase && snap.phase === "aim" && snap.weaponName && weaponCalloutAlpha > 0.01) {
+    const calloutTop = hasBanner ? L.hudBottom + (banner?.sub ? 98 : 78) : L.hudBottom + 10;
+    drawCompactBloodWeaponCallout(
+      ctx,
+      w,
+      calloutTop,
+      String(snap.weaponName),
+      activeTeam,
+      weaponCalloutAlpha,
     );
   }
   if (!isEndPhase && snap.tutorialTitle) {
@@ -1190,8 +1251,7 @@ function drawCompactBloodHud(
   if (!isEndPhase && snap.triggerHint) {
     const text = "TAP!";
     const pulse = 1 + Math.sin(time * 9) * 0.025;
-    ctx.font = `20px ${BLOOD_FONTS.display}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `20px ${BLOOD_FONTS.display}`, text);
     const bw = tw + 34;
     const bh = 38;
     const bx = cx - bw / 2;
@@ -1209,8 +1269,7 @@ function drawCompactBloodHud(
     ctx.restore();
   } else if (!isEndPhase && snap.phase === "aim" && !snap.paused) {
     const text = "PULL BACK";
-    ctx.font = `700 10px ${BLOOD_FONTS.mono}`;
-    const tw = ctx.measureText(text).width;
+    const tw = measureTextWidth(ctx, `700 10px ${BLOOD_FONTS.mono}`, text);
     const bw = tw + 22;
     const bh = 24;
     fillRoundRect(ctx, cx - bw / 2, h - 116, bw, bh, 3, "#0e0e0e");
@@ -1397,8 +1456,42 @@ export function drawBloodWorldPrompts(
   t: ViewTransform,
   snap: SnapshotMsg,
   time: number,
+  cssW = 0,
+  cssH = 0,
 ): void {
   const scaleK = clamp(t.scale / 14, 0.72, 1.5);
+  if (cssW > 0 && cssH > 0 && Array.isArray(snap.bullets) && snap.bullets.length > 0) {
+    const topEdge = hudTopInset(cssW, cssH) + 8;
+    let shown = 0;
+    for (const row of snap.bullets) {
+      if (shown >= 4 || !Array.isArray(row) || row.length < 3) continue;
+      const sx = t.sx(Number(row[1]));
+      const sy = t.sy(Number(row[2]));
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || sy >= topEdge - 4) continue;
+      const mx = clamp(sx, 20, cssW - 20);
+      const my = topEdge + 6;
+      ctx.save();
+      fillPoly(
+        ctx,
+        [
+          [mx, my - 7],
+          [mx + 8, my + 5],
+          [mx - 8, my + 5],
+        ],
+        BLOOD_COLORS.redBright,
+      );
+      ctx.beginPath();
+      ctx.moveTo(mx, my - 7);
+      ctx.lineTo(mx + 8, my + 5);
+      ctx.lineTo(mx - 8, my + 5);
+      ctx.closePath();
+      ctx.strokeStyle = "#0a0a0a";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+      shown += 1;
+    }
+  }
   const hz = snap.hazardTurns;
   if (hz) {
     const x = t.sx(Number(hz.x));

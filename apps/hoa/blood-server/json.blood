@@ -36,35 +36,65 @@ pub fn JsonBuf.num(mut b: JsonBuf, v: f64, dec: u64) {
         b.s.push("0")
         return
     }
-    let ten: f64 = 10.0
-    let sc: f64 = ten.pow(dec.to_f64())
-    let r = (v * sc).round() / sc
-    if r == 0.0 {
+    let scInt: u64 = match dec {
+        0u64 => 1u64,
+        1u64 => 10u64,
+        2u64 => 100u64,
+        3u64 => 1000u64,
+        4u64 => 10000u64,
+        _ => 1000u64,
+    }
+    let sc: f64 = scInt.to_f64()
+    if dec > 4u64 {
+        let ten: f64 = 10.0
+        sc = ten.pow(dec.to_f64())
+        let r = (v * sc).round() / sc
+        if r == 0.0 || r > 1.0e12 || r < -1.0e12 {
+            b.s.push("0")
+            return
+        }
+        let tmp = ""
+        std.text.push_f64(mut tmp, r, dec.to_u8())
+        let end = tmp.len()
+        while end > 0u64 {
+            let c = tmp.byte(end - 1u64)
+            if c == '0' { end -= 1u64 } else { break }
+        }
+        if end > 0u64 && tmp.byte(end - 1u64) == '.' { end -= 1u64 }
+        if end == 0u64 { b.s.push("0") } else if end < tmp.len() { b.s.push(tmp[0..end]) } else { b.s.push(tmp) }
+        return
+    }
+    if v > 1.0e12 || v < -1.0e12 {
         b.s.push("0")
         return
     }
-    if r > 1.0e12 || r < -1.0e12 {
+    let scaled = (v * sc).round()
+    if scaled == 0.0 {
         b.s.push("0")
         return
     }
-    let tmp = ""
-    std.text.push_f64(mut tmp, r, dec.to_u8())
-    if dec == 0u64 {
-        b.s.push(tmp)
+    let neg = scaled < 0.0
+    let mag = if neg { -scaled } else { scaled }
+    if mag / sc > 1.0e12 {
+        b.s.push("0")
         return
     }
-    let end = tmp.len()
-    while end > 0u64 {
-        let c = tmp.byte(end - 1u64)
-        if c == '0' { end -= 1u64 } else { break }
-    }
-    if end > 0u64 && tmp.byte(end - 1u64) == '.' { end -= 1u64 }
-    if end == 0u64 {
-        b.s.push("0")
-    } else if end < tmp.len() {
-        b.s.push(tmp[0..end])
-    } else {
-        b.s.push(tmp)
+    if neg { b.ch('-') }
+    let iv = mag.to_u64()
+    let whole = iv / scInt
+    std.text.push_u64(mut b.s, whole)
+    if dec == 0u64 { return }
+    let frac = iv % scInt
+    if frac == 0u64 { return }
+    b.ch('.')
+    // Emit fractional digits with leading zeros as needed, trimming trailing zeros.
+    let div = scInt / 10u64
+    let rem = frac
+    while div > 0u64 && rem > 0u64 {
+        let d = (rem / div).to_u8()
+        b.ch(48u8 + d)
+        rem = rem % div
+        div = div / 10u64
     }
 }
 
@@ -290,13 +320,24 @@ priv fn traj_hits_block(g: Game, team: i64, x0: f64, y0: f64, x1: f64, y1: f64) 
     let dx = x1 - x0
     let dy = y1 - y0
     let len = (dx * dx + dy * dy).sqrt()
+    let minX = (if x0 < x1 { x0 } else { x1 }) - 0.02
+    let maxX = (if x0 > x1 { x0 } else { x1 }) + 0.02
+    let minY = (if y0 < y1 { y0 } else { y1 }) - 0.02
+    let maxY = (if y0 > y1 { y0 } else { y1 }) + 0.02
+    let invLen = if len > 1e-9 { 1.0 / len } else { 0.0 }
+    let ux = dx * invLen
+    let uy = dy * invLen
     for i in 0..g.world.bodies.len() {
         let ob = g.world.bodies[i]
         if !ob.alive || ob.sensor { continue }
         if !is_structure_body(ob) { continue }
         if projectile_passes_own_structure(team, ob) { continue }
+        let br = if ob.shape == SHAPE_CIRCLE { ob.w } else { 0.5 * (ob.w + ob.h) }
+        if ob.x + br < minX || ob.x - br > maxX || ob.y + br < minY || ob.y - br > maxY {
+            continue
+        }
         if len > 1e-9 {
-            let t = ray_vs_body(x0, y0, dx / len, dy / len, len, ob)
+            let t = ray_vs_body(x0, y0, ux, uy, len, ob)
             if t >= 0.0 { return true }
         } else if circle_overlaps_body(x1, y1, 0.01, ob) {
             return true
@@ -477,63 +518,89 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.ch('}')
     b.raw(",\"traj\":[")
     if aimVisible {
-        let awd = weapon_def(g.activeWeapon)
-        let abd = bullet_def(awd.bulletKind)
-        let angR = deg_to_rad(g.aimAngle)
-        let dirx = angR.cos()
-        let diry = angR.sin()
-        let team = g.activeTeam.to_i64()
-        let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset, team)
-        let x = lp.0
-        let y = lp.1
-        let spd = weapon_speed(awd, g.aimPower)
-        let vx = dirx * spd
-        let vy = diry * spd
-        let geff = 9.81 * abd.gravityScale
-        let drag = abd.linDrag
-        let n = awd.dots
-        let dtp = awd.predTime / n.to_f64()
-        let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
-        let fullSteps = (dtp / hsub).floor().to_u64()
-        let rem = dtp - fullSteps.to_f64() * hsub
-        let firstDot = true
-        let stopped = false
-        for _ in 1..=n {
-            if stopped { break }
-            let prevX = x
-            let prevY = y
-            for _s in 0..fullSteps {
-                let res = traj_integrate(vx, vy, x, y, hsub, geff, drag)
-                vx = res.0
-                vy = res.1
-                x = res.2
-                y = res.3
+        let seq = g.world.structureSeq
+        let hitCache = g.trajCacheValid
+            && g.trajCacheTeam == g.activeTeam
+            && g.trajCacheChar == g.activeChar
+            && g.trajCacheWeapon == g.activeWeapon
+            && g.trajCacheAimX == aimX
+            && g.trajCacheAimY == aimY
+            && g.trajCacheAngle == g.aimAngle
+            && g.trajCachePower == g.aimPower
+            && g.trajCacheSeq == seq
+        if hitCache {
+            b.raw(g.trajCacheJson)
+        } else {
+            let tb = jb()
+            let awd = weapon_def(g.activeWeapon)
+            let abd = bullet_def(awd.bulletKind)
+            let angR = deg_to_rad(g.aimAngle)
+            let dirx = angR.cos()
+            let diry = angR.sin()
+            let team = g.activeTeam.to_i64()
+            let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset, team)
+            let x = lp.0
+            let y = lp.1
+            let spd = weapon_speed(awd, g.aimPower)
+            let vx = dirx * spd
+            let vy = diry * spd
+            let geff = 9.81 * abd.gravityScale
+            let drag = abd.linDrag
+            let n = awd.dots
+            let dtp = awd.predTime / n.to_f64()
+            let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
+            let fullSteps = (dtp / hsub).floor().to_u64()
+            let rem = dtp - fullSteps.to_f64() * hsub
+            let firstDot = true
+            let stopped = false
+            for _ in 1..=n {
+                if stopped { break }
+                let prevX = x
+                let prevY = y
+                for _s in 0..fullSteps {
+                    let res = traj_integrate(vx, vy, x, y, hsub, geff, drag)
+                    vx = res.0
+                    vy = res.1
+                    x = res.2
+                    y = res.3
+                }
+                if rem > 1e-9 {
+                    let res2 = traj_integrate(vx, vy, x, y, rem, geff, drag)
+                    vx = res2.0
+                    vy = res2.1
+                    x = res2.2
+                    y = res2.3
+                }
+                if y < ROOT_Y || x.abs() > OUT_OF_BOUNDS_X {
+                    stopped = true
+                    break
+                }
+                if traj_hits_block(g, team, prevX, prevY, x, y) {
+                    stopped = true
+                    break
+                }
+                if !firstDot { tb.ch(',') }
+                firstDot = false
+                tb.ch('[')
+                tb.num(x, 3u64)
+                tb.ch(',')
+                tb.num(y, 3u64)
+                tb.ch(']')
             }
-            if rem > 1e-9 {
-                let res2 = traj_integrate(vx, vy, x, y, rem, geff, drag)
-                vx = res2.0
-                vy = res2.1
-                x = res2.2
-                y = res2.3
-            }
-            if y < ROOT_Y || x.abs() > OUT_OF_BOUNDS_X {
-                stopped = true
-                break
-            }
-            if traj_hits_block(g, team, prevX, prevY, x, y) {
-                stopped = true
-                break
-            }
-            if !firstDot { b.ch(',') }
-            firstDot = false
-            b.ch('[')
-            b.num(x, 3u64)
-            b.ch(',')
-            b.num(y, 3u64)
-            b.ch(']')
+            let _ = stopped
+            let _ = firstDot
+            g.trajCacheValid = true
+            g.trajCacheTeam = g.activeTeam
+            g.trajCacheChar = g.activeChar
+            g.trajCacheWeapon = g.activeWeapon
+            g.trajCacheAimX = aimX
+            g.trajCacheAimY = aimY
+            g.trajCacheAngle = g.aimAngle
+            g.trajCachePower = g.aimPower
+            g.trajCacheSeq = seq
+            g.trajCacheJson = tb.s
+            b.raw(g.trajCacheJson)
         }
-        let _ = stopped
-        let _ = firstDot
     }
     b.raw("]")
     // ---- bodies ----

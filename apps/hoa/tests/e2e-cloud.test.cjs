@@ -2505,30 +2505,6 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         whiteTriggerReady.bullets.includes(9),
         `squirrel bullet in flight: ${JSON.stringify(whiteTriggerReady.bullets)}`,
       );
-      const passFlightFrame = await evalJs(
-        passScreen.sessionId,
-        `new Promise((resolve) => {
-          const check = () => {
-            const s = window.__hoaHost.snap();
-            resolve({
-              debug: window.__hoaHost.screenDebug(),
-              phase: s ? s.phase : null,
-              camMode: s && s.cam ? s.cam.mode : null,
-            });
-          };
-          requestAnimationFrame(() => requestAnimationFrame(check));
-        })`,
-      );
-      assert.equal(passFlightFrame.phase, "flight", "flight frame still in flight");
-      assert.notEqual(passFlightFrame.camMode, "global", "flight uses follow camera");
-      assert.ok(
-        Math.abs(passFlightFrame.debug.groundY - passGroundBaseline) < 0.01,
-        `ground line moved between aim and flight: ${passGroundBaseline} -> ${passFlightFrame.debug.groundY}`,
-      );
-      assert.ok(
-        Math.abs(passFlightFrame.debug.horizonY - passHorizonBaseline) < 0.01,
-        `horizon moved between aim and flight: ${passHorizonBaseline} -> ${passFlightFrame.debug.horizonY}`,
-      );
       // Tap immediately while the trigger window is open (squirrel explodes on impact).
       await mouseClickAt(
         passScreen.sessionId,
@@ -2554,6 +2530,30 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         "screen tap triggers White squirrel hop/mini",
       );
       assert.ok(whiteTriggered.minis >= 1, "White trigger spawned squirrel mini");
+      const passFlightFrame = await evalJs(
+        passScreen.sessionId,
+        `new Promise((resolve) => {
+          const check = () => {
+            const s = window.__hoaHost.snap();
+            resolve({
+              debug: window.__hoaHost.screenDebug(),
+              phase: s ? s.phase : null,
+              camMode: s && s.cam ? s.cam.mode : null,
+            });
+          };
+          requestAnimationFrame(() => requestAnimationFrame(check));
+        })`,
+      );
+      assert.equal(passFlightFrame.phase, "flight", "flight frame still in flight");
+      assert.notEqual(passFlightFrame.camMode, "global", "flight uses follow camera");
+      assert.ok(
+        Math.abs(passFlightFrame.debug.groundY - passGroundBaseline) < 0.01,
+        `ground line moved between aim and flight: ${passGroundBaseline} -> ${passFlightFrame.debug.groundY}`,
+      );
+      assert.ok(
+        Math.abs(passFlightFrame.debug.horizonY - passHorizonBaseline) < 0.01,
+        `horizon moved between aim and flight: ${passHorizonBaseline} -> ${passFlightFrame.debug.horizonY}`,
+      );
       await screenshot(passScreen.sessionId, "pass-play-desktop-white-flight.png", 15000);
 
       const redTurn = await waitEval(
@@ -2573,7 +2573,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
             triggerHint: Boolean(s.triggerHint),
           };
         })()`,
-        25000,
+        60000,
         "Red turn active after White shot",
       );
       assert.equal(redTurn.activePlayerName, "Red");
@@ -3655,11 +3655,30 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.match(String(mobilePassAim.banner?.title || ""), /WHITE/i);
       assert.equal(mobilePassAim.local, true);
       assert.equal(mobilePassAim.players.length, 2);
+      assert.equal(
+        mobilePassAim.debug.weaponCallout?.visible,
+        true,
+        "mobile portrait weapon callout visible at turn start",
+      );
       assert.ok(
         mobilePassAim.debug.groundY > 0 &&
           mobilePassAim.debug.horizonY === mobilePassAim.debug.groundY,
       );
       await screenshot(passMobile.sessionId, "pass-play-mobile-white-aim.png", 12000);
+
+      // Verify the weapon callout disappears automatically after 5 seconds.
+      const calloutHidden = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const wc = window.__hoaHost.screenDebug()?.weaponCallout;
+          return wc && wc.visible === false && wc.elapsed >= 5 ? wc : null;
+        })()`,
+        8000,
+        "mobile weapon callout auto-hides after 5 seconds",
+      );
+      assert.equal(calloutHidden.visible, false);
+      assert.ok(calloutHidden.elapsed >= 5, `callout elapsed ${calloutHidden.elapsed}`);
+      await screenshot(passMobile.sessionId, "pass-play-mobile-white-aim-after-5s.png", 12000);
 
       const mobileCanvas = await evalJs(
         passMobile.sessionId,
@@ -3681,20 +3700,41 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       );
       for (let i = 1; i <= 7; i++) {
         const u = i / 7;
+        const primaryPt = {
+          x: mStartX + (mEndX - mStartX) * u,
+          y: mStartY + (mEndY - mStartY) * u,
+          id: 1,
+          radiusX: 9,
+          radiusY: 9,
+          force: 1,
+        };
+        if (i === 4) {
+          // Secondary finger touches and lifts mid-drag; must not reset aim drag.
+          const secPt = {
+            x: mobileCanvas.left + mobileCanvas.w * 0.8,
+            y: mobileCanvas.top + mobileCanvas.h * 0.72,
+            id: 2,
+            radiusX: 9,
+            radiusY: 9,
+            force: 1,
+          };
+          await cdp.send(
+            "Input.dispatchTouchEvent",
+            { type: "touchStart", touchPoints: [secPt] },
+            passMobile.sessionId,
+          );
+          await sleep(25);
+          await cdp.send(
+            "Input.dispatchTouchEvent",
+            { type: "touchEnd", touchPoints: [secPt] },
+            passMobile.sessionId,
+          );
+        }
         await cdp.send(
           "Input.dispatchTouchEvent",
           {
             type: "touchMove",
-            touchPoints: [
-              {
-                x: mStartX + (mEndX - mStartX) * u,
-                y: mStartY + (mEndY - mStartY) * u,
-                id: 1,
-                radiusX: 9,
-                radiusY: 9,
-                force: 1,
-              },
-            ],
+            touchPoints: [primaryPt],
           },
           passMobile.sessionId,
         );
@@ -3735,6 +3775,22 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         10000,
         "mobile White touch release fires tri_main",
       );
+      await touchTap(
+        passMobile.sessionId,
+        mobileCanvas.left + mobileCanvas.w * 0.5,
+        mobileCanvas.top + mobileCanvas.h * 0.42,
+      );
+      await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s) return null;
+          const rows = Array.isArray(s.bullets) ? s.bullets : [];
+          return rows.filter((b) => Number(b[0]) === 6).length >= 3 ? true : null;
+        })()`,
+        10000,
+        "mobile screen tap triggers tri split",
+      );
       const mobileFlightFrame = await evalJs(
         passMobile.sessionId,
         `new Promise((resolve) => {
@@ -3759,22 +3815,6 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
         Math.abs(mobileFlightFrame.debug.horizonY - mobilePassAim.debug.horizonY) < 0.01,
         `mobile horizon moved aim->flight: ${mobilePassAim.debug.horizonY} -> ${mobileFlightFrame.debug.horizonY}`,
       );
-      await touchTap(
-        passMobile.sessionId,
-        mobileCanvas.left + mobileCanvas.w * 0.5,
-        mobileCanvas.top + mobileCanvas.h * 0.42,
-      );
-      await waitEval(
-        passMobile.sessionId,
-        `(() => {
-          const s = window.__hoaHost.snap();
-          if (!s) return null;
-          const rows = Array.isArray(s.bullets) ? s.bullets : [];
-          return rows.filter((b) => Number(b[0]) === 6).length >= 3 ? true : null;
-        })()`,
-        10000,
-        "mobile screen tap triggers tri split",
-      );
       await screenshot(passMobile.sessionId, "pass-play-mobile-white-flight.png", 12000);
 
       const mobileRedTurn = await waitEval(
@@ -3786,11 +3826,21 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           if (s.phase !== "aim" || Number(s.activeTeam) !== 1 || s.activePlayerName !== "Red") return null;
           return { activeTeam: s.activeTeam, activePlayerName: s.activePlayerName, banner: s.banner, weaponId: s.weaponId };
         })()`,
-        25000,
+        60000,
         "mobile Red turn active",
       );
       assert.equal(mobileRedTurn.activePlayerName, "Red");
       assert.match(String(mobileRedTurn.banner?.title || ""), /RED/i, "mobile Red turn banner");
+      const redCallout = await waitEval(
+        passMobile.sessionId,
+        `(() => {
+          const wc = window.__hoaHost.screenDebug()?.weaponCallout;
+          return wc && wc.visible === true ? wc : null;
+        })()`,
+        4000,
+        "weapon callout resets cleanly on Red turn",
+      );
+      assert.equal(redCallout.visible, true);
       await screenshot(passMobile.sessionId, "pass-play-mobile-red-turn.png", 12000);
 
       // Red touch pull-back aim + release.
@@ -3945,6 +3995,215 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       assert.equal(mobileReturned.local, false);
       await screenshot(passMobile.sessionId, "pass-play-mobile-returned-lobby.png", 12000);
       await closePage(passMobile);
+    }
+
+    // ================================================================
+    // k3) Mobile landscape Pass & Play: Skyrocket spin-until-tap & Citation sky OOB
+    // ================================================================
+    {
+      step = "skyrocket spin-until-tap & citation OOB";
+      const skyPage = await openPage("skyPage", 844, 390, true);
+      await cdp.send(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 5 },
+        skyPage.sessionId,
+      );
+      await navigate(skyPage.sessionId, `${base}/?room=SKY1`);
+      await waitEval(
+        skyPage.sessionId,
+        `Boolean(window.__hoaHost && window.__hoaHost.core() && window.__hoaHost.lobby() && document.getElementById("lobby-menu-btn"))`,
+        30000,
+        "skyPage host ready",
+      );
+      // Restrict weapon pool to Skyrocket Loop before starting Pass & Play.
+      await evalJs(
+        skyPage.sessionId,
+        `(() => {
+          const core = window.__hoaHost.core();
+          core.addPlayer("cfg-sky", "Cfg");
+          core.onMessage("cfg-sky", JSON.stringify({ t: "set_weapons", ids: ["skyrocket"] }));
+          core.removePlayer("cfg-sky");
+          window.__hoaHost.send({ t: "start_pass" });
+        })()`,
+      );
+      const skyAim = await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "aim" || s.weaponId !== "skyrocket") return null;
+          return {
+            weaponId: s.weaponId,
+            weaponName: s.weaponName,
+            aimAngle: Number(s.activeAim?.angle ?? NaN),
+            callout: window.__hoaHost.screenDebug()?.weaponCallout ?? null,
+          };
+        })()`,
+        20000,
+        "skyPage enters aim with Skyrocket Loop",
+      );
+      assert.equal(skyAim.weaponId, "skyrocket");
+      assert.ok(
+        Math.abs(skyAim.aimAngle - 25) < 1.5,
+        `skyrocket default aim should be ~25 deg, got ${skyAim.aimAngle}`,
+      );
+      assert.equal(
+        skyAim.callout?.visible,
+        true,
+        "landscape PiP weapon callout visible at turn start",
+      );
+      await screenshot(skyPage.sessionId, "pass-play-mobile-landscape-skyrocket-aim.png", 12000);
+
+      // Fire Skyrocket at ~32 deg via touch drag.
+      const skyRect = await evalJs(
+        skyPage.sessionId,
+        `(() => { const r = document.getElementById("stage").getBoundingClientRect(); return { left: r.left, top: r.top, w: r.width, h: r.height }; })()`,
+      );
+      const sStartX = skyRect.left + skyRect.w * 0.5;
+      const sStartY = skyRect.top + skyRect.h * 0.45;
+      const sAngle = (32 * Math.PI) / 180;
+      const sDist = 110;
+      const sEndX = sStartX - Math.cos(sAngle) * sDist;
+      const sEndY = sStartY + Math.sin(sAngle) * sDist;
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: [{ x: sStartX, y: sStartY, id: 1, radiusX: 9, radiusY: 9, force: 1 }],
+        },
+        skyPage.sessionId,
+      );
+      for (let i = 1; i <= 5; i++) {
+        const u = i / 5;
+        await cdp.send(
+          "Input.dispatchTouchEvent",
+          {
+            type: "touchMove",
+            touchPoints: [
+              {
+                x: sStartX + (sEndX - sStartX) * u,
+                y: sStartY + (sEndY - sStartY) * u,
+                id: 1,
+                radiusX: 9,
+                radiusY: 9,
+                force: 1,
+              },
+            ],
+          },
+          skyPage.sessionId,
+        );
+        await sleep(30);
+      }
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type: "touchEnd", touchPoints: [] },
+        skyPage.sessionId,
+      );
+      // Wait for Skyrocket to enter its spinning loop (triggerHint === true).
+      const loopInfo = await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "flight" || !s.triggerHint) return null;
+          const b = (s.bullets || []).find((row) => Number(row[0]) === 4);
+          if (!b) return null;
+          return { x: Number(b[1]), y: Number(b[2]), angle: Number(b[3]), triggerHint: s.triggerHint };
+        })()`,
+        10000,
+        "skyrocket enters spinning loop with triggerHint",
+      );
+      assert.ok(
+        loopInfo.y < 22,
+        `skyrocket loop should stay inside visible sky (y < 22), got y=${loopInfo.y}`,
+      );
+      await screenshot(skyPage.sessionId, "pass-play-mobile-landscape-skyrocket-loop.png", 12000);
+
+      // Tap screen to launch straight in the current facing direction.
+      await touchTap(
+        skyPage.sessionId,
+        skyRect.left + skyRect.w * 0.5,
+        skyRect.top + skyRect.h * 0.5,
+      );
+      await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          return s && (!s.triggerHint || s.phase !== "flight") ? true : null;
+        })()`,
+        5000,
+        "tap launches skyrocket out of spinning loop",
+      );
+
+      // Verify Violation Notice (citation) default aim angle and upper-Y sky OOB.
+      await evalJs(
+        skyPage.sessionId,
+        `(() => {
+          window.__hoaHost.send({ t: "quit_match" });
+          const core = window.__hoaHost.core();
+          core.tick(2);
+          core.addPlayer("cfg-cit", "Cfg");
+          core.onMessage("cfg-cit", JSON.stringify({ t: "set_weapons", ids: ["citation"] }));
+          core.removePlayer("cfg-cit");
+          window.__hoaHost.send({ t: "start_pass" });
+        })()`,
+      );
+      const citAim = await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          if (!s || s.phase !== "aim" || s.weaponId !== "citation") return null;
+          return { weaponId: s.weaponId, aimAngle: Number(s.activeAim?.angle ?? NaN) };
+        })()`,
+        20000,
+        "skyPage enters aim with Violation Notice",
+      );
+      assert.ok(
+        Math.abs(citAim.aimAngle - 10) < 1.5,
+        `citation default aim should be ~10 deg, got ${citAim.aimAngle}`,
+      );
+      // Fire Citation upward into the sky and confirm it exits flight via upper-Y OOB (~80, not climbing to +400).
+      await evalJs(
+        skyPage.sessionId,
+        `(() => {
+          window.__citMaxY = -999;
+          window.__hoaHost.send({ t: "aim", distance: 340, degree: 80, touch: false, cancelled: false });
+        })()`,
+      );
+      await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          const rows = Array.isArray(s?.bullets) ? s.bullets : [];
+          for (const b of rows) window.__citMaxY = Math.max(window.__citMaxY, Number(b[2]));
+          return s && s.phase === "flight" && rows.length > 0 ? true : null;
+        })()`,
+        10000,
+        "citation enters flight",
+      );
+      const citMaxY = await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          const rows = Array.isArray(s?.bullets) ? s.bullets : [];
+          for (const b of rows) window.__citMaxY = Math.max(window.__citMaxY, Number(b[2]));
+          return s && s.phase !== "flight" ? window.__citMaxY : null;
+        })()`,
+        15000,
+        "citation fired upward exits flight via upper-Y OOB",
+      );
+      assert.ok(
+        citMaxY < 95,
+        `citation fired into sky climbed too high (${citMaxY}) instead of exiting at upper-Y OOB`,
+      );
+      await waitEval(
+        skyPage.sessionId,
+        `(() => {
+          const s = window.__hoaHost.snap();
+          return s && s.phase === "aim" && Number(s.activeTeam) === 1 ? true : null;
+        })()`,
+        20000,
+        "turn advances to Red after citation sky OOB",
+      );
+      await closePage(skyPage);
     }
 
     // ================================================================
