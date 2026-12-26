@@ -3,16 +3,21 @@
 
 // Production build for THE HOA (pure browser/WASM + static assets):
 //   0. Blood content generator -> src/generated/content.json (before Vite)
-//   1. Vite build of index.html + play.html + hashed assets into dist/ (clears dist)
-//   2. Blood SFX generator -> dist/audio (61 WAVs) + verify-audio
-//   3. Layout generator -> dist/layouts + validate-layouts + layouts.bin
-//   4. Blood core compiled to WebAssembly -> dist/game-core.wasm
+//   1. Layout generator -> dist/layouts + layouts.bin + hashed dist/assets/layouts-<hash>.bin
+//   2. Blood core compiled to WebAssembly -> dist/game-core.wasm + hashed dist/assets/game-core-<hash>.wasm
+//   3. Vite build of index.html + play.html + hashed assets into dist/ (emptyOutDir: false)
+//   4. Blood SFX generator -> dist/audio (61 WAVs) + verify-audio
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const HOA_ROOT = __dirname;
+
+function sha256Short(filePath, len = 10) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").slice(0, len);
+}
 
 function runNode(script, args = [], env = process.env) {
   const res = spawnSync(process.execPath, [path.join(HOA_ROOT, script), ...args], {
@@ -235,31 +240,34 @@ function assertNoNativeBinaries(dir) {
 async function main() {
   const started = Date.now();
   const dist = path.join(HOA_ROOT, "dist");
+  const assetsDir = path.join(dist, "assets");
+  const audioDir = path.join(dist, "audio");
+  const fontsDir = path.join(dist, "fonts");
+  const layoutsDir = path.join(dist, "layouts");
+
+  // Clear dist/ once up front so pre-built WASM and layout artifacts survive Vite (emptyOutDir: false).
+  fs.rmSync(dist, { recursive: true, force: true });
+  fs.mkdirSync(assetsDir, { recursive: true });
 
   // 0. Canonical content tables from Blood data -> src/generated/content.json.
   //    Must run before Vite because the client imports the generated JSON.
   runNode("scripts/generate-content.cjs");
 
-  // 1. Vite client build first so emptyOutDir cannot wipe generated assets.
-  const { build } = await import("vite");
-  await build({ configFile: path.join(HOA_ROOT, "vite.config.ts"), root: HOA_ROOT });
-  console.log("build: vite client -> dist/index.html + dist/play.html");
-
-  // 2. SFX audio (61 WAVs, no music/ambience) + verification.
-  runNode("scripts/generate-audio.cjs");
-  runNode("scripts/verify-audio.cjs");
-
-  // 3. Deterministic layouts + validation + single binary bundle.
-  const layoutsDir = path.join(dist, "layouts");
+  // 1. Deterministic layouts + validation + single binary bundle + content-hashed asset copy.
   runNode("scripts/gen-layouts.cjs", [], { ...process.env, OUT_DIR: layoutsDir });
   runNode("scripts/validate-layouts.cjs", [layoutsDir], { ...process.env, OUT_DIR: layoutsDir });
   const layoutsBinPath = path.join(dist, "layouts.bin");
   const layoutStats = writeLayoutsBin(layoutsDir, layoutsBinPath);
+  const layoutsHash = sha256Short(layoutsBinPath, 10);
+  const hashedLayoutsName = `layouts-${layoutsHash}.bin`;
+  const hashedLayoutsPath = path.join(assetsDir, hashedLayoutsName);
+  const layoutsUrl = `/assets/${hashedLayoutsName}`;
+  fs.copyFileSync(layoutsBinPath, hashedLayoutsPath);
   console.log(
-    `build: layouts.bin -> ${layoutStats.count} layouts (${layoutStats.bytes} bytes, vs ${layoutStats.rawJsonBytes} bytes JSON)`,
+    `build: layouts.bin -> ${layoutStats.count} layouts (${layoutStats.bytes} bytes, vs ${layoutStats.rawJsonBytes} bytes JSON) -> ${layoutsUrl}`,
   );
 
-  // 4. Pure Blood game core -> WebAssembly.
+  // 2. Pure Blood game core -> WebAssembly + content-hashed asset copy.
   const wasmPath = path.join(dist, "game-core.wasm");
   runNode("scripts/build-wasm-core.cjs", [
     "--out",
@@ -267,12 +275,40 @@ async function main() {
     "--work-dir",
     path.join(HOA_ROOT, ".blood-wasm-pkg"),
   ]);
+  const wasmHash = sha256Short(wasmPath, 10);
+  const hashedWasmName = `game-core-${wasmHash}.wasm`;
+  const hashedWasmPath = path.join(assetsDir, hashedWasmName);
+  const wasmUrl = `/assets/${hashedWasmName}`;
+  fs.copyFileSync(wasmPath, hashedWasmPath);
+  console.log(`build: game-core.wasm -> ${wasmUrl}`);
+
+  // 3. Vite client build with content-hashed WASM and layouts URLs baked in.
+  //    emptyOutDir is false because dist/ was cleared once at the top of main().
+  const { build } = await import("vite");
+  await build({
+    configFile: path.join(HOA_ROOT, "vite.config.ts"),
+    root: HOA_ROOT,
+    build: { emptyOutDir: false },
+    define: {
+      __HOA_WASM_URL__: JSON.stringify(wasmUrl),
+      __HOA_LAYOUTS_URL__: JSON.stringify(layoutsUrl),
+    },
+  });
+  console.log("build: vite client -> dist/index.html + dist/play.html");
+
+  // 4. SFX audio (61 WAVs, no music/ambience) + verification.
+  runNode("scripts/generate-audio.cjs");
+  runNode("scripts/verify-audio.cjs");
+
+  if (!fs.existsSync(hashedWasmPath)) {
+    throw new Error(`missing hashed wasm asset after Vite build: ${hashedWasmPath}`);
+  }
+  if (!fs.existsSync(hashedLayoutsPath)) {
+    throw new Error(`missing hashed layouts asset after Vite build: ${hashedLayoutsPath}`);
+  }
 
   assertNoNativeBinaries(dist);
 
-  const audioDir = path.join(dist, "audio");
-  const fontsDir = path.join(dist, "fonts");
-  const assetsDir = path.join(dist, "assets");
   console.log("\nbuild summary:");
   console.log(
     `  dist/index.html        ${fs.existsSync(path.join(dist, "index.html")) ? "ok" : "MISSING"}`,
@@ -280,16 +316,19 @@ async function main() {
   console.log(
     `  dist/play.html         ${fs.existsSync(path.join(dist, "play.html")) ? "ok" : "MISSING"}`,
   );
+  console.log(
+    `  dist/_headers          ${fs.existsSync(path.join(dist, "_headers")) ? "ok" : "MISSING"}`,
+  );
   console.log(`  dist/assets            ${mib(dirSize(assetsDir))}`);
   console.log(`  dist/fonts             ${mib(dirSize(fontsDir))}`);
   console.log(
     `  dist/audio             ${mib(dirSize(audioDir))} (${fs.readdirSync(audioDir).filter((f) => f.endsWith(".wav")).length} wavs)`,
   );
   console.log(
-    `  dist/layouts.bin       ${fs.statSync(layoutsBinPath).size} bytes (${layoutStats.count} layouts)`,
+    `  dist/layouts.bin       ${fs.statSync(layoutsBinPath).size} bytes (${layoutStats.count} layouts) -> ${layoutsUrl}`,
   );
   console.log(
-    `  dist/game-core.wasm    ${mib(fs.statSync(wasmPath).size)} (${fs.statSync(wasmPath).size} bytes)`,
+    `  dist/game-core.wasm    ${mib(fs.statSync(wasmPath).size)} (${fs.statSync(wasmPath).size} bytes) -> ${wasmUrl}`,
   );
   console.log(`  total build time       ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }

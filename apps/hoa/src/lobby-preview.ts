@@ -3,6 +3,7 @@
 // single binary /layouts.bin bundle (zero JSON), and converts layout blocks
 // into drawBodies rows for the big-screen preview.
 
+import { DEFAULT_LAYOUTS_URL } from "./asset-urls";
 import type { LobbyMsg, LobbyLayouts, LayoutSlot } from "./protocol";
 import { decodeLayoutsBin } from "./wire";
 
@@ -121,7 +122,7 @@ export class PreviewLoader {
     if (this.bundleLoaded) return Promise.resolve();
     if (!this.pendingBundle) {
       this.pendingBundle = (async () => {
-        const res = await this.fetchImpl(this.url("/layouts.bin"));
+        const res = await this.fetchImpl(this.url(DEFAULT_LAYOUTS_URL));
         if (!res.ok) throw new Error(`layouts.bin HTTP ${res.status}`);
         const buf = await res.arrayBuffer();
         if (!this.loadFromBin(new Uint8Array(buf))) {

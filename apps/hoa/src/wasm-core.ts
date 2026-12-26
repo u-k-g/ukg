@@ -1,6 +1,7 @@
 // Typed wrapper around game-core.wasm (THE HOA pure Blood core compiled to wasm32).
 // All wasm exports use f64 for pointers/lengths/handles so JS sees plain Numbers.
 
+import { DEFAULT_WASM_URL } from "./asset-urls";
 import { encodeConfigureBin } from "./wire";
 
 export const FRAME_VERSION = 1;
@@ -496,7 +497,7 @@ export interface LoadWasmGameCoreOptions extends WasmGameCoreOptions {
 }
 
 export async function loadWasmGameCore(
-  url = "/game-core.wasm",
+  url = DEFAULT_WASM_URL,
   options: LoadWasmGameCoreOptions = {},
 ): Promise<WasmGameCore> {
   if (options.instance) return new WasmGameCore(options.instance, { seed: options.seed });

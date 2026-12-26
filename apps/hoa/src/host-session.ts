@@ -3,6 +3,7 @@
 // via room Durable Object WebSocket, and negotiates per-phone WebRTC
 // DataChannel links for direct P2P gameplay traffic.
 
+import { DEFAULT_LAYOUTS_URL, DEFAULT_WASM_URL } from "./asset-urls";
 import { RoomBridge } from "./room-bridge";
 import { PeerLink, type PeerLinkState } from "./webrtc-link";
 import { loadWasmGameCore, seedForRoom, type WasmGameCore } from "./wasm-core";
@@ -279,7 +280,7 @@ export class HostSession {
     this.setStatus("connecting");
     let core: WasmGameCore | null = null;
     try {
-      core = await loadWasmGameCore(this.opts.wasmUrl ?? "/game-core.wasm", {
+      core = await loadWasmGameCore(this.opts.wasmUrl ?? DEFAULT_WASM_URL, {
         seed: seedForRoom(this.room),
       });
       if (this.closed) {
@@ -336,7 +337,7 @@ export class HostSession {
 
   private async loadLayouts(core: WasmGameCore): Promise<void> {
     try {
-      const res = await fetch(this.opts.layoutsUrl ?? "/layouts.bin");
+      const res = await fetch(this.opts.layoutsUrl ?? DEFAULT_LAYOUTS_URL);
       if (!res.ok) {
         console.warn(`THE HOA: layouts.bin HTTP ${res.status}`);
         return;

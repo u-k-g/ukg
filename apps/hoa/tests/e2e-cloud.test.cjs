@@ -415,9 +415,20 @@ class CDP {
 }
 
 async function main() {
-  const distReady = ["index.html", "play.html", "game-core.wasm", "layouts.bin"].every((f) =>
-    fs.existsSync(path.join(DIST, f)),
-  );
+  const findHashedAsset = (re) => {
+    const assetsDir = path.join(DIST, "assets");
+    if (!fs.existsSync(assetsDir)) return null;
+    const match = fs.readdirSync(assetsDir).find((name) => re.test(name));
+    return match ? `/assets/${match}` : null;
+  };
+  const wasmAssetRe = /^game-core-[0-9a-f]{10}\.wasm$/;
+  const layoutsAssetRe = /^layouts-[0-9a-f]{10}\.bin$/;
+  const distReady =
+    ["index.html", "play.html", "game-core.wasm", "layouts.bin"].every((f) =>
+      fs.existsSync(path.join(DIST, f)),
+    ) &&
+    Boolean(findHashedAsset(wasmAssetRe)) &&
+    Boolean(findHashedAsset(layoutsAssetRe));
   if (!distReady) {
     console.log("e2e-cloud: dist build artifacts missing; running build.cjs once");
     const built = spawnSync(process.execPath, [path.join(HOA_ROOT, "build.cjs")], {
@@ -440,6 +451,10 @@ async function main() {
     fs.existsSync(path.join(DIST, "layouts.bin")),
     "missing dist/layouts.bin; run build first",
   );
+  const hashedWasmUrl = findHashedAsset(wasmAssetRe);
+  const hashedLayoutsUrl = findHashedAsset(layoutsAssetRe);
+  assert.ok(hashedWasmUrl, "missing dist/assets/game-core-<hash>.wasm; run build first");
+  assert.ok(hashedLayoutsUrl, "missing dist/assets/layouts-<hash>.bin; run build first");
 
   const workerdBin = findWorkerdBinary();
   const chromiumCandidates = findChromiumCandidates();
@@ -572,9 +587,10 @@ const config :Workerd.Config = (
 
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.deepEqual(health, { ok: true, name: "THE HOA", mode: "cloudflare" });
-    const wasmHead = await fetch(`${base}/game-core.wasm`);
+    const wasmHead = await fetch(`${base}${hashedWasmUrl}`);
     assert.equal(wasmHead.status, 200);
     assert.match(wasmHead.headers.get("content-type") || "", /application\/wasm/);
+    assert.match(wasmHead.headers.get("cache-control") || "", /immutable/i);
     if (wasmHead.body) {
       const buf = new Uint8Array(await wasmHead.arrayBuffer());
       assert.equal(buf[0], 0x00);
@@ -582,6 +598,10 @@ const config :Workerd.Config = (
       assert.equal(buf[2], 0x73);
       assert.equal(buf[3], 0x6d);
     }
+    const layoutsHead = await fetch(`${base}${hashedLayoutsUrl}`);
+    assert.equal(layoutsHead.status, 200);
+    assert.match(layoutsHead.headers.get("cache-control") || "", /immutable/i);
+    if (layoutsHead.body) await layoutsHead.body.cancel();
 
     if (chromiumCandidates.length === 0) {
       if (process.env.CI === "true") {
@@ -784,12 +804,14 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     });
     cdp.on("Network.responseReceived", (params, sessionId) => {
       const r = params.response || {};
+      const headers = r.headers || {};
       networkResponses.push({
         sessionId,
         page: sessions.get(sessionId)?.name || "?",
         url: String(r.url || ""),
         status: Number(r.status || 0),
         mimeType: String(r.mimeType || ""),
+        cacheControl: String(headers["cache-control"] || headers["Cache-Control"] || ""),
       });
     });
     cdp.on("Runtime.exceptionThrown", (params, sessionId) => {
@@ -984,7 +1006,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       while (Date.now() < end) {
         for (let i = fromIndex; i < networkResponses.length; i++) {
           const r = networkResponses[i];
-          if (r.url.includes(needle) && r.status === status) return r;
+          const matched = needle instanceof RegExp ? needle.test(r.url) : r.url.includes(needle);
+          if (matched && r.status === status) return r;
         }
         await sleep(50);
       }
@@ -1147,16 +1170,26 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.equal(lobbyInfo.layouts.teamB, "random");
     assert.equal(lobbyInfo.layouts.central, "random");
     const wasmResp = await waitNetworkResponse(
-      "/game-core.wasm",
+      hashedWasmUrl,
       200,
       netStart,
       15000,
-      "game-core.wasm fetched",
+      "hashed game-core.wasm fetched",
     );
     assert.match(wasmResp.mimeType, /wasm/, "wasm MIME type");
-    await waitNetworkResponse("/layouts.bin", 200, netStart, 15000, "layouts.bin fetched");
+    assert.match(wasmResp.cacheControl, /immutable/i, "wasm immutable cache-control");
+    const layoutsResp = await waitNetworkResponse(
+      hashedLayoutsUrl,
+      200,
+      netStart,
+      15000,
+      "hashed layouts.bin fetched",
+    );
+    assert.match(layoutsResp.cacheControl, /immutable/i, "layouts.bin immutable cache-control");
     const room = lobbyInfo.room;
-    console.log(`e2e-cloud: big screen room=${room} wasm=${wasmResp.status} layouts ok`);
+    console.log(
+      `e2e-cloud: big screen room=${room} wasm=${hashedWasmUrl} (${wasmResp.status}) layouts=${hashedLayoutsUrl} (${layoutsResp.status}) ok`,
+    );
     await screenshot(screenA.sessionId, "live-web-lobby.png", 15000);
 
     // ================================================================

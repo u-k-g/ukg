@@ -2,11 +2,17 @@ import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
 const root = resolve(import.meta.dirname);
+const wasmUrl = process.env.HOA_WASM_URL || "/game-core.wasm";
+const layoutsUrl = process.env.HOA_LAYOUTS_URL || "/layouts.bin";
 
 export default defineConfig({
   root,
   base: "/",
   publicDir: resolve(root, "public"),
+  define: {
+    __HOA_WASM_URL__: JSON.stringify(wasmUrl),
+    __HOA_LAYOUTS_URL__: JSON.stringify(layoutsUrl),
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,
