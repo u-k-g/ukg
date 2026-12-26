@@ -316,9 +316,6 @@ async function main() {
   console.log(
     `  dist/play.html         ${fs.existsSync(path.join(dist, "play.html")) ? "ok" : "MISSING"}`,
   );
-  console.log(
-    `  dist/_headers          ${fs.existsSync(path.join(dist, "_headers")) ? "ok" : "MISSING"}`,
-  );
   console.log(`  dist/assets            ${mib(dirSize(assetsDir))}`);
   console.log(`  dist/fonts             ${mib(dirSize(fontsDir))}`);
   console.log(

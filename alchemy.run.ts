@@ -148,10 +148,10 @@ const hoa = await Website("hoa", {
   Cache-Control: public, max-age=604800
 /layouts/*
   Cache-Control: public, max-age=60
-/layouts-bundle.json
-  Cache-Control: public, max-age=60
+/layouts.bin
+  Cache-Control: no-cache
 /game-core.wasm
-  Cache-Control: public, max-age=3600
+  Cache-Control: no-cache
 /api/*
   Cache-Control: no-store
 /
