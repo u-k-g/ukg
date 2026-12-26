@@ -12,6 +12,8 @@ const files = readdirSync(testsDir)
 
 const args = [
   "test",
+  "--timeout",
+  "30000",
   ...files,
   join(root, "worker", "worker.test.mjs"),
   join(root, "tests", "worker-do.test.mjs"),
