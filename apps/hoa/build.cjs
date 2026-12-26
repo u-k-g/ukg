@@ -5,7 +5,7 @@
 //   0. Blood content generator -> src/generated/content.json (before Vite)
 //   1. Vite build of index.html + play.html + hashed assets into dist/ (clears dist)
 //   2. Blood SFX generator -> dist/audio (61 WAVs) + verify-audio
-//   3. Layout generator -> dist/layouts + validate-layouts + layouts-bundle.json
+//   3. Layout generator -> dist/layouts + validate-layouts + layouts.bin
 //   4. Blood core compiled to WebAssembly -> dist/game-core.wasm
 
 const fs = require("node:fs");
@@ -38,25 +38,165 @@ function mib(bytes) {
   return `${(bytes / 1048576).toFixed(2)} MiB`;
 }
 
-function writeLayoutsBundle(layoutsDir, outFile) {
-  const bundle = {};
-  const files = fs
-    .readdirSync(layoutsDir)
-    .filter((f) => f.endsWith(".json") && f !== "index.json")
-    .sort();
-  for (const file of files) {
-    const text = fs.readFileSync(path.join(layoutsDir, file), "utf8");
-    let id = file.slice(0, -5);
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed.id === "string" && parsed.id) id = parsed.id;
-    } catch {
-      // validate-layouts already checked JSON syntax; keep filename stem.
-    }
-    bundle[id] = text;
+const MATERIAL_IDS = [
+  "thatch",
+  "shrub",
+  "furniture",
+  "lumber",
+  "brick",
+  "concrete",
+  "pumice",
+  "granite",
+  "foundation",
+];
+const KIND_CODE = { team: 0, neutral: 1, special: 2 };
+
+class BinPacker {
+  constructor(initial = 4096) {
+    this.buf = Buffer.allocUnsafe(initial);
+    this.pos = 0;
   }
-  fs.writeFileSync(outFile, JSON.stringify(bundle));
-  return Object.keys(bundle).length;
+  ensure(n) {
+    const need = this.pos + n;
+    if (need <= this.buf.length) return;
+    let cap = this.buf.length || 4096;
+    while (cap < need) cap *= 2;
+    const next = Buffer.allocUnsafe(cap);
+    this.buf.copy(next, 0, 0, this.pos);
+    this.buf = next;
+  }
+  u8(v) {
+    this.ensure(1);
+    this.buf.writeUInt8(v & 0xff, this.pos);
+    this.pos += 1;
+  }
+  u16(v) {
+    this.ensure(2);
+    this.buf.writeUInt16LE(v & 0xffff, this.pos);
+    this.pos += 2;
+  }
+  u32(v) {
+    this.ensure(4);
+    this.buf.writeUInt32LE(v >>> 0, this.pos);
+    this.pos += 4;
+  }
+  f32(v) {
+    this.ensure(4);
+    this.buf.writeFloatLE(Number.isFinite(v) ? v : 0, this.pos);
+    this.pos += 4;
+  }
+  str8(s) {
+    const raw = Buffer.from(String(s ?? ""), "utf8");
+    const len = Math.min(255, raw.length);
+    this.u8(len);
+    if (len > 0) {
+      this.ensure(len);
+      raw.copy(this.buf, this.pos, 0, len);
+      this.pos += len;
+    }
+  }
+  finish() {
+    return this.buf.subarray(0, this.pos);
+  }
+}
+
+function writeLayoutsBin(layoutsDir, outFile) {
+  const index = JSON.parse(fs.readFileSync(path.join(layoutsDir, "index.json"), "utf8"));
+  const orderedIds = [
+    ...(Array.isArray(index.team) ? index.team : []),
+    ...(Array.isArray(index.neutral) ? index.neutral : []),
+    ...(Array.isArray(index.special) ? index.special : []),
+  ];
+  const seen = new Set();
+  const ids = [];
+  for (const id of orderedIds) {
+    if (typeof id === "string" && id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  // Measure raw JSON total size for build summary comparison.
+  let rawJsonBytes = fs.statSync(path.join(layoutsDir, "index.json")).size;
+  const p = new BinPacker(32768);
+  // Header: magic "HOAL", version=1, layoutCount, reserved=0
+  p.u8(0x48);
+  p.u8(0x4f);
+  p.u8(0x41);
+  p.u8(0x4c);
+  p.u16(1);
+  p.u16(ids.length);
+  p.u32(0);
+
+  for (const id of ids) {
+    const file = path.join(layoutsDir, `${id}.json`);
+    const text = fs.readFileSync(file, "utf8");
+    rawJsonBytes += Buffer.byteLength(text, "utf8");
+    const L = JSON.parse(text);
+    const kind = Object.prototype.hasOwnProperty.call(KIND_CODE, L.kind) ? KIND_CODE[L.kind] : 0;
+    const blocks = Array.isArray(L.blocks) ? L.blocks : [];
+    const spawns = Array.isArray(L.spawnPoints) ? L.spawnPoints : [];
+    const shields = Array.isArray(L.shieldAnchors) ? L.shieldAnchors : [];
+    const tramp =
+      L.trampolinePath && typeof L.trampolinePath === "object" ? L.trampolinePath : null;
+    const crates = Array.isArray(L.crateSpawns) ? L.crateSpawns : [];
+    const rig = L.rig && typeof L.rig === "object" ? L.rig : null;
+    const flags = (tramp ? 1 : 0) | (rig ? 2 : 0);
+
+    p.str8(L.id || id);
+    p.str8(L.name || id);
+    p.u8(kind);
+    p.u16(Number(L.blockCount ?? blocks.length));
+    p.u8(flags);
+    p.u16(blocks.length);
+    for (const b of blocks) {
+      const mi = MATERIAL_IDS.indexOf(b.mat);
+      p.u8(mi >= 0 ? mi : 0);
+      p.u8(b.fixedToGround ? 1 : 0);
+      p.u16(Number(b.collideGroup ?? 0));
+      p.f32(Number(b.x ?? 0));
+      p.f32(Number(b.y ?? 0));
+      p.f32(Number(b.w ?? 1));
+      p.f32(Number(b.h ?? 1));
+      p.f32(Number(b.angle ?? 0));
+    }
+    p.u8(spawns.length);
+    for (const sp of spawns) {
+      p.f32(Number(sp.x ?? 0));
+      p.f32(Number(sp.y ?? 0));
+      const chars = Array.isArray(sp.chars) ? sp.chars : [];
+      p.u8(chars.length);
+      for (const ch of chars) p.str8(ch);
+    }
+    p.u8(shields.length);
+    for (const sh of shields) {
+      p.f32(Number(sh.x ?? 0));
+      p.f32(Number(sh.y ?? 0));
+      p.f32(Number(sh.angle ?? 0));
+    }
+    if (tramp) {
+      p.f32(Number(tramp.ax ?? 0));
+      p.f32(Number(tramp.ay ?? 0));
+      p.f32(Number(tramp.bx ?? 0));
+      p.f32(Number(tramp.by ?? 0));
+    }
+    p.u8(crates.length);
+    for (const cr of crates) {
+      p.f32(Number(cr.x ?? 0));
+      p.f32(Number(cr.y ?? 0));
+      const loot = Array.isArray(cr.loot) ? cr.loot : [];
+      p.u8(loot.length);
+      for (const li of loot) p.str8(li);
+    }
+    if (rig) {
+      p.f32(Number(rig.minX ?? -12.27));
+      p.f32(Number(rig.maxX ?? 12.27));
+      p.f32(Number(rig.railY ?? 8.0));
+    }
+  }
+
+  const out = p.finish();
+  fs.writeFileSync(outFile, out);
+  return { count: ids.length, bytes: out.length, rawJsonBytes };
 }
 
 // Reject any native executable that might slip into dist (ELF/Mach-O/PE).
@@ -109,14 +249,14 @@ async function main() {
   runNode("scripts/generate-audio.cjs");
   runNode("scripts/verify-audio.cjs");
 
-  // 3. Deterministic layouts + validation + core bundle manifest.
+  // 3. Deterministic layouts + validation + single binary bundle.
   const layoutsDir = path.join(dist, "layouts");
   runNode("scripts/gen-layouts.cjs", [], { ...process.env, OUT_DIR: layoutsDir });
   runNode("scripts/validate-layouts.cjs", [layoutsDir], { ...process.env, OUT_DIR: layoutsDir });
-  const layoutsBundlePath = path.join(dist, "layouts-bundle.json");
-  const layoutCount = writeLayoutsBundle(layoutsDir, layoutsBundlePath);
+  const layoutsBinPath = path.join(dist, "layouts.bin");
+  const layoutStats = writeLayoutsBin(layoutsDir, layoutsBinPath);
   console.log(
-    `build: layouts-bundle.json -> ${layoutCount} layouts (${mib(fs.statSync(layoutsBundlePath).size)})`,
+    `build: layouts.bin -> ${layoutStats.count} layouts (${layoutStats.bytes} bytes, vs ${layoutStats.rawJsonBytes} bytes JSON)`,
   );
 
   // 4. Pure Blood game core -> WebAssembly.
@@ -146,7 +286,7 @@ async function main() {
     `  dist/audio             ${mib(dirSize(audioDir))} (${fs.readdirSync(audioDir).filter((f) => f.endsWith(".wav")).length} wavs)`,
   );
   console.log(
-    `  dist/layouts           ${mib(dirSize(layoutsDir))} (${fs.readdirSync(layoutsDir).filter((f) => f.endsWith(".json")).length} json)`,
+    `  dist/layouts.bin       ${fs.statSync(layoutsBinPath).size} bytes (${layoutStats.count} layouts)`,
   );
   console.log(
     `  dist/game-core.wasm    ${mib(fs.statSync(wasmPath).size)} (${fs.statSync(wasmPath).size} bytes)`,

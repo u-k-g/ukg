@@ -1,9 +1,10 @@
 // Lobby layout preview data: resolves the selected layout slot to a layout id
-// (including deterministic random fallback from /layouts/index.json), fetches
-// and caches layout JSON served from dist/layouts, and converts layout blocks
+// (including deterministic random fallback), decodes layouts directly from the
+// single binary /layouts.bin bundle (zero JSON), and converts layout blocks
 // into drawBodies rows for the big-screen preview.
 
 import type { LobbyMsg, LobbyLayouts, LayoutSlot } from "./protocol";
+import { decodeLayoutsBin } from "./wire";
 
 export interface PreviewLayoutBlock {
   mat: string;
@@ -85,9 +86,9 @@ export class PreviewLoader {
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: string;
   readonly layouts = new Map<string, PreviewLayout>();
-  private readonly pendingLayouts = new Map<string, Promise<PreviewLayout>>();
   private index: LayoutIndex | null = null;
-  private pendingIndex: Promise<LayoutIndex> | null = null;
+  private pendingBundle: Promise<void> | null = null;
+  private bundleLoaded = false;
 
   constructor(fetchImpl: FetchLike = (input) => fetch(input), baseUrl = "") {
     this.fetchImpl = fetchImpl;
@@ -98,44 +99,54 @@ export class PreviewLoader {
     return `${this.baseUrl}${path}`;
   }
 
-  async loadIndex(): Promise<LayoutIndex> {
-    if (this.index) return this.index;
-    if (!this.pendingIndex) {
-      this.pendingIndex = (async () => {
-        const res = await this.fetchImpl(this.url("/layouts/index.json"));
-        if (!res.ok) throw new Error(`layouts index HTTP ${res.status}`);
-        const parsed = (await res.json()) as LayoutIndex;
-        this.index = parsed && typeof parsed === "object" ? parsed : {};
-        return this.index;
-      })().finally(() => {
-        this.pendingIndex = null;
+  /** Pre-seed layouts directly from the already-fetched /layouts.bin buffer (zero extra fetch). */
+  loadFromBin(bytes: Uint8Array): boolean {
+    const decoded = decodeLayoutsBin(bytes);
+    if (!decoded) return false;
+    this.index = decoded.index;
+    for (const l of decoded.layouts) {
+      this.layouts.set(l.id, {
+        id: l.id,
+        name: l.name,
+        kind: l.kind,
+        blocks: l.blocks,
+        spawnPoints: l.spawnPoints,
       });
     }
-    return this.pendingIndex;
+    this.bundleLoaded = true;
+    return true;
+  }
+
+  private ensureBundle(): Promise<void> {
+    if (this.bundleLoaded) return Promise.resolve();
+    if (!this.pendingBundle) {
+      this.pendingBundle = (async () => {
+        const res = await this.fetchImpl(this.url("/layouts.bin"));
+        if (!res.ok) throw new Error(`layouts.bin HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
+        if (!this.loadFromBin(new Uint8Array(buf))) {
+          throw new Error("layouts.bin invalid binary format");
+        }
+      })().finally(() => {
+        this.pendingBundle = null;
+      });
+    }
+    return this.pendingBundle;
+  }
+
+  async loadIndex(): Promise<LayoutIndex> {
+    if (this.index) return this.index;
+    await this.ensureBundle();
+    return this.index ?? {};
   }
 
   async loadLayout(id: string): Promise<PreviewLayout> {
     const cached = this.layouts.get(id);
     if (cached) return cached;
-    const pending = this.pendingLayouts.get(id);
-    if (pending) return pending;
-    const req = (async () => {
-      const res = await this.fetchImpl(this.url(`/layouts/${encodeURIComponent(id)}.json`));
-      if (!res.ok) throw new Error(`layout ${id} HTTP ${res.status}`);
-      const parsed = (await res.json()) as PreviewLayout;
-      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.blocks)) {
-        throw new Error(`layout ${id} is not a layout document`);
-      }
-      if (!parsed.id) parsed.id = id;
-      if (!parsed.name) parsed.name = id;
-      if (!parsed.kind) parsed.kind = "team";
-      this.layouts.set(id, parsed);
-      return parsed;
-    })().finally(() => {
-      this.pendingLayouts.delete(id);
-    });
-    this.pendingLayouts.set(id, req);
-    return req;
+    await this.ensureBundle();
+    const found = this.layouts.get(id);
+    if (!found) throw new Error(`layout ${id} not found in layouts.bin`);
+    return found;
   }
 
   async resolve(layouts: LobbyLayouts, slot: LayoutSlot): Promise<PreviewResolution> {

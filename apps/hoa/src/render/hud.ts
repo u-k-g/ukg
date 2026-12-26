@@ -23,11 +23,29 @@ import {
   strokeLine,
   type ViewTransform,
 } from "./common";
-import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
+import {
+  drawCharacter,
+  drawCharacterCached,
+  drawHeadPortrait,
+  drawLauncher,
+  drawSkull,
+} from "./characters";
 import { drawStar } from "./common";
-import { drawBloodAimAndTraj, drawBloodHud, drawBloodWorldPrompts } from "./blood-hud";
+import {
+  clearBloodHudCaches,
+  drawBloodAimAndTraj,
+  drawBloodAimAndTrajBin,
+  drawBloodHud,
+  drawBloodWorldPrompts,
+} from "./blood-hud";
 import { compactHudLayout, compactPipBox, hudTopInset, isCompactHudWidth } from "./hud-layout";
-import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
+import {
+  layoutTrajectory,
+  layoutTrajectoryBin,
+  trajectoryDotOutline,
+  trajectoryDotRadius,
+} from "./trajectory";
+import type { LiveFrame } from "../frame-state";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -728,6 +746,53 @@ export interface PipBox {
   k: number;
 }
 
+const normalPipBgCache = new Map<string, HTMLCanvasElement>();
+
+function hudDpr(): number {
+  try {
+    return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  } catch {
+    return 1;
+  }
+}
+
+export function clearHudCaches(): void {
+  normalPipBgCache.clear();
+  clearBloodHudCaches();
+}
+
+function getNormalPipBg(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  const dpr = hudDpr();
+  const key = `${w}|${h}|${dpr}`;
+  const hit = normalPipBgCache.get(key);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(w * dpr));
+  canvas.height = Math.max(1, Math.ceil(h * dpr));
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const sky = g.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, "#aee3fb");
+  sky.addColorStop(0.7, "#e2f6ff");
+  sky.addColorStop(1, "#bfe6a6");
+  g.fillStyle = sky;
+  g.fillRect(0, 0, w, h);
+  fillCircle(g, w * 0.78, h * 0.22, h * 0.14, "#ffe066");
+  g.fillStyle = "#8ac368";
+  g.fillRect(0, h * 0.83, w, h * 0.17);
+  g.fillStyle = "#7fc45a";
+  g.fillRect(0, h * 0.88, w, h * 0.04);
+  fillCircle(g, w * 0.14, h * 0.3, h * 0.14, "rgba(255,255,255,0.8)");
+  fillCircle(g, w * 0.2, h * 0.28, h * 0.11, "rgba(255,255,255,0.8)");
+  if (normalPipBgCache.size >= 8) normalPipBgCache.clear();
+  normalPipBgCache.set(key, canvas);
+  return canvas;
+}
+
 function drawPip(
   ctx: Ctx,
   w: number,
@@ -757,20 +822,24 @@ function drawPip(
   ctx.beginPath();
   ctx.rect(x, y, width, height);
   ctx.clip();
-  const sky = ctx.createLinearGradient(0, y, 0, y + height);
-  sky.addColorStop(0, "#aee3fb");
-  sky.addColorStop(0.7, "#e2f6ff");
-  sky.addColorStop(1, "#bfe6a6");
-  ctx.fillStyle = sky;
-  ctx.fillRect(x, y, width, height);
-  fillCircle(ctx, x + width * 0.78, y + height * 0.22, height * 0.14, "#ffe066");
-  // Ground strip.
-  ctx.fillStyle = "#8ac368";
-  ctx.fillRect(x, y + height * 0.83, width, height * 0.17);
-  ctx.fillStyle = "#7fc45a";
-  ctx.fillRect(x, y + height * 0.88, width, height * 0.04);
-  fillCircle(ctx, x + width * 0.14, y + height * 0.3, height * 0.14, "rgba(255,255,255,0.8)");
-  fillCircle(ctx, x + width * 0.2, y + height * 0.28, height * 0.11, "rgba(255,255,255,0.8)");
+  const bg = getNormalPipBg(width, height);
+  if (bg) {
+    ctx.drawImage(bg, x, y, width, height);
+  } else {
+    const sky = ctx.createLinearGradient(0, y, 0, y + height);
+    sky.addColorStop(0, "#aee3fb");
+    sky.addColorStop(0.7, "#e2f6ff");
+    sky.addColorStop(1, "#bfe6a6");
+    ctx.fillStyle = sky;
+    ctx.fillRect(x, y, width, height);
+    fillCircle(ctx, x + width * 0.78, y + height * 0.22, height * 0.14, "#ffe066");
+    ctx.fillStyle = "#8ac368";
+    ctx.fillRect(x, y + height * 0.83, width, height * 0.17);
+    ctx.fillStyle = "#7fc45a";
+    ctx.fillRect(x, y + height * 0.88, width, height * 0.04);
+    fillCircle(ctx, x + width * 0.14, y + height * 0.3, height * 0.14, "rgba(255,255,255,0.8)");
+    fillCircle(ctx, x + width * 0.2, y + height * 0.28, height * 0.11, "rgba(255,255,255,0.8)");
+  }
 
   const aim = snap.activeAim;
   const aimAngle = aim && aim.visible ? Number(aim.angle) : activeTeam === 0 ? 45 : 135;
@@ -799,8 +868,8 @@ function drawPip(
     ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#ffcc01";
     ctx.fill();
   }
-  // Draw the neighbor big.
-  drawCharacter(ctx, charIdx, {
+  // Draw the neighbor big (using cached sprite when within crisp scale).
+  drawCharacterCached(ctx, charIdx, {
     x: charX,
     y: charY,
     heightWorld: 2.0,
@@ -812,6 +881,7 @@ function drawPip(
     lookAngleDeg: aimAngle,
     team: activeTeam,
   });
+  void drawCharacter;
   // Launcher prop gripped in the character's aiming hand.
   drawLauncher(
     ctx,
@@ -1023,6 +1093,88 @@ export function drawAimAndTraj(
     fillCircle(ctx, x1, y1, knobR, color);
     fillCircle(ctx, x1, y1, knobR * 0.42, team === 0 ? "#232a33" : "#ffffff");
   }
+  void localDrag;
+  void time;
+}
+
+const binTrajOut = new Float32Array(256);
+
+export function drawAimAndTrajBin(
+  ctx: Ctx,
+  t: ViewTransform,
+  frame: LiveFrame,
+  time: number,
+  localDrag?: LocalDrag | null,
+  blood = false,
+  cssW = 1920,
+): void {
+  if (!frame.aimVisible) return;
+  if (blood) {
+    drawBloodAimAndTrajBin(ctx, t, frame, time, localDrag, cssW);
+    return;
+  }
+  const team = frame.activeTeam === 1 ? 1 : 0;
+  const color = TEAM_COLORS[team]!;
+  const casing = team === 0 ? "#232a33" : "#ffffff";
+  const dotR = trajectoryDotRadius(cssW);
+  const dotCount = layoutTrajectoryBin(
+    frame.buf,
+    frame.trajOff,
+    frame.trajCount,
+    t,
+    dotR,
+    binTrajOut,
+  );
+  if (dotCount > 0) {
+    const outline = trajectoryDotOutline(dotR);
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = casing;
+    ctx.lineWidth = outline;
+    for (let i = 0; i < dotCount; i++) {
+      ctx.beginPath();
+      ctx.arc(binTrajOut[i * 2]!, binTrajOut[i * 2 + 1]!, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  const rad = (frame.aimAngle * Math.PI) / 180;
+  const originX = frame.aimX;
+  const originY = frame.aimY;
+  const len = 3.6 + clamp(frame.aimPower, 0, 1) * 6.2;
+  const x0 = t.sx(originX);
+  const y0 = t.sy(originY);
+  const x1 = t.sx(originX - Math.cos(rad) * len);
+  const y1 = t.sy(originY - Math.sin(rad) * len);
+  const scaleK = clamp(t.scale / 14, 0.7, 1.4);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.strokeStyle = "#1d2a33";
+  ctx.lineWidth = 11 * scaleK;
+  ctx.stroke();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 8 * scaleK;
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 5.4 * scaleK;
+  ctx.stroke();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(x0, y0, 9 * scaleK, 0, Math.PI * 2);
+  ctx.fillStyle = team === 0 ? "rgba(255,250,240,0.9)" : "rgba(255,255,255,0.78)";
+  ctx.fill();
+  ctx.strokeStyle = "#1d2a33";
+  ctx.lineWidth = 3 * scaleK;
+  ctx.stroke();
+  const knobR = 12 * scaleK;
+  fillCircle(ctx, x1, y1, knobR + 4 * scaleK, "#1d2a33");
+  fillCircle(ctx, x1, y1, knobR + 2 * scaleK, "#ffffff");
+  fillCircle(ctx, x1, y1, knobR, color);
+  fillCircle(ctx, x1, y1, knobR * 0.42, team === 0 ? "#232a33" : "#ffffff");
   void localDrag;
   void time;
 }

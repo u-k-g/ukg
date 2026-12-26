@@ -6,16 +6,37 @@
 import { RoomBridge } from "./room-bridge";
 import { PeerLink, type PeerLinkState } from "./webrtc-link";
 import { loadWasmGameCore, seedForRoom, type WasmGameCore } from "./wasm-core";
+import type { LiveFrame } from "./frame-state";
 import type { ConnStatus } from "./net";
 import type { ServerMsg } from "./protocol";
-import { CTRL_ACK_TYPE, ReliableCtrlReceiver } from "./reliable-ctrl";
+import { ReliableCtrlReceiver } from "./reliable-ctrl";
+import {
+  OP_PEER_JOIN,
+  OP_PEER_LEAVE,
+  OP_RELAY_FROM,
+  OP_REPLACED,
+  OP_RTC_SIGNAL,
+  OP_INIT,
+  decodeClientMsg,
+  decodeDoInit,
+  decodePeerEvent,
+  decodeRelayWithId,
+  decodeRtcSignal,
+  encodeClientMsg,
+  encodeCtrlAck,
+  encodeRelayAll,
+  encodeRelayTo,
+  encodeRtcSignal,
+  encodeServerMsg,
+  toBytes,
+} from "./wire";
 
 export const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 5;
 export const RTC_START_REPLACE_AGE_MS = 3000;
 const BG_SIM_INTERVAL_MS = 50;
 const LINK_TICK_INTERVAL_MS = 100;
-const HOST_MAX_STEPS = 5;
+const HOST_MAX_STEPS = 2;
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 /** Application close code used by HoaRoom when a newer screen replaces this one. */
@@ -107,13 +128,19 @@ export interface HostSessionOptions {
   /** Explicit room override; otherwise resolved from ?room= or generated. */
   room?: string;
   publicOrigin?: string;
-  /** Local screen message sink (same handler used for lobby/snapshot). */
+  /** Local screen message sink (welcome/lobby/legacy snapshot). */
   onMessage: (msg: ServerMsg) => void;
+  /** Zero-copy binary frame sink (avoids per-frame JSON snapshots). */
+  onBinaryFrame?: (frame: LiveFrame) => void;
+  /** When true, caller drives visible frames via stepFrame() in its single unified rAF loop. */
+  externalRaf?: boolean;
   onStatus?: (status: ConnStatus) => void;
   /** Called when hosting is taken over by another tab (true) or reclaimed. */
   onReplaced?: (replaced: boolean) => void;
   wasmUrl?: string;
   layoutsUrl?: string;
+  /** Optional hook receiving the fetched layouts.bin bytes (seeds PreviewLoader with zero duplicate fetch). */
+  onLayoutsBin?: (bytes: Uint8Array) => void;
 }
 
 export interface HostLinkStats {
@@ -272,11 +299,13 @@ export class HostSession {
           publicOrigin: this.publicOrigin,
           maxSteps: HOST_MAX_STEPS,
           skipIdleSnapshots: true,
+          binaryFrames: Boolean(this.opts.onBinaryFrame),
         },
         callbacks: {
           onToClient: (id, msg) => this.sendToController(id, msg),
           onToAllClients: (msg) => this.sendToAllControllers(msg),
           onLocalScreen: (msg) => this.opts.onMessage(msg as unknown as ServerMsg),
+          onBinaryFrame: this.opts.onBinaryFrame,
         },
       });
       this.opts.onMessage({
@@ -307,25 +336,22 @@ export class HostSession {
 
   private async loadLayouts(core: WasmGameCore): Promise<void> {
     try {
-      const res = await fetch(this.opts.layoutsUrl ?? "/layouts-bundle.json");
+      const res = await fetch(this.opts.layoutsUrl ?? "/layouts.bin");
       if (!res.ok) {
-        console.warn(`THE HOA: layouts bundle HTTP ${res.status}`);
+        console.warn(`THE HOA: layouts.bin HTTP ${res.status}`);
         return;
       }
-      const data: unknown = await res.json();
-      if (!data || typeof data !== "object" || Array.isArray(data)) return;
-      const bundle: Record<string, string> = {};
-      for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
-        if (typeof value === "string") bundle[key] = value;
-      }
-      if (Object.keys(bundle).length === 0) return;
+      const buf = await res.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      if (bytes.byteLength === 0) return;
       try {
-        core.loadLayouts(bundle);
+        core.loadLayoutsBin(bytes);
+        this.opts.onLayoutsBin?.(bytes);
       } catch (err) {
-        console.warn("THE HOA: core.loadLayouts failed", err);
+        console.warn("THE HOA: core.loadLayoutsBin failed", err);
       }
     } catch (err) {
-      console.warn("THE HOA: layouts bundle failed to load", err);
+      console.warn("THE HOA: layouts.bin failed to load", err);
     }
   }
 
@@ -386,16 +412,22 @@ export class HostSession {
       return;
     }
     this.ws = ws;
+    try {
+      ws.binaryType = "arraybuffer";
+    } catch {
+      // Fake test WebSocket may omit binaryType.
+    }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
       this.setStatus("open");
-      this.sendWsRaw({ t: "hello", role: "screen", room: this.room });
+      this.sendWsBytes(encodeClientMsg({ t: "hello", role: "screen", room: this.room }));
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      if (typeof ev.data !== "string") return;
-      this.handleWsRaw(ev.data);
+      const data = ev.data;
+      if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return;
+      this.handleWsBytes(toBytes(data as ArrayBuffer | ArrayBufferView));
     };
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
@@ -425,15 +457,26 @@ export class HostSession {
     }, delay);
   }
 
-  private sendWsRaw(msg: Record<string, unknown>): boolean {
+  private sendWsBytes(bytes: Uint8Array): boolean {
+    if (bytes.byteLength === 0) return false;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
-      ws.send(JSON.stringify(msg));
+      ws.send(bytes as unknown as ArrayBufferView<ArrayBuffer>);
       return true;
     } catch {
       return false;
     }
+  }
+
+  private sendRelayTo(socketId: string, inner: Uint8Array): boolean {
+    if (inner.byteLength === 0) return false;
+    return this.sendWsBytes(encodeRelayTo(socketId, inner));
+  }
+
+  private sendRelayAll(inner: Uint8Array): boolean {
+    if (inner.byteLength === 0) return false;
+    return this.sendWsBytes(encodeRelayAll(inner));
   }
 
   /** Another tab took over hosting: stop simulating and never auto-reconnect. */
@@ -505,48 +548,45 @@ export class HostSession {
     }
   }
 
-  private handleWsRaw(raw: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    const msg = parsed as Record<string, unknown>;
-    const t = typeof msg.t === "string" ? msg.t : "";
+  private handleWsBytes(bytes: Uint8Array): void {
+    if (bytes.byteLength < 1) return;
+    const op = bytes[0]!;
 
-    if (t === "__replaced") {
+    if (op === OP_REPLACED) {
       this.markReplaced();
       return;
     }
-    if (t === "__init") {
-      const ids: string[] = [];
-      if (Array.isArray(msg.controllers)) {
-        for (const id of msg.controllers) {
-          if (typeof id === "string") ids.push(id);
-        }
-      }
-      const present = new Set(ids);
+    if (op === OP_INIT) {
+      const init = decodeDoInit(bytes);
+      if (!init) return;
+      const present = new Set(init.controllers);
       const currentPeers = Array.from(this.peers);
       for (const peer of currentPeers) {
         if (!present.has(peer)) this.dropPeer(peer);
       }
-      for (const id of ids) this.addPeer(id);
+      for (const id of init.controllers) this.addPeer(id);
       return;
     }
-    if (t === "__peer_join") {
-      if (typeof msg.id === "string") this.addPeer(msg.id);
+    if (op === OP_PEER_JOIN) {
+      const id = decodePeerEvent(bytes);
+      if (id) this.addPeer(id);
       return;
     }
-    if (t === "__peer_leave") {
-      if (typeof msg.id === "string") this.dropPeer(msg.id);
+    if (op === OP_PEER_LEAVE) {
+      const id = decodePeerEvent(bytes);
+      if (id) this.dropPeer(id);
       return;
     }
-    if (t === "__from") {
-      if (typeof msg.id !== "string") return;
-      if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data)) return;
-      this.handleFromPeer(msg.id, msg.data as Record<string, unknown>);
+    if (op === OP_RELAY_FROM) {
+      const rel = decodeRelayWithId(bytes);
+      if (!rel || rel.inner.byteLength < 1) return;
+      if (rel.inner[0] === OP_RTC_SIGNAL) {
+        const sig = decodeRtcSignal(rel.inner);
+        if (sig) this.handleFromPeer(rel.id, sig);
+        return;
+      }
+      const msg = decodeClientMsg(rel.inner);
+      if (msg) this.handleFromPeer(rel.id, msg);
     }
   }
 
@@ -672,10 +712,9 @@ export class HostSession {
 
     if (typeof data.msgId === "string") {
       const msgId = data.msgId;
-      const ack = { t: CTRL_ACK_TYPE, msgId };
       let acked = false;
-      if (fromLink && fromLink.isOpen()) acked = fromLink.sendCtrl(ack);
-      if (!acked) this.sendWsRaw({ t: "__to", to: socketId, data: ack });
+      if (fromLink && fromLink.isOpen()) acked = fromLink.sendCtrlBytes(encodeCtrlAck(msgId));
+      if (!acked) this.sendRelayTo(socketId, encodeCtrlAck(msgId));
       if (!this.ctrlReceiver.accept(key, msgId)) {
         this.ctrlDuplicates++;
         return;
@@ -692,8 +731,7 @@ export class HostSession {
     const peer = new PeerLink({
       role: "host",
       sendSignal: (sig) => {
-        // Host signaling carries `to` inside the DO data payload.
-        const ok = this.sendWsRaw({ t: "__to", to: socketId, data: { ...sig, to: socketId } });
+        const ok = this.sendRelayTo(socketId, encodeRtcSignal(sig));
         if (!ok) link?.fail();
       },
       onGameMessage: (msg, channel) => {
@@ -738,19 +776,21 @@ export class HostSession {
 
   private sendToController(key: string, msg: Record<string, unknown>): void {
     const t = typeof msg.t === "string" ? msg.t : "";
+    const bytes = encodeServerMsg(msg, true);
+    if (bytes.byteLength === 0) return;
     const link = this.keyToLink.get(key);
     if (link && link.isOpen() && t !== "lobby") {
-      if (link.sendCtrl(msg)) return;
+      if (link.sendCtrlBytes(bytes)) return;
     }
     const target = this.keyToSocket.get(key) ?? (this.peers.has(key) ? key : null);
-    if (target !== null) this.sendWsRaw({ t: "__to", to: target, data: msg });
+    if (target !== null) this.sendRelayTo(target, bytes);
   }
 
   private sendToAllControllers(msg: Record<string, unknown>): void {
     // Skip WS serialization/broadcast when no remote phones are connected (e.g. Pass & Play).
     if (this.peers.size === 0) return;
     // Lobby broadcasts stay on the reliable WS relay (tiny + infrequent).
-    this.sendWsRaw({ t: "__to", to: "*", data: msg });
+    this.sendRelayAll(encodeServerMsg(msg));
   }
 
   // ---------- Local UI send API ----------
@@ -759,14 +799,32 @@ export class HostSession {
     if (this.closed || this.replaced || !this.bridge) return false;
     this.bridge.handleLocalScreenMessage(msg);
     const t = typeof msg.t === "string" ? msg.t : "";
-    // Immediate feedback for interactive local controls without waiting for next tick.
-    if (t === "trigger" || t === "kamikaze" || t === "aim" || t === "pause") {
+    // Immediate feedback for discrete action/match controls; drag `aim` updates are
+    // picked up once per unified rAF right before rendering (no double flush).
+    if (
+      t === "trigger" ||
+      t === "kamikaze" ||
+      t === "pause" ||
+      t === "start_pass" ||
+      t === "next_round" ||
+      t === "quit_match"
+    ) {
       this.bridge.flushSnapshot();
     }
     return true;
   }
 
-  // ---------- Simulation loop (rAF-aligned when visible, fallback timer when hidden) ----------
+  /** Advance simulation + peer links once from an external unified rAF loop. */
+  stepFrame(now: number): void {
+    if (this.closed || this.replaced || !this.bridge) return;
+    if (this.lastFrameMs === 0) {
+      this.lastFrameMs = now;
+      this.lastLinkTickMs = now;
+    }
+    this.stepSimulation(now);
+  }
+
+  // ---------- Simulation loop (unified rAF when visible, fallback timer when hidden) ----------
 
   private stepSimulation(now: number): void {
     if (this.closed || this.replaced) return;
@@ -799,6 +857,13 @@ export class HostSession {
       if (this.simTimer !== null) {
         window.clearInterval(this.simTimer);
         this.simTimer = null;
+      }
+      if (this.opts.externalRaf) {
+        if (this.simRaf !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(this.simRaf);
+          this.simRaf = null;
+        }
+        return;
       }
       if (this.simRaf === null) {
         const onRaf = (): void => {

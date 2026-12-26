@@ -1,7 +1,7 @@
 "use strict";
 
 // Full-stack cloud E2E for THE HOA (zero npm dependencies, raw CDP + workerd):
-// - bundles the real Worker (worker/index.ts) with esbuild and asserts HoaRoom export
+// - bundles the real Worker (worker/index.ts) with Bun.build and asserts HoaRoom export
 // - serves the real production dist/ through a workerd module asset worker
 // - runs real HoaRoom Durable Objects in real workerd on a loopback port
 // - drives real headless Chromium/Helium pages via CDP:
@@ -18,15 +18,6 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { createRequire } = require("node:module");
-
-const requireFromHere = createRequire(__filename);
-let esbuild;
-try {
-  esbuild = requireFromHere("esbuild");
-} catch {
-  esbuild = createRequire(requireFromHere.resolve("vite"))("esbuild");
-}
 
 const HOA_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(HOA_ROOT, "..", "..");
@@ -424,8 +415,8 @@ class CDP {
 }
 
 async function main() {
-  const distReady = ["index.html", "play.html", "game-core.wasm", "layouts-bundle.json"].every(
-    (f) => fs.existsSync(path.join(DIST, f)),
+  const distReady = ["index.html", "play.html", "game-core.wasm", "layouts.bin"].every((f) =>
+    fs.existsSync(path.join(DIST, f)),
   );
   if (!distReady) {
     console.log("e2e-cloud: dist build artifacts missing; running build.cjs once");
@@ -446,8 +437,8 @@ async function main() {
     "missing dist/game-core.wasm; run build first",
   );
   assert.ok(
-    fs.existsSync(path.join(DIST, "layouts-bundle.json")),
-    "missing dist/layouts-bundle.json; run build first",
+    fs.existsSync(path.join(DIST, "layouts.bin")),
+    "missing dist/layouts.bin; run build first",
   );
 
   const workerdBin = findWorkerdBinary();
@@ -460,15 +451,16 @@ async function main() {
   const workerdDir = path.join(rtDir, "workerd");
 
   const workerBundle = path.join(workerdDir, "worker.mjs");
-  await esbuild.build({
-    entryPoints: [path.join(HOA_ROOT, "worker", "index.ts")],
-    bundle: true,
+  const bundleRes = await Bun.build({
+    entrypoints: [path.join(HOA_ROOT, "worker", "index.ts")],
+    outdir: workerdDir,
+    naming: "worker.mjs",
     format: "esm",
-    platform: "neutral",
-    target: "es2022",
-    outfile: workerBundle,
-    logLevel: "silent",
+    target: "browser",
   });
+  if (!bundleRes.success) {
+    throw new AggregateError(bundleRes.logs, "Failed to bundle worker/index.ts");
+  }
   const bundledMod = await import(`file://${workerBundle}`);
   assert.equal(typeof bundledMod.HoaRoom, "function", "worker bundle must export HoaRoom");
   assert.equal(
@@ -1162,13 +1154,7 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       "game-core.wasm fetched",
     );
     assert.match(wasmResp.mimeType, /wasm/, "wasm MIME type");
-    await waitNetworkResponse(
-      "/layouts-bundle.json",
-      200,
-      netStart,
-      15000,
-      "layouts bundle fetched",
-    );
+    await waitNetworkResponse("/layouts.bin", 200, netStart, 15000, "layouts.bin fetched");
     const room = lobbyInfo.room;
     console.log(`e2e-cloud: big screen room=${room} wasm=${wasmResp.status} layouts ok`);
     await screenshot(screenA.sessionId, "live-web-lobby.png", 15000);
@@ -1416,12 +1402,14 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       `(() => { const l = window.__hoaHost.lobby(); return { previewSlot: l.previewSlot, teamA: l.layouts.teamA, teamB: l.layouts.teamB, central: l.layouts.central }; })()`,
     );
     console.log("e2e-cloud: preview lobby", JSON.stringify(previewLayout));
-    await waitNetworkResponse(
-      `/layouts/${previewLayout.teamA}.json`,
-      200,
-      previewReqStart,
-      15000,
-      "screen fetched preview layout JSON",
+    // PreviewLoader decodes directly from the startup /layouts.bin buffer (zero extra JSON fetch).
+    const extraLayoutReq = networkResponses
+      .slice(previewReqStart)
+      .filter((ev) => ev.url.includes("/layouts/"));
+    assert.equal(
+      extraLayoutReq.length,
+      0,
+      `expected zero /layouts/*.json fetches during preview, saw: ${JSON.stringify(extraLayoutReq)}`,
     );
     await waitEval(
       screenA.sessionId,
@@ -1433,16 +1421,15 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     const previewCanvas = await evalJs(
       screenA.sessionId,
       `(() => {
-        const c = document.getElementById("stage");
-        const ctx = c.getContext("2d");
-        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
         let nonBlank = 0;
         const colors = new Set();
         for (let i = 0; i < d.length; i += 4 * 97) {
           if (d[i + 3] > 0 && (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245)) nonBlank++;
           colors.add((d[i] >> 4) + "," + (d[i + 1] >> 4) + "," + (d[i + 2] >> 4));
         }
-        return { nonBlank, colors: colors.size };
+        return { nonBlank, colors: colors.size, renderer: window.__hoaScreenDebug?.().renderer };
       })()`,
     );
     assert.ok(
@@ -1573,16 +1560,22 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     const canvasStats = await evalJs(
       screenA.sessionId,
       `(() => {
-        const c = document.getElementById("stage");
-        const ctx = c.getContext("2d");
-        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
         let nonBlank = 0;
         const colors = new Set();
         for (let i = 0; i < d.length; i += 4 * 97) {
           if (d[i + 3] > 0 && (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245)) nonBlank++;
           colors.add((d[i] >> 4) + "," + (d[i + 1] >> 4) + "," + (d[i + 2] >> 4));
         }
-        return { w: c.width, h: c.height, nonBlank, colors: colors.size, blood: document.body.classList.contains("blood-mode") };
+        return {
+          w: img.width,
+          h: img.height,
+          nonBlank,
+          colors: colors.size,
+          blood: document.body.classList.contains("blood-mode"),
+          renderer: window.__hoaScreenDebug?.().renderer,
+        };
       })()`,
     );
     assert.ok(canvasStats.nonBlank > 200, `canvas blank: ${JSON.stringify(canvasStats)}`);
@@ -1893,8 +1886,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     await screenshot(screenA.sessionId, "live-web-aim.png", 15000);
     await screenshot(active.page.sessionId, "live-web-aim-phone-pull.png", 8000);
 
-    // Release to fire the shot (touch:false) over the P2P aim channel.
-    const aimReceivedBeforeRelease = hostStatsDuring.p2pAimReceived;
+    // Release to fire the shot (touch:false) over the reliable P2P ctrl channel.
+    const ctrlReceivedBeforeRelease = hostStatsDuring.p2pCtrlReceived;
     await cdp.send(
       "Input.dispatchMouseEvent",
       { type: "mouseReleased", x: endX, y: endY, button: "left", buttons: 0, clickCount: 1 },
@@ -1993,9 +1986,9 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     }
     await waitEval(
       screenA.sessionId,
-      `window.__hoaHost.linkStats().p2pAimReceived > ${aimReceivedBeforeRelease}`,
+      `window.__hoaHost.linkStats().p2pCtrlReceived > ${ctrlReceivedBeforeRelease}`,
       15000,
-      "host received release aim over P2P",
+      "host received release-to-fire over reliable P2P ctrl channel",
     );
 
     // ================================================================
@@ -2006,14 +1999,13 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     const bloodFrame = await evalJs(
       screenA.sessionId,
       `(() => {
-        const c = document.getElementById("stage");
-        const ctx = c.getContext("2d");
-        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
         let warm = 0;
         let nonBlank = 0;
         let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
         const samples = [];
-        const w = c.width;
+        const w = img.width;
         for (let i = 0; i < d.length; i += 4) {
           const r = d[i], g = d[i + 1], b = d[i + 2];
           if (r > 190 && g > 150 && b < 110) {
@@ -2030,13 +2022,18 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
           if (r < 245 || g < 245 || b < 245) nonBlank++;
         }
         const s = window.__hoaHost.snap();
+        const dbg = window.__hoaHost.screenDebug();
         return {
           warm,
           nonBlank,
           warmBounds: warm ? { minX, minY, maxX, maxY } : null,
           warmSamples: samples,
-          canvasSize: [w, c.height],
+          canvasSize: [w, img.height],
           blood: document.body.classList.contains("blood-mode"),
+          renderer: dbg.renderer,
+          renderStats: dbg.renderStats,
+          hudRedraws: dbg.hudRedraws,
+          hudSkips: dbg.hudSkips,
           phase: s ? s.phase : null,
           bullets: s && s.bullets ? s.bullets.length : 0,
         };
@@ -3162,17 +3159,23 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
       const bloodFlight = await evalJs(
         passBlood.sessionId,
         `new Promise((resolve) => {
+          let frames = 0;
           const check = () => {
+            frames++;
+            const debug = window.__hoaHost.screenDebug();
+            if (frames < 12 && Math.abs(debug.groundY - ${bloodTurnStart.groundY}) <= 4) {
+              requestAnimationFrame(check);
+              return;
+            }
             const s = window.__hoaHost.snap();
-            const c = document.getElementById("stage");
-            const ctx = c.getContext("2d");
-            const d = ctx.getImageData(0, 0, c.width, c.height).data;
+            const img = window.__hoaCaptureComposite();
+            const d = img.data;
             let warm = 0;
             for (let i = 0; i < d.length; i += 4) {
               if (d[i] > 190 && d[i + 1] > 150 && d[i + 2] < 110) warm++;
             }
             resolve({
-              debug: window.__hoaHost.screenDebug(),
+              debug,
               phase: s ? s.phase : null,
               camMode: s && s.cam ? s.cam.mode : null,
               cam: s && s.cam
@@ -3331,9 +3334,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     const fixtureCanvas = await evalJs(
       fixtureScreen.sessionId,
       `(() => {
-        const c = document.getElementById("stage");
-        const ctx = c.getContext("2d");
-        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
         let nonBlank = 0;
         for (let i = 0; i < d.length; i += 4 * 97) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) nonBlank++;
         return nonBlank;
@@ -3343,9 +3345,8 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     const fixtureBloodWarm = await evalJs(
       fixtureScreen.sessionId,
       `(() => {
-        const c = document.getElementById("stage");
-        const ctx = c.getContext("2d");
-        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
         let warm = 0;
         for (let i = 0; i < d.length; i += 4) {
           const r = d[i], g = d[i + 1], b = d[i + 2];
@@ -3357,6 +3358,68 @@ ${fallbackFontDirs.map((dir) => `  <dir>${dir}</dir>`).join("\n")}
     assert.equal(fixtureBloodWarm, 0, "fixture blood aim frame has warm yellow/amber pixels");
     await sleep(200);
     await screenshot(fixtureScreen.sessionId, "fixture-blood.png", 15000);
+
+    // Verify ?renderer=2d Canvas 2D fallback (Normal + Blood Mode, warm: 0).
+    await navigate(fixtureScreen.sessionId, `${base}/?fixture=ingame&renderer=2d&room=FIX2D`);
+    await waitEval(
+      fixtureScreen.sessionId,
+      `document.body.classList.contains("in-game") && window.__hoaScreenDebug?.().renderer === "2d"`,
+      15000,
+      "fixture ingame 2d fallback renderer",
+    );
+    const fallback2dNormal = await evalJs(
+      fixtureScreen.sessionId,
+      `(() => {
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
+        let nonBlank = 0;
+        for (let i = 0; i < d.length; i += 4 * 97) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) nonBlank++;
+        return { nonBlank, renderer: window.__hoaScreenDebug?.().renderer };
+      })()`,
+    );
+    assert.equal(fallback2dNormal.renderer, "2d", "normal ?renderer=2d must report 2d");
+    assert.ok(
+      fallback2dNormal.nonBlank > 200,
+      `2d fallback normal canvas blank (${fallback2dNormal.nonBlank})`,
+    );
+
+    await navigate(
+      fixtureScreen.sessionId,
+      `${base}/?fixture=ingame&blood=1&renderer=2d&room=FIX2D`,
+    );
+    await waitEval(
+      fixtureScreen.sessionId,
+      `document.body.classList.contains("blood-mode") && window.__hoaScreenDebug?.().renderer === "2d"`,
+      15000,
+      "fixture blood 2d fallback renderer",
+    );
+    const fallback2dBlood = await evalJs(
+      fixtureScreen.sessionId,
+      `(() => {
+        const img = window.__hoaCaptureComposite();
+        const d = img.data;
+        let nonBlank = 0;
+        let warm = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          if (r < 245 || g < 245 || b < 245) nonBlank++;
+          if (r > 190 && g > 150 && b < 110) warm++;
+        }
+        return { nonBlank, warm, renderer: window.__hoaScreenDebug?.().renderer };
+      })()`,
+    );
+    assert.equal(fallback2dBlood.renderer, "2d", "blood ?renderer=2d must report 2d");
+    assert.ok(
+      fallback2dBlood.nonBlank > 5000,
+      `2d fallback blood canvas blank (${fallback2dBlood.nonBlank})`,
+    );
+    assert.equal(
+      fallback2dBlood.warm,
+      0,
+      "2d fallback blood aim frame has warm yellow/amber pixels",
+    );
+    console.log("e2e-cloud: ?renderer=2d fallback ok", JSON.stringify(fallback2dBlood));
+
     await waitNetworkResponse(
       "/fonts/Bangers-Regular.ttf",
       200,

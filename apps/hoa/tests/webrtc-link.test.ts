@@ -9,12 +9,20 @@ import {
   type PeerLinkState,
   type PeerRole,
 } from "../src/webrtc-link";
+import {
+  OP_P2P_PING,
+  OP_P2P_PONG,
+  encodeClientMsg,
+  encodePing,
+  encodeServerMsg,
+} from "../src/wire";
 
 class FakeChannel {
   label: string;
   options: RTCDataChannelInit | undefined;
   readyState: RTCDataChannelState = "connecting";
-  sent: string[] = [];
+  binaryType: BinaryType = "blob";
+  sent: Uint8Array[] = [];
   closed = false;
   failSend = false;
   remoteId = "";
@@ -28,10 +36,14 @@ class FakeChannel {
     this.options = options;
   }
 
-  send(data: string): void {
+  send(data: ArrayBufferView | ArrayBuffer): void {
     if (this.failSend) throw new Error("send failed");
     if (this.readyState !== "open") throw new Error("channel not open");
-    this.sent.push(data);
+    const u8 =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data.slice(0))
+        : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+    this.sent.push(u8);
   }
 
   close(): void {
@@ -46,7 +58,18 @@ class FakeChannel {
   }
 
   receive(payload: unknown): void {
-    const data = typeof payload === "string" ? payload : JSON.stringify(payload);
+    if (payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
+      this.onmessage?.({ data: payload } as MessageEvent);
+      return;
+    }
+    const rec = payload as Record<string, unknown>;
+    let data: Uint8Array;
+    if (rec.t === "__p2p_ping") data = encodePing(OP_P2P_PING, Number(rec.ts ?? 0));
+    else if (rec.t === "__p2p_pong") data = encodePing(OP_P2P_PONG, Number(rec.ts ?? 0));
+    else {
+      const c = encodeClientMsg(rec);
+      data = c.byteLength > 0 ? c : encodeServerMsg(rec);
+    }
     this.onmessage?.({ data } as MessageEvent);
   }
 
@@ -303,21 +326,25 @@ test("link is open only when both aim and ctrl channels are open and pc usable",
   assert.equal(pc.closed, true);
 });
 
-test("sendAim and sendCtrl return false when closed and send JSON when open", async () => {
+test("sendAim and sendCtrl return false when closed and send binary when open", async () => {
   const { link, aim, ctrl } = await openHostLink();
-  assert.equal(link.sendAim({ t: "aim", distance: 5, seq: 1 }), true);
-  assert.deepEqual(aim.sent, [JSON.stringify({ t: "aim", distance: 5, seq: 1 })]);
-  assert.equal(link.sendCtrl({ t: "trigger", msgId: "a:1" }), true);
-  assert.deepEqual(ctrl.sent, [JSON.stringify({ t: "trigger", msgId: "a:1" })]);
+  assert.equal(link.sendAim({ t: "aim", distance: 5, degree: 0, touch: true }), true);
+  assert.equal(aim.sent.length, 1);
+  assert.equal(aim.sent[0]!.byteLength, 10);
+  assert.equal(aim.sent[0]![0], 0x01); // OP_AIM
+  assert.equal(link.sendCtrl({ t: "master", master: true }), true);
+  assert.equal(ctrl.sent.length, 1);
+  assert.equal(ctrl.sent[0]!.byteLength, 2);
+  assert.equal(ctrl.sent[0]![0], 0x0f); // OP_MASTER
 
   // A fresh link is not open -> both return false without throwing.
   const h = makeLink("host");
   assert.equal(h.link.sendAim({ t: "aim" }), false);
-  assert.equal(h.link.sendCtrl({ t: "trigger" }), false);
+  assert.equal(h.link.sendCtrl({ t: "master", master: true }), false);
 
   // Send throw marks failed and returns false.
   ctrl.failSend = true;
-  assert.equal(link.sendCtrl({ t: "trigger" }), false);
+  assert.equal(link.sendCtrl({ t: "master", master: true }), false);
   assert.equal(link.getState(), "failed");
   assert.equal(link.isOpen(), false);
   assert.equal(link.sendAim({ t: "aim" }), false);
@@ -327,17 +354,20 @@ test("incoming game messages keep channel identity; internal ping/pong are filte
   const { link, aim, ctrl, messages, setClock } = await openHostLink();
   setClock(5000);
 
-  aim.receive({ t: "aim", distance: 12, degree: 44, seq: 1 });
+  aim.receive({ t: "aim", distance: 12, degree: 44, touch: true, cancelled: false });
   ctrl.receive({ t: "trigger" });
   assert.deepEqual(messages, [
-    { msg: { t: "aim", distance: 12, degree: 44, seq: 1 }, channel: "aim" },
+    { msg: { t: "aim", distance: 12, degree: 44, touch: true, cancelled: false }, channel: "aim" },
     { msg: { t: "trigger" }, channel: "ctrl" },
   ]);
 
-  // Internal ping is answered immediately on ctrl and never delivered.
+  // Internal ping is answered immediately on ctrl with OP_P2P_PONG (9 bytes) and never delivered.
   ctrl.receive({ t: "__p2p_ping", ts: 1234 });
   assert.equal(messages.length, 2);
-  assert.deepEqual(ctrl.sent.at(-1), JSON.stringify({ t: "__p2p_pong", ts: 1234 }));
+  const pong = ctrl.sent.at(-1)!;
+  assert.equal(pong.byteLength, 9);
+  assert.equal(pong[0], OP_P2P_PONG);
+  assert.equal(new DataView(pong.buffer).getFloat64(1, true), 1234);
 
   // Internal pong updates rtt without reaching the game handler.
   setClock(5012);
@@ -346,14 +376,10 @@ test("incoming game messages keep channel identity; internal ping/pong are filte
   assert.equal(link.isOpen(), true);
   assert.equal(messages.length, 2);
 
-  // Other internal transport messages are swallowed too.
-  ctrl.receive({ t: "__p2p_other", x: 1 });
-  assert.equal(messages.length, 2);
-
-  // Malformed JSON and non-object payloads are ignored.
-  ctrl.receive("not json");
-  ctrl.receive("[]");
-  ctrl.receive("42");
+  // Non-binary and unknown opcode payloads are ignored.
+  ctrl.receive(new Uint8Array([0xfe]));
+  ctrl.receive(new Uint8Array(0));
+  ctrl.onmessage?.({ data: "not binary" } as MessageEvent);
   assert.equal(messages.length, 2);
 });
 
@@ -386,10 +412,11 @@ test("phone handles offer, answers, receives channels, and queues early ICE", as
   assert.equal(h.link.isOpen(), true);
   assert.equal(h.link.getState(), "open");
 
-  assert.equal(h.link.sendCtrl({ t: "join_team", team: 0, msgId: "a:1" }), true);
-  assert.deepEqual(ctrl.sent, [JSON.stringify({ t: "join_team", team: 0, msgId: "a:1" })]);
-  assert.equal(h.link.sendAim({ t: "aim", distance: 1, seq: 1 }), true);
-  assert.deepEqual(aim.sent, [JSON.stringify({ t: "aim", distance: 1, seq: 1 })]);
+  assert.equal(h.link.sendCtrl({ t: "join_team", team: 0 }), true);
+  assert.deepEqual(Array.from(ctrl.sent[0]!), [0x09, 0x00]); // OP_JOIN_TEAM, team=0
+  assert.equal(h.link.sendAim({ t: "aim", distance: 1, degree: 0, touch: true }), true);
+  assert.equal(aim.sent[0]!.byteLength, 10);
+  assert.equal(aim.sent[0]![0], 0x01); // OP_AIM
 
   // Null end-of-candidates is guarded; rejected late ICE is swallowed.
   await h.link.handleSignal({ t: "rtc-ice", candidate: null });
@@ -475,7 +502,9 @@ test("heartbeat sends ping every 2s, degrades after >6s without pong, recovers o
   h.link.tick(1000);
   const afterFirst = ctrl.sent.length;
   assert.equal(afterFirst, 1);
-  assert.deepEqual(JSON.parse(ctrl.sent[0]!), { t: "__p2p_ping", ts: 1000 });
+  assert.equal(ctrl.sent[0]!.byteLength, 9);
+  assert.equal(ctrl.sent[0]![0], OP_P2P_PING);
+  assert.equal(new DataView(ctrl.sent[0]!.buffer).getFloat64(1, true), 1000);
 
   h.setClock(1500);
   h.link.tick(1500);
@@ -489,7 +518,8 @@ test("heartbeat sends ping every 2s, degrades after >6s without pong, recovers o
   h.setClock(3000);
   h.link.tick(3000);
   assert.equal(ctrl.sent.length, afterFirst + 1);
-  assert.equal((JSON.parse(ctrl.sent.at(-1)!) as { ts: number }).ts, 3000);
+  const secondPing = ctrl.sent.at(-1)!;
+  assert.equal(new DataView(secondPing.buffer).getFloat64(1, true), 3000);
 
   // 6000 ms since first ping (not > 6000) still healthy.
   h.setClock(7000);
@@ -506,12 +536,13 @@ test("heartbeat sends ping every 2s, degrades after >6s without pong, recovers o
   assert.equal(h.link.sendCtrl({ t: "trigger" }), false);
 
   // Heartbeat still pings while degraded so recovery is possible.
-  const lastPing = JSON.parse(ctrl.sent.at(-1)!) as { t: string; ts: number };
-  assert.equal(lastPing.t, "__p2p_ping");
-  assert.equal(lastPing.ts, 7000);
+  const lastPingBuf = ctrl.sent.at(-1)!;
+  assert.equal(lastPingBuf[0], OP_P2P_PING);
+  const lastPingTs = new DataView(lastPingBuf.buffer).getFloat64(1, true);
+  assert.equal(lastPingTs, 7000);
 
   h.setClock(7025);
-  ctrl.receive({ t: "__p2p_pong", ts: lastPing.ts });
+  ctrl.receive({ t: "__p2p_pong", ts: lastPingTs });
   assert.equal(h.link.getRttMs(), 25);
   assert.equal(h.link.isOpen(), true);
   assert.equal(h.link.getState(), "open");

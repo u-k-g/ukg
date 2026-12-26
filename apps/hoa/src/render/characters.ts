@@ -11,7 +11,7 @@ import {
   strokeLine,
 } from "./common";
 import { bloodActiveIris, bloodCtx, setBloodActiveIris } from "./blood";
-import { bloodTeamColor } from "../blood-core";
+import { BLOOD_COLORS, bloodTeamColor } from "../blood-core";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -1746,4 +1746,197 @@ export function drawLauncher(
   }
   ctx.restore();
   void time;
+}
+
+// ---------- Cached full-body character, gravestone & launcher sprites ----------
+
+export interface CachedCharSprite {
+  canvas: HTMLCanvasElement;
+  /** Canonical character height in CSS px (`pxH`) used when baking this sprite. */
+  baseH: number;
+  /** Sprite logical width in CSS px (centered on character center). */
+  cssW: number;
+  /** Sprite logical height in CSS px (centered on character center). */
+  cssH: number;
+}
+
+const CHAR_SPRITE_BASE_H = 88;
+const CHAR_SPRITE_W_RATIO = 1.5;
+const CHAR_SPRITE_H_RATIO = 1.62;
+const charSpriteCache = new Map<number, CachedCharSprite>();
+const gravestoneCache = new Map<number, CachedCharSprite>();
+const launcherSpriteCache = new Map<string, CachedCharSprite>();
+
+export function clearCharacterCaches(): void {
+  portraitCache.clear();
+  charSpriteCache.clear();
+  gravestoneCache.clear();
+  launcherSpriteCache.clear();
+}
+
+export function drawGravestone(
+  cx: Ctx,
+  x: number,
+  y: number,
+  s: number,
+  time: number,
+  blood = false,
+): void {
+  cx.save();
+  cx.translate(x, y);
+  cx.scale(s, s);
+  if (blood) {
+    fillEllipse(cx, 0, 0, 0.75, 0.14, "rgba(0,0,0,0.5)");
+    fillRoundRect(cx, -0.55, -1.25, 1.1, 1.28, 0.36, "#1a1417");
+    fillRoundRect(cx, -0.55, -1.25, 1.1, 0.34, 0.34, "#2b1c21");
+    cx.strokeStyle = BLOOD_COLORS.red;
+    cx.lineWidth = 0.07;
+    cx.strokeRect(-0.55, -1.25, 1.1, 1.28);
+    fillRoundRect(cx, -0.25, -0.98, 0.5, 0.14, 0.05, "#ff4057");
+    fillRoundRect(cx, -0.07, -1.16, 0.14, 0.5, 0.05, "#ff4057");
+    cx.fillStyle = "#ff4057";
+    cx.font = '700 0.21px "HoaMono", monospace';
+    cx.textAlign = "center";
+    cx.fillText("RIP", 0, -0.16);
+    cx.restore();
+    void time;
+    return;
+  }
+  fillEllipse(cx, 0, 0, 0.75, 0.14, "rgba(20,30,25,0.18)");
+  fillRoundRect(cx, -0.55, -1.25, 1.1, 1.28, 0.36, "#8a949e");
+  fillRoundRect(cx, -0.55, -1.25, 1.1, 0.34, 0.34, "#a8b2bc");
+  fillRoundRect(cx, -0.25, -0.98, 0.5, 0.14, 0.05, "#5c6670");
+  fillRoundRect(cx, -0.07, -1.16, 0.14, 0.5, 0.05, "#5c6670");
+  cx.fillStyle = "#5c6670";
+  cx.font = "700 0.2px sans-serif";
+  cx.textAlign = "center";
+  cx.fillText("RIP", 0, -0.16);
+  cx.restore();
+  void time;
+}
+
+export function getGravestoneSprite(blood: boolean): CachedCharSprite | null {
+  if (typeof document === "undefined") return null;
+  const dpr = portraitDpr();
+  const key = (blood ? 1 : 0) | (Math.round(dpr * 4) << 1);
+  const hit = gravestoneCache.get(key);
+  if (hit) return hit;
+  const baseScale = 44; // world unit -> CSS px
+  const cssW = Math.ceil(1.8 * baseScale);
+  const cssH = Math.ceil(1.6 * baseScale);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(cssW * dpr);
+  canvas.height = Math.ceil(cssH * dpr);
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Foot anchor is at (cssW / 2, cssH * 0.86)
+  drawGravestone(g, cssW / 2, cssH * 0.86, baseScale, 0, blood);
+  const entry: CachedCharSprite = { canvas, baseH: baseScale, cssW, cssH };
+  gravestoneCache.set(key, entry);
+  return entry;
+}
+
+export function getCharacterSprite(
+  charIndex: number,
+  team: number,
+  stateIndex: number,
+  blood: boolean,
+  active: boolean,
+): CachedCharSprite | null {
+  if (typeof document === "undefined") return null;
+  const idx = clamp(Math.round(charIndex), 0, 8);
+  const st = clamp(Math.round(stateIndex), 0, 9);
+  const tBucket = team === 0 ? 1 : team === 1 ? 2 : 0;
+  const dpr = portraitDpr();
+  const dprQ = Math.round(dpr * 4);
+  const key =
+    idx |
+    (tBucket << 4) |
+    (st << 6) |
+    ((blood ? 1 : 0) << 10) |
+    ((active ? 1 : 0) << 11) |
+    (dprQ << 12);
+  const hit = charSpriteCache.get(key);
+  if (hit) return hit;
+
+  const baseH = CHAR_SPRITE_BASE_H;
+  const cssW = Math.ceil(baseH * CHAR_SPRITE_W_RATIO);
+  const cssH = Math.ceil(baseH * CHAR_SPRITE_H_RATIO);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(cssW * dpr);
+  canvas.height = Math.ceil(cssH * dpr);
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawCharacter(g, idx, {
+    x: cssW / 2,
+    y: cssH / 2,
+    heightWorld: 2.0,
+    pxPerWorld: baseH / 2,
+    angleDeg: 0,
+    facing: 1,
+    stateIndex: st,
+    time: 1.0, // non-blinking canonical frame
+    lookAngleDeg: 0,
+    blood,
+    active,
+    team: team === 0 || team === 1 ? team : undefined,
+  });
+  if (charSpriteCache.size >= 96) charSpriteCache.clear();
+  const entry: CachedCharSprite = { canvas, baseH, cssW, cssH };
+  charSpriteCache.set(key, entry);
+  return entry;
+}
+
+export function drawCharacterCached(ctx: Ctx, charIndex: number, o: DrawCharOptions): void {
+  const pxH = Math.max(8, o.heightWorld * o.pxPerWorld);
+  const sprite = getCharacterSprite(
+    charIndex,
+    o.team ?? -1,
+    o.stateIndex,
+    Boolean(o.blood),
+    Boolean(o.active),
+  );
+  if (!sprite || pxH > sprite.baseH * 2.6) {
+    drawCharacter(ctx, charIndex, o);
+    return;
+  }
+  const scale = pxH / sprite.baseH;
+  const dw = sprite.cssW * scale;
+  const dh = sprite.cssH * scale;
+  const flipX = o.facing < 0;
+  const rotated = Math.abs(o.angleDeg) >= 0.15;
+  if (!flipX && !rotated) {
+    ctx.drawImage(sprite.canvas, o.x - dw / 2, o.y - dh / 2, dw, dh);
+    return;
+  }
+  ctx.save();
+  ctx.translate(o.x, o.y);
+  if (rotated) ctx.rotate((-o.angleDeg * Math.PI) / 180);
+  if (flipX) ctx.scale(-1, 1);
+  ctx.drawImage(sprite.canvas, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
+}
+
+export function getLauncherSprite(weaponId: string, blood: boolean): CachedCharSprite | null {
+  if (typeof document === "undefined") return null;
+  const dpr = portraitDpr();
+  const key = `${weaponId}|${blood ? 1 : 0}|${Math.round(dpr * 4)}`;
+  const hit = launcherSpriteCache.get(key);
+  if (hit) return hit;
+  const basePxPerWorld = 32;
+  const cssW = Math.ceil(basePxPerWorld * 2.8);
+  const cssH = Math.ceil(basePxPerWorld * 2.4);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(cssW * dpr);
+  canvas.height = Math.ceil(cssH * dpr);
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawLauncher(g, weaponId, cssW / 2, cssH / 2, 0, basePxPerWorld, 0, blood);
+  if (launcherSpriteCache.size >= 36) launcherSpriteCache.clear();
+  const entry: CachedCharSprite = { canvas, baseH: basePxPerWorld, cssW, cssH };
+  launcherSpriteCache.set(key, entry);
+  return entry;
 }

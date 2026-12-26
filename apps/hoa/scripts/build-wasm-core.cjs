@@ -29,20 +29,29 @@ const CORE_FILES = [
   "game.blood",
   "weapons.blood",
   "json.blood",
+  "wire_bin.blood",
 ];
 
 const EXPORT_SYMBOLS = [
   "hoa_create",
   "hoa_destroy",
   "hoa_configure",
+  "hoa_configure_bin",
   "hoa_load_layouts",
+  "hoa_load_layouts_bin",
   "hoa_tick",
   "hoa_on_message",
+  "hoa_on_msg_bin",
   "hoa_add_player",
   "hoa_remove_player",
   "hoa_lobby_json",
+  "hoa_lobby_bin",
   "hoa_view_json",
+  "hoa_view_bin",
   "hoa_snapshot_json",
+  "hoa_frame_bin",
+  "hoa_meta_json",
+  "hoa_meta_bin",
   "hoa_out_ptr",
   "hoa_out_len",
 ];
@@ -108,6 +117,13 @@ test "wasm_api native smoke" {
         assert viewText.contains("\\"t\\":\\"view\\"")
         assert wasm_impl_snapshot_json(h) > 0.0
         assert wasm_impl_out_len() > 0.0
+        assert wasm_impl_frame_bin(h) >= 128.0
+        assert wasm_impl_meta_json(h) > 0.0
+        let metaText = smoke_read_out()
+        assert metaText.contains("\\"t\\":\\"meta\\"")
+        assert wasm_impl_lobby_bin(h) > 10.0
+        assert wasm_impl_view_bin(h, pidPtr, pidLen) > 10.0
+        assert wasm_impl_meta_bin(h) > 18.0
         assert wasm_impl_destroy(h) == 1.0
     }
 }

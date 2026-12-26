@@ -599,12 +599,20 @@ test "weapon granola tap bursts deterministic radial minis at force 25; boosted 
     tk_move_char(mut g, 0u64, 0u64, -30.0, -30.0)
     tk_set_weapon(mut g, 6u64, 0u64)
     assert g.fire_active(60.0, 0.4)
-    for _ in 0..12 { g.tick() }
+    for _ in 0..12 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    let parentBody = g.world.get(g.bullets[0].bid)
+    let parentAng = parentBody.vy.atan2(parentBody.vx)
     assert g.trigger_active()
     assert count_live_bullets(g) == 10u64
+    // Tap-split emits burst FX puff + granola_split SFX without calling explode (no granola_boom).
+    assert tk_has_sound(g, "granola_split")
+    assert !tk_has_sound(g, "granola_boom")
+    let sawPuff = false
+    for f in g.fx { if f.kind == 2u64 && f.radius == 3.0 { sawPuff = true } }
+    assert sawPuff
     let sumX = 0.0
     let sumY = 0.0
-    let sawAxis = false
+    let step10 = TAU / 10.0
     let n = 0u64
     for b in g.bullets {
         if b.bid != 0u32 {
@@ -612,15 +620,16 @@ test "weapon granola tap bursts deterministic radial minis at force 25; boosted 
             let mb = g.world.get(b.bid)
             let sp = (mb.vx * mb.vx + mb.vy * mb.vy).sqrt()
             assert (sp - GRANOLA_MINI_FORCE).abs() < 0.01
+            let expectedAng = parentAng + (-5.0 + n.to_f64() + 0.5) * step10
+            let angDiff = wrap_pi(mb.vy.atan2(mb.vx) - expectedAng)
+            assert angDiff.abs() < 0.01
             sumX += mb.vx
             sumY += mb.vy
-            if (mb.vx - GRANOLA_MINI_FORCE).abs() < 0.01 && mb.vy.abs() < 0.01 { sawAxis = true }
             n += 1u64
         }
     }
     assert n == 10u64
     assert sumX.abs() < 0.01 && sumY.abs() < 0.01
-    assert sawAxis
     let miniBooms = 0u64
     let i = 0u64
     while i < 700u64 && g.phase == PHASE_PLAYING && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) {
@@ -631,7 +640,16 @@ test "weapon granola tap bursts deterministic radial minis at force 25; boosted 
         g.fx.clear()
     }
     assert miniBooms == 10u64
-    // same seed-independent deterministic burst for boosted 15
+    // Granola mini explosion deals real centerDamage (140) to nearby blocks.
+    let gdmg = tk_arena(209u64)
+    tk_only_shooter(mut gdmg)
+    gdmg.bullets = []
+    let targetBlk = gdmg.world.spawn(tk_static_block(0.0, -30.0, 4.0, 4.0, 7u64))
+    let mbid = spawn_projectile_body(mut gdmg, BK_GRAN_MINI, 0.0, -30.0, 0.0, 0.0, 0i64, 0.0)
+    let mbi = gdmg.new_bullet(BK_GRAN_MINI, mbid, 0u64, 0u64, 6u64, false, false, 1.0)
+    gdmg.detonate_bullet(mbi, 0.0, -30.0)
+    assert (gdmg.world.get(targetBlk).hp - (5000000.0 - 140.0)).abs() < 0.01
+    // same seed-independent deterministic burst for boosted 15 (middle mini aligned to parentAng)
     let g2 = tk_arena(21u64)
     tk_only_shooter(mut g2)
     tk_move_char(mut g2, 0u64, 0u64, -30.0, -30.0)
@@ -639,19 +657,24 @@ test "weapon granola tap bursts deterministic radial minis at force 25; boosted 
     g2.teams[0].boost = true
     assert g2.fire_active(60.0, 0.4)
     for _ in 0..12 { g2.tick() }
+    let parent2 = g2.world.get(g2.bullets[0].bid)
+    let parentAng2 = parent2.vy.atan2(parent2.vx)
     assert g2.trigger_active()
     assert count_live_bullets(g2) == 15u64
     let sumX2 = 0.0
     let sumY2 = 0.0
+    let sawCenter = false
     for b in g2.bullets {
         if b.bid != 0u32 {
             let mb = g2.world.get(b.bid)
             let sp = (mb.vx * mb.vx + mb.vy * mb.vy).sqrt()
             assert (sp - GRANOLA_MINI_FORCE).abs() < 0.01
+            if wrap_pi(mb.vy.atan2(mb.vx) - parentAng2).abs() < 0.01 { sawCenter = true }
             sumX2 += mb.vx
             sumY2 += mb.vy
         }
     }
+    assert sawCenter
     assert sumX2.abs() < 0.01 && sumY2.abs() < 0.01
 }
 
@@ -1279,4 +1302,34 @@ test "citation has no fixed 12-block pierce cap" {
     for bid in blockIds {
         assert g.world.find(bid) < 0
     }
+}
+
+test "drone bomb spawns with initial vy = -20 and weapon_speed matches clamp(ratio * maxPower, minPower, maxPower)" {
+    let droneW = weapon_def(8u64)
+    assert (weapon_speed(droneW, 0.0) - 20.0).abs() < 0.001
+    assert (weapon_speed(droneW, 0.2) - 20.0).abs() < 0.001
+    assert (weapon_speed(droneW, 0.5) - 35.0).abs() < 0.001
+    assert (weapon_speed(droneW, 1.0) - 70.0).abs() < 0.001
+    let citW = weapon_def(3u64)
+    assert (weapon_speed(citW, 0.5) - 74.0).abs() < 0.001
+    assert (weapon_speed(citW, 1.0) - 75.0).abs() < 0.001
+
+    let g = tk_arena(1288u64)
+    tk_only_shooter(mut g)
+    tk_move_char(mut g, 0u64, 0u64, -30.0, -20.0)
+    tk_set_weapon(mut g, 8u64, 0u64)
+    assert g.fire_active(65.0, 0.6)
+    for _ in 0..8 { g.tick(); g.sounds.clear(); g.fx.clear() }
+    assert g.trigger_active() // hover
+    assert g.trigger_active() // drop bomb 1
+    let foundBomb = false
+    for b in g.bullets {
+        if b.kind == BK_DRONE_BOMB && b.bid != 0u32 {
+            let bb = g.world.get(b.bid)
+            assert bb.vx.abs() < 0.001
+            assert (bb.vy - (-20.0)).abs() < 0.001
+            foundBomb = true
+        }
+    }
+    assert foundBomb
 }

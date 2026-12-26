@@ -219,6 +219,31 @@ function makeFakeWasm() {
       state.destroyedHandle = h;
       return 1;
     },
+    hoa_configure_bin(h: number, ptr: number, len: number) {
+      state.log.push("configure_bin");
+      const bytes = new Uint8Array(memory.buffer, ptr, len);
+      const dec = new TextDecoder();
+      let pos = 0;
+      const str8 = () => {
+        const l = bytes[pos++] ?? 0;
+        const s = dec.decode(bytes.subarray(pos, pos + l));
+        pos += l;
+        return s;
+      };
+      state.lastConfigure = JSON.stringify({
+        room: str8(),
+        publicOrigin: str8(),
+        lanOrigin: str8(),
+      });
+      return h === state.handle ? 1 : 0;
+    },
+    hoa_load_layouts_bin(h: number, ptr: number, len: number) {
+      state.log.push("load_layouts_bin");
+      void h;
+      const bytes = new Uint8Array(memory.buffer, ptr, len);
+      state.loads = len >= 8 ? new DataView(bytes.buffer, ptr, len).getUint16(6, true) : 0;
+      return state.loads;
+    },
     hoa_configure(h: number, ptr: number, len: number) {
       state.log.push("configure");
       state.lastConfigure = readStr(ptr, len);
@@ -376,7 +401,9 @@ test("WasmGameCore passes UTF-8 strings, reads out buffer before free, and close
     publicOrigin: "https://hoa.test",
     lanOrigin: "http://127.0.0.1:8787",
   });
-  assert.equal(core.loadLayouts({ a: "{}", b: "{}" }), 2);
+  const fakeLayoutsBin = new Uint8Array([0x48, 0x4f, 0x41, 0x4c, 1, 0, 2, 0, 0, 0, 0, 0]);
+  assert.equal(core.loadLayoutsBin(fakeLayoutsBin), 2);
+  assert.throws(() => core.loadLayouts({ a: "{}" }), /loadLayoutsBin/);
   core.tick(3);
   assert.equal(fake.state.tickSteps, 3);
   core.tick(0);
@@ -454,7 +481,7 @@ test("loadWasmGameCore supports injected instances, seed, and clear fetch failur
     () =>
       loadWasmGameCore("/missing.wasm", {
         fetchImpl: (async () =>
-          ({ ok: false, status: 404 }) as unknown as Response) as typeof fetch,
+          ({ ok: false, status: 404 }) as unknown as Response) as unknown as typeof fetch,
       }),
     /404/,
   );

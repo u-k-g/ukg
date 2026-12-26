@@ -1,0 +1,181 @@
+namespace hoa
+
+priv fn bytes_to_vec(b: std.bytes.Bytes) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < b.len() {
+        out.push(b.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+test "wire_bin f32 IEEE-754 round-trip" {
+    let vals: Vec<f64> = [0.0, 1.0, -1.0, 0.5, 45.25, 170.0, -41.5, 3.1415925, 1234.5]
+    for v in vals {
+        let bits = f64_to_f32_bits(v)
+        let back = f32_bits_to_f64(bits)
+        assert (back - v).abs() < 0.001
+    }
+    // Check exact IEEE-754 bit patterns
+    assert f64_to_f32_bits(0.0) == 0u64
+    assert f64_to_f32_bits(1.0) == 0x3f800000u64
+    assert f64_to_f32_bits(-1.0) == 0xbf800000u64
+    assert f64_to_f32_bits(45.0) == 0x42340000u64
+}
+
+test "wire_bin meta_bin, lobby_bin, view_bin headers and content" {
+    let g = game_new(11u64)
+    g.set_room("WBIN")
+    g.set_public_origin("https://hoa.ukg.one", "https://hoa.ukg.one")
+    let _ = g.add_player("p1", "Alice")
+    let _ = g.add_player("p2", "Bob")
+    g.join_team("p1", 0i64)
+    g.join_team("p2", 1i64)
+
+    let lb = bytes_to_vec(g.lobby_bin())
+    assert lb.len() > 20u64
+    assert lb[0] == OP_LOBBY
+    assert lb[1] == 0u8 // phase=lobby
+    assert lb[3] & 4u8 != 0u8 // canStart
+
+    let vb = bytes_to_vec(g.controller_view_bin("p1"))
+    assert vb.len() > 12u64
+    assert vb[0] == OP_VIEW
+    assert vb[1] == 1u8 // lobby
+    assert vb[2] == 0u8 // team 0
+
+    // Start game via binary OP_START_GAME
+    assert g.on_msg_bin("p1", [OP_START_GAME])
+    assert g.phase == PHASE_PLAYING
+    for _ in 0..10 { g.tick() }
+
+    let mb = bytes_to_vec(g.meta_bin())
+    assert mb.len() > 30u64
+    assert mb[0] == OP_META
+    let r = bin_reader_new(mb)
+    let _ = r.u8() // op
+    let _ = r.u32() // metaRev
+    let _ = r.u32() // lobbyRev
+    let phaseCode = r.u8()
+    assert phaseCode <= 3u64 // playing subphase
+
+    // Verify OP_CONFIG binary updates mode + mirror + tutorial
+    assert g.on_msg_bin("p1", [OP_CONFIG, 31u8, 0u8]) // hasMode|hasMirror|mirror|hasTut|tut, mode=bo3
+    assert g.mode == MODE_BO3
+    assert g.mirror == true
+    assert g.tutorialMode == true
+
+    // Verify OP_PAUSE binary
+    assert g.on_msg_bin("p1", [OP_PAUSE, 1u8])
+    assert g.paused == true
+    assert g.on_msg_bin("p1", [OP_PAUSE, 0u8])
+    assert g.paused == false
+}
+
+test "wire_bin on_msg_bin aim, rename, join_team, set_weapons, set_layouts, preview_layout" {
+    let g = game_new(7u64)
+    let _ = g.add_player("p1", "One")
+    let _ = g.add_player("p2", "Two")
+    assert g.on_msg_bin("p1", [OP_JOIN_TEAM, 0u8])
+    assert g.on_msg_bin("p2", [OP_JOIN_TEAM, 1u8])
+
+    let rw = bin_buf_new(16u64)
+    rw.u8(OP_RENAME.to_u64())
+    rw.str8("Ace")
+    assert g.on_msg_bin("p1", bytes_to_vec(rw.b))
+    assert g.players[0].name == "Ace"
+
+    let ww = bin_buf_new(32u64)
+    ww.u8(OP_SET_WEAPONS.to_u64())
+    ww.u8(2u64)
+    ww.str8("flamingo")
+    ww.str8("boulder")
+    assert g.on_msg_bin("p1", bytes_to_vec(ww.b))
+    assert g.base_pool().len() == 2u64
+
+    assert g.on_msg_bin("p1", [OP_PREVIEW_LAYOUT, 0u8, 0u8])
+    assert g.previewSlot == "teamA"
+
+    assert g.on_msg_bin("p1", [OP_UI_PAGE, 2u8])
+    assert g.players[0].uiPage == "weapons"
+
+    // Aim packet (10 bytes fixed): angle=45 deg, distance=120, touch=true
+    let aw = bin_buf_new(10u64)
+    aw.u8(OP_AIM.to_u64())
+    aw.u8(1u64) // touch
+    aw.f32(45.0)
+    aw.f32(120.0)
+    let aimBytes = bytes_to_vec(aw.b)
+    assert aimBytes.len() == 10u64
+    let _ = g.on_msg_bin("p1", [OP_START_GAME])
+    // Advance past countdown into aim phase
+    for _ in 0..200 { g.tick() }
+    let activeId = g.activePlayerId.clone()
+    let handled = g.on_msg_bin(activeId, aimBytes)
+    assert handled
+    assert g.aimVisible
+}
+
+test "wire_bin parse_configure_bin and parse_layouts_bin" {
+    let cw = bin_buf_new(64u64)
+    cw.str8("ABCD")
+    cw.str8("https://hoa.ukg.one")
+    cw.str8("https://hoa.ukg.one")
+    match parse_configure_bin(bytes_to_vec(cw.b)) {
+        .Some((room, pubO, lanO)) => {
+            assert room == "ABCD"
+            assert pubO == "https://hoa.ukg.one"
+            assert lanO == "https://hoa.ukg.one"
+        }
+        .None => assert false,
+    }
+
+    // Build a 1-layout HOAL binary blob
+    let lw = bin_buf_new(128u64)
+    lw.u8(0x48u64)
+    lw.u8(0x4fu64)
+    lw.u8(0x41u64)
+    lw.u8(0x4cu64)
+    lw.u16(1u64)
+    lw.u16(1u64)
+    lw.u32(0u64)
+    lw.str8("test-bin")
+    lw.str8("Test Binary")
+    lw.u8(0u64) // team
+    lw.u16(1u64) // blockCount
+    lw.u8(0u64) // flags
+    lw.u16(1u64) // numBlocks
+    lw.u8(4u64) // brick
+    lw.u8(1u64) // fixed
+    lw.u16(2u64) // collideGroup
+    lw.f32(1.5)
+    lw.f32(2.5)
+    lw.f32(4.0)
+    lw.f32(1.0)
+    lw.f32(0.0)
+    lw.u8(1u64) // numSpawns
+    lw.f32(0.0)
+    lw.f32(3.5)
+    lw.u8(1u64)
+    lw.str8("betty")
+    lw.u8(0u64) // numShields
+    lw.u8(0u64) // numCrates
+
+    match parse_layouts_bin(bytes_to_vec(lw.b)) {
+        .Some(list) => {
+            assert list.len() == 1u64
+            assert list[0].id == "test-bin"
+            assert list[0].name == "Test Binary"
+            assert list[0].kind == "team"
+            assert list[0].blocks.len() == 1u64
+            assert list[0].blocks[0].mat == 4u64
+            assert list[0].blocks[0].fixed == true
+            assert list[0].blocks[0].collideGroup == 2u64
+            assert (list[0].blocks[0].x - 1.5).abs() < 0.001
+            assert list[0].spawnPoints.len() == 1u64
+            assert list[0].spawnPoints[0].chars[0] == "betty"
+        }
+        .None => assert false,
+    }
+}

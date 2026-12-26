@@ -85,6 +85,15 @@ pub struct Contact {
     py: f64
     preVn: f64
     lambdaN: f64
+    count: u64
+    lax0: f64
+    lay0: f64
+    lbx0: f64
+    lby0: f64
+    lax1: f64
+    lay1: f64
+    lbx1: f64
+    lby1: f64
 }
 
 @derive(Copy)
@@ -99,6 +108,7 @@ struct Geom {
 @derive(Copy)
 struct ContactManifold {
     hit: bool
+    refIsA: bool
     nx: f64
     ny: f64
     count: u64
@@ -150,6 +160,8 @@ pub fn world_new() -> World {
         idToIndex: Map.new(),
         cosCache: [],
         sinCache: [],
+        pcosCache: [],
+        psinCache: [],
         aabbMinX: [],
         aabbMinY: [],
         aabbMaxX: [],
@@ -163,6 +175,7 @@ pub fn world_new() -> World {
         cachedAngle: [],
         cacheValid: [],
         activeIdxs: [],
+        wakeQueue: [],
         isActive: [],
         startX: [],
         startY: [],
@@ -197,6 +210,8 @@ pub struct World {
     pub idToIndex: Map<u32, u64>
     pub cosCache: Vec<f64>
     pub sinCache: Vec<f64>
+    pub pcosCache: Vec<f64>
+    pub psinCache: Vec<f64>
     pub aabbMinX: Vec<f64>
     pub aabbMinY: Vec<f64>
     pub aabbMaxX: Vec<f64>
@@ -210,6 +225,7 @@ pub struct World {
     pub cachedAngle: Vec<f64>
     pub cacheValid: Vec<u8>
     pub activeIdxs: Vec<u64>
+    pub wakeQueue: Vec<u64>
     pub isActive: Vec<u8>
     pub startX: Vec<f64>
     pub startY: Vec<f64>
@@ -231,6 +247,131 @@ pub fn World.wake_all(mut w: World) {
     if woke { w.staticGridDirty = true }
 }
 
+priv fn propagate_wake_upward(mut w: World) -> bool {
+    let n = w.bodies.len()
+    let wokeAny = false
+    let useGrid = !w.staticGridDirty
+    let qi: u64 = 0u64
+    while qi < w.wakeQueue.len() {
+        let i = w.wakeQueue[qi]
+        qi += 1u64
+        if w.cacheValid[i] == 0u8 { update_body_cache(mut w, i) }
+        let ax0 = w.aabbMinX[i] - 0.25
+        let ay0 = w.aabbMinY[i] - 0.25
+        let ax1 = w.aabbMaxX[i] + 0.25
+        let ay1 = w.aabbMaxY[i] + 0.35
+        if useGrid {
+            let (x0, x1) = cell_range(ax0, ax1, GRID_MIN_X, GRID_COLS)
+            let (y0, y1) = cell_range(ay0, ay1, GRID_MIN_Y, GRID_ROWS)
+            let yy = y0
+            while yy <= y1 {
+                let xx = x0
+                while xx <= x1 {
+                    let ciCell = yy * GRID_COLS + xx
+                    let cellLen = w.staticGrid[ciCell].len()
+                    for k in 0..cellLen {
+                        let j = w.staticGrid[ciCell][k]
+                        let bj = w.bodies[j]
+                        if !bj.alive || bj.kinematic || !bj.sleeping { continue }
+                        if w.aabbMaxX[j] < ax0 || w.aabbMinX[j] > ax1 { continue }
+                        if w.aabbMinY[j] < ay0 || w.aabbMinY[j] > ay1 { continue }
+                        w.bodies[j].sleeping = false
+                        w.bodies[j].sleepTicks = 0u32
+                        w.wakeQueue.push(j)
+                        wokeAny = true
+                    }
+                    xx += 1u64
+                }
+                yy += 1u64
+            }
+        } else {
+            for j in 0..n {
+                let bj = w.bodies[j]
+                if !bj.alive || bj.kinematic || !bj.sleeping { continue }
+                if w.cacheValid[j] == 0u8 { update_body_cache(mut w, j) }
+                if w.aabbMaxX[j] < ax0 || w.aabbMinX[j] > ax1 { continue }
+                if w.aabbMinY[j] < ay0 || w.aabbMinY[j] > ay1 { continue }
+                w.bodies[j].sleeping = false
+                w.bodies[j].sleepTicks = 0u32
+                w.wakeQueue.push(j)
+                wokeAny = true
+            }
+        }
+    }
+    wokeAny
+}
+
+/// Wake dynamic bodies overlapping the AABB and propagate upward through supported stacks.
+pub fn World.wake_region(mut w: World, minX: f64, minY: f64, maxX: f64, maxY: f64) {
+    let n = w.bodies.len()
+    let anySleeping = for i in 0..n {
+        if w.bodies[i].sleeping { break true }
+    } else {
+        false
+    }
+    if !anySleeping { return }
+    ensure_caches(mut w, n)
+    w.wakeQueue.clear()
+    let woke = false
+    for i in 0..n {
+        let b = w.bodies[i]
+        if !b.alive || b.kinematic { continue }
+        if w.cacheValid[i] == 0u8 { update_body_cache(mut w, i) }
+        if w.aabbMaxX[i] < minX || w.aabbMinX[i] > maxX || w.aabbMaxY[i] < minY || w.aabbMinY[i] > maxY {
+            continue
+        }
+        if b.sleeping {
+            w.bodies[i].sleeping = false
+            w.bodies[i].sleepTicks = 0u32
+            woke = true
+        }
+        w.wakeQueue.push(i)
+    }
+    if propagate_wake_upward(mut w) { woke = true }
+    if woke { w.staticGridDirty = true }
+}
+
+/// Wake dynamic bodies overlapping a circle and propagate upward through supported stacks.
+pub fn World.wake_radius(mut w: World, cx: f64, cy: f64, radius: f64) {
+    if radius <= 0.0 { return }
+    let n = w.bodies.len()
+    let anySleeping = for i in 0..n {
+        if w.bodies[i].sleeping { break true }
+    } else {
+        false
+    }
+    if !anySleeping { return }
+    ensure_caches(mut w, n)
+    w.wakeQueue.clear()
+    let r2 = radius * radius
+    let minX = cx - radius
+    let maxX = cx + radius
+    let minY = cy - radius
+    let maxY = cy + radius
+    let woke = false
+    for i in 0..n {
+        let b = w.bodies[i]
+        if !b.alive || b.kinematic { continue }
+        if w.cacheValid[i] == 0u8 { update_body_cache(mut w, i) }
+        if w.aabbMaxX[i] < minX || w.aabbMinX[i] > maxX || w.aabbMaxY[i] < minY || w.aabbMinY[i] > maxY {
+            continue
+        }
+        let qx = clampf(cx, w.aabbMinX[i], w.aabbMaxX[i])
+        let qy = clampf(cy, w.aabbMinY[i], w.aabbMaxY[i])
+        let ddx = cx - qx
+        let ddy = cy - qy
+        if ddx * ddx + ddy * ddy > r2 { continue }
+        if b.sleeping {
+            w.bodies[i].sleeping = false
+            w.bodies[i].sleepTicks = 0u32
+            woke = true
+        }
+        w.wakeQueue.push(i)
+    }
+    if propagate_wake_upward(mut w) { woke = true }
+    if woke { w.staticGridDirty = true }
+}
+
 priv fn ensure_caches(mut w: World, n: u64) {
     if w.marks.len() < n {
         let d = n - w.marks.len()
@@ -241,6 +382,8 @@ priv fn ensure_caches(mut w: World, n: u64) {
         let d = n - w.cosCache.len()
         w.cosCache.reserve(d)
         w.sinCache.reserve(d)
+        w.pcosCache.reserve(d)
+        w.psinCache.reserve(d)
         w.aabbMinX.reserve(d)
         w.aabbMinY.reserve(d)
         w.aabbMaxX.reserve(d)
@@ -261,6 +404,8 @@ priv fn ensure_caches(mut w: World, n: u64) {
         for _ in 0..d {
             w.cosCache.push(1.0)
             w.sinCache.push(0.0)
+            w.pcosCache.push(1.0)
+            w.psinCache.push(0.0)
             w.aabbMinX.push(0.0)
             w.aabbMinY.push(0.0)
             w.aabbMaxX.push(0.0)
@@ -284,6 +429,7 @@ priv fn ensure_caches(mut w: World, n: u64) {
 
 priv fn update_body_cache(mut w: World, i: u64) {
     let b = w.bodies[i]
+    let reuseTrig = w.cacheValid[i] != 0u8 && w.cachedAngle[i] == b.angle
     w.cachedX[i] = b.x
     w.cachedY[i] = b.y
     w.cachedAngle[i] = b.angle
@@ -291,6 +437,8 @@ priv fn update_body_cache(mut w: World, i: u64) {
     if b.shape == SHAPE_CIRCLE {
         w.cosCache[i] = 1.0
         w.sinCache[i] = 0.0
+        w.pcosCache[i] = 1.0
+        w.psinCache[i] = 0.0
         let minx = b.x - b.w
         let miny = b.y - b.w
         let maxx = b.x + b.w
@@ -306,10 +454,14 @@ priv fn update_body_cache(mut w: World, i: u64) {
         w.cellY0[i] = y0
         w.cellY1[i] = y1
     } else {
-        let c = b.angle.cos()
-        let s = b.angle.sin()
+        let c = if reuseTrig { w.cosCache[i] } else { b.angle.cos() }
+        let s = if reuseTrig { w.sinCache[i] } else { b.angle.sin() }
         w.cosCache[i] = c
         w.sinCache[i] = s
+        if b.pangle == b.angle {
+            w.pcosCache[i] = c
+            w.psinCache[i] = s
+        }
         let ac = c.abs()
         let as_ = s.abs()
         let hx = 0.5 * b.w
@@ -398,13 +550,14 @@ pub fn World.spawn(mut w: World, move b: Body) -> u32 {
     w.bodies.push(b2)
     let idxNew = w.bodies.len() - 1u64
     let _ = w.idToIndex.put(bid, idxNew)
-    if !isProj {
-        w.structureSeq += 1u64
-        w.staticGridDirty = true
-        w.wake_all()
-    }
     ensure_caches(mut w, w.bodies.len())
     w.cacheValid[idxNew] = 0u8
+    if !isProj {
+        let (bx0, by0, bx1, by1) = body_aabb(b2)
+        w.structureSeq += 1u64
+        w.wake_region(bx0 - 0.25, by0 - 0.15, bx1 + 0.25, by1 + 0.35)
+        w.staticGridDirty = true
+    }
     bid
 }
 
@@ -432,23 +585,27 @@ pub fn World.remove_body(mut w: World, bid: u32) {
     let idx = w.find(bid)
     if idx < 0 { return }
     let ui = idx.to_u64()
-    let isProj = w.bodies[ui].role == ROLE_PROJECTILE
+    let b = w.bodies[ui]
+    let isProj = b.role == ROLE_PROJECTILE
     w.bodies[ui].alive = false
     if !isProj {
+        let (bx0, by0, bx1, by1) = body_aabb(b)
         w.structureSeq += 1u64
+        w.wake_region(bx0 - 0.25, by0 - 0.15, bx1 + 0.25, by1 + 0.35)
         w.staticGridDirty = true
-        w.wake_all()
     }
 }
 
 pub fn World.remove_index(mut w: World, i: u64) {
     if i >= w.bodies.len() { return }
-    let isProj = w.bodies[i].role == ROLE_PROJECTILE
+    let b = w.bodies[i]
+    let isProj = b.role == ROLE_PROJECTILE
     w.bodies[i].alive = false
     if !isProj {
+        let (bx0, by0, bx1, by1) = body_aabb(b)
         w.structureSeq += 1u64
+        w.wake_region(bx0 - 0.25, by0 - 0.15, bx1 + 0.25, by1 + 0.35)
         w.staticGridDirty = true
-        w.wake_all()
     }
 }
 
@@ -617,7 +774,7 @@ fn obb_vs_obb(a: Body, b: Body) -> (bool, Geom) {
 
 /// Two-point contact manifold for box vs box (reference-face clipping).
 fn obb_manifold_cs(a: Body, b: Body, ca: f64, sa: f64, cb: f64, sb: f64) -> ContactManifold {
-    let empty = ContactManifold { hit: false, nx: 0.0, ny: 0.0, count: 0u64, x0: 0.0, y0: 0.0, d0: 0.0, x1: 0.0, y1: 0.0, d1: 0.0 }
+    let empty = ContactManifold { hit: false, refIsA: true, nx: 0.0, ny: 0.0, count: 0u64, x0: 0.0, y0: 0.0, d0: 0.0, x1: 0.0, y1: 0.0, d1: 0.0 }
     let axes: [(f64, f64); 4] = [(ca, sa), (-sa, ca), (cb, sb), (-sb, cb)]
     let hxa = a.w * 0.5
     let hya = a.h * 0.5
@@ -716,15 +873,14 @@ fn obb_manifold_cs(a: Body, b: Body, ca: f64, sa: f64, cb: f64, sb: f64) -> Cont
     let sRef = fcx * rnx + fcy * rny
     let d0 = sRef - (q0x * rnx + q0y * rny)
     let d1p = sRef - (q1x * rnx + q1y * rny)
-    if d0 < 0.0 { d0 = 0.0 }
-    if d1p < 0.0 { d1p = 0.0 }
+    if d0 <= 0.0 && d1p <= 0.0 { return empty }
     let sepX = q1x - q0x
     let sepY = q1y - q0y
     let two = sepX * sepX + sepY * sepY > 0.0004
     if two {
-        ContactManifold { hit: true, nx: bnx, ny: bny, count: 2u64, x0: q0x, y0: q0y, d0: d0, x1: q1x, y1: q1y, d1: d1p }
+        ContactManifold { hit: true, refIsA, nx: bnx, ny: bny, count: 2u64, x0: q0x, y0: q0y, d0: d0, x1: q1x, y1: q1y, d1: d1p }
     } else {
-        ContactManifold { hit: true, nx: bnx, ny: bny, count: 1u64, x0: q0x, y0: q0y, d0: d0, x1: q0x, y1: q0y, d1: 0.0 }
+        ContactManifold { hit: true, refIsA, nx: bnx, ny: bny, count: 1u64, x0: q0x, y0: q0y, d0: d0, x1: q0x, y1: q0y, d1: 0.0 }
     }
 }
 
@@ -884,6 +1040,21 @@ fn pair_allowed(w: World, ia: u64, ib: u64) -> bool {
     true
 }
 
+priv fn rotate_cos_sin(mut w: World, i: u64, dAng: f64, newAngle: f64) {
+    if dAng.abs() < 0.05 {
+        let d2 = dAng * dAng
+        let cd = 1.0 - 0.5 * d2 + d2 * d2 * 0.041666666666666664
+        let sd = dAng - dAng * d2 * 0.16666666666666666
+        let c = w.cosCache[i]
+        let s = w.sinCache[i]
+        w.cosCache[i] = c * cd - s * sd
+        w.sinCache[i] = s * cd + c * sd
+    } else {
+        w.cosCache[i] = newAngle.cos()
+        w.sinCache[i] = newAngle.sin()
+    }
+}
+
 fn apply_contact_point(mut w: World, ia: u64, ib: u64, nx: f64, ny: f64, px: f64, py: f64, depth: f64) -> f64 {
     if depth <= 0.0 { return 0.0 }
     let a = w.bodies[ia]
@@ -915,96 +1086,142 @@ fn apply_contact_point(mut w: World, ia: u64, ib: u64, nx: f64, ny: f64, px: f64
     w.bodies[ia] = a2
     w.bodies[ib] = b2
     if dAngA != 0.0 && a2.shape != SHAPE_CIRCLE {
-        w.cosCache[ia] = a2.angle.cos()
-        w.sinCache[ia] = a2.angle.sin()
+        rotate_cos_sin(mut w, ia, -dAngA, a2.angle)
     }
     if dAngB != 0.0 && b2.shape != SHAPE_CIRCLE {
-        w.cosCache[ib] = b2.angle.cos()
-        w.sinCache[ib] = b2.angle.sin()
+        rotate_cos_sin(mut w, ib, dAngB, b2.angle)
     }
     lambda
 }
 
 fn project_contact_once(mut w: World, ci: u64) -> bool {
     let c = w.contacts[ci]
-    let a = w.bodies[c.a]
-    let b = w.bodies[c.b]
-    if a.shape != SHAPE_CIRCLE && b.shape != SHAPE_CIRCLE {
-        let m = obb_manifold_cs(a, b, w.cosCache[c.a], w.sinCache[c.a], w.cosCache[c.b], w.sinCache[c.b])
-        if !m.hit { return false }
-        let weight = if m.count > 1u64 { 0.5 } else { 1.0 }
-        let l0 = apply_contact_point(mut w, c.a, c.b, m.nx, m.ny, m.x0, m.y0, m.d0 * weight)
-        let l1 = 0.0
-        if m.count > 1u64 {
-            l1 = apply_contact_point(mut w, c.a, c.b, m.nx, m.ny, m.x1, m.y1, m.d1 * weight)
-        }
-        w.contacts[ci].lambdaN += l0 + l1
+    let ia = c.a
+    let ib = c.b
+    let nx = c.nx
+    let ny = c.ny
+    let a = w.bodies[ia]
+    let b = w.bodies[ib]
+    let ca = w.cosCache[ia]
+    let sa = w.sinCache[ia]
+    let cb = w.cosCache[ib]
+    let sb = w.sinCache[ib]
+    let wax0 = a.x + ca * c.lax0 - sa * c.lay0
+    let way0 = a.y + sa * c.lax0 + ca * c.lay0
+    let wbx0 = b.x + cb * c.lbx0 - sb * c.lby0
+    let wby0 = b.y + sb * c.lbx0 + cb * c.lby0
+    let d0 = (wax0 - wbx0) * nx + (way0 - wby0) * ny
+    if c.count <= 1u64 {
+        if d0 <= 0.0 { return false }
+        let px0 = 0.5 * (wax0 + wbx0)
+        let py0 = 0.5 * (way0 + wby0)
+        let l0 = apply_contact_point(mut w, ia, ib, nx, ny, px0, py0, d0)
+        if l0 <= 0.0 { return false }
+        w.contacts[ci].lambdaN += l0
         return true
     }
-    let (hit, g) = contact_pair_cs(a, b, w.cosCache[c.a], w.sinCache[c.a], w.cosCache[c.b], w.sinCache[c.b])
-    if !hit { return false }
-    let lambda = apply_contact_point(mut w, c.a, c.b, g.nx, g.ny, g.px, g.py, g.depth)
-    if lambda <= 0.0 { return false }
-    w.contacts[ci].lambdaN += lambda
+    let wax1 = a.x + ca * c.lax1 - sa * c.lay1
+    let way1 = a.y + sa * c.lax1 + ca * c.lay1
+    let wbx1 = b.x + cb * c.lbx1 - sb * c.lby1
+    let wby1 = b.y + sb * c.lbx1 + cb * c.lby1
+    let d1 = (wax1 - wbx1) * nx + (way1 - wby1) * ny
+    if d0 <= 0.0 && d1 <= 0.0 { return false }
+    let weight = if d0 > 0.0 && d1 > 0.0 { 0.5 } else { 1.0 }
+    let l0 = 0.0
+    if d0 > 0.0 {
+        let px0 = 0.5 * (wax0 + wbx0)
+        let py0 = 0.5 * (way0 + wby0)
+        l0 = apply_contact_point(mut w, ia, ib, nx, ny, px0, py0, d0 * weight)
+    }
+    let l1 = 0.0
+    if d1 > 0.0 {
+        let px1 = 0.5 * (wax1 + wbx1)
+        let py1 = 0.5 * (way1 + wby1)
+        l1 = apply_contact_point(mut w, ia, ib, nx, ny, px1, py1, d1 * weight)
+    }
+    let tot = l0 + l1
+    if tot <= 0.0 { return false }
+    w.contacts[ci].lambdaN += tot
     true
 }
 
 /// Position-level Coulomb friction (PBD static friction), applied once per
-/// substep after the normal projection. Without this, sequential normal
-/// corrections let stacked blocks creep tangentially each substep even though
-/// the velocity-level friction pass zeroes their tangential velocity.
+/// substep after the normal projection. Uses cached manifold anchors and
+/// per-substep cos/sin caches to avoid OBB recomputation and trig calls.
 fn apply_position_friction(mut w: World, ci: u64) {
     let c = w.contacts[ci]
-    let a = w.bodies[c.a]
-    let b = w.bodies[c.b]
-    if (a.kinematic && b.kinematic) { return }
+    let ia = c.a
+    let ib = c.b
+    let a = w.bodies[ia]
+    let b = w.bodies[ib]
+    if a.kinematic && b.kinematic { return }
     if c.lambdaN <= 0.0 { return }
-    let isBoxPair = a.shape != SHAPE_CIRCLE && b.shape != SHAPE_CIRCLE
-    let nx = c.nx
-    let ny = c.ny
-    let px = c.px
-    let py = c.py
-    if isBoxPair {
-        let m = obb_manifold_cs(a, b, w.cosCache[c.a], w.sinCache[c.a], w.cosCache[c.b], w.sinCache[c.b])
-        if !m.hit { return }
-        nx = m.nx
-        ny = m.ny
-        if m.count > 1u64 {
-            px = 0.5 * (m.x0 + m.x1)
-            py = 0.5 * (m.y0 + m.y1)
-        } else {
-            px = m.x0
-            py = m.y0
-        }
+    let tx = -c.ny
+    let ty = c.nx
+    let lax = if c.count > 1u64 { 0.5 * (c.lax0 + c.lax1) } else { c.lax0 }
+    let lay = if c.count > 1u64 { 0.5 * (c.lay0 + c.lay1) } else { c.lay0 }
+    let lbx = if c.count > 1u64 { 0.5 * (c.lbx0 + c.lbx1) } else { c.lbx0 }
+    let lby = if c.count > 1u64 { 0.5 * (c.lby0 + c.lby1) } else { c.lby0 }
+    let wax = 0.0
+    let way = 0.0
+    let apx = 0.0
+    let apy = 0.0
+    if a.shape != SHAPE_CIRCLE {
+        let ca = w.cosCache[ia]
+        let sa = w.sinCache[ia]
+        let cpa = w.pcosCache[ia]
+        let spa = w.psinCache[ia]
+        wax = a.x + ca * lax - sa * lay
+        way = a.y + sa * lax + ca * lay
+        apx = a.px + cpa * lax - spa * lay
+        apy = a.py + spa * lax + cpa * lay
+    } else {
+        wax = a.x + lax
+        way = a.y + lay
+        let ca0 = a.angle.cos()
+        let sa0 = a.angle.sin()
+        let cpa = a.pangle.cos()
+        let spa = a.pangle.sin()
+        let mlx = ca0 * lax + sa0 * lay
+        let mly = -sa0 * lax + ca0 * lay
+        apx = a.px + cpa * mlx - spa * mly
+        apy = a.py + spa * mlx + cpa * mly
     }
-    let tx = -ny
-    let ty = nx
+    let wbx = 0.0
+    let wby = 0.0
+    let bpx = 0.0
+    let bpy = 0.0
+    if b.shape != SHAPE_CIRCLE {
+        let cb = w.cosCache[ib]
+        let sb = w.sinCache[ib]
+        let cpb = w.pcosCache[ib]
+        let spb = w.psinCache[ib]
+        wbx = b.x + cb * lbx - sb * lby
+        wby = b.y + sb * lbx + cb * lby
+        bpx = b.px + cpb * lbx - spb * lby
+        bpy = b.py + spb * lbx + cpb * lby
+    } else {
+        wbx = b.x + lbx
+        wby = b.y + lby
+        let cb0 = b.angle.cos()
+        let sb0 = b.angle.sin()
+        let cpb = b.pangle.cos()
+        let spb = b.pangle.sin()
+        let mlx = cb0 * lbx + sb0 * lby
+        let mly = -sb0 * lbx + cb0 * lby
+        bpx = b.px + cpb * mlx - spb * mly
+        bpy = b.py + spb * mlx + cpb * mly
+    }
+    let px = 0.5 * (wax + wbx)
+    let py = 0.5 * (way + wby)
     let rax = px - a.x
     let ray = py - a.y
     let rbx = px - b.x
     let rby = py - b.y
-    // Displacement since the start of the substep of the material points at
-    // the current contact centroid.
-    let ca0 = a.angle.cos()
-    let sa0 = a.angle.sin()
-    let cpa = (a.pangle).cos()
-    let spa = (a.pangle).sin()
-    let lax = ca0 * rax + sa0 * ray
-    let lay = -sa0 * rax + ca0 * ray
-    let apx = a.px + cpa * lax - spa * lay
-    let apy = a.py + spa * lax + cpa * lay
-    let cb0 = b.angle.cos()
-    let sb0 = b.angle.sin()
-    let cpb = (b.pangle).cos()
-    let spb = (b.pangle).sin()
-    let lbx = cb0 * rbx + sb0 * rby
-    let lby = -sb0 * rbx + cb0 * rby
-    let bpx = b.px + cpb * lbx - spb * lby
-    let bpy = b.py + spb * lbx + cpb * lby
-    let dax = px - apx
-    let day = py - apy
-    let dbx = px - bpx
-    let dby = py - bpy
+    let dax = wax - apx
+    let day = way - apy
+    let dbx = wbx - bpx
+    let dby = wby - bpy
     let vt = (dbx - dax) * tx + (dby - day) * ty
     let sta = rax * ty - ray * tx
     let stb = rbx * ty - rby * tx
@@ -1022,19 +1239,19 @@ fn apply_position_friction(mut w: World, ci: u64) {
     let b2 = b
     a2.x -= wa * jt * tx
     a2.y -= wa * jt * ty
-    a2.angle -= a.invInertia * sta * jt
+    let dAngA = a.invInertia * sta * jt
+    a2.angle -= dAngA
     b2.x += wb * jt * tx
     b2.y += wb * jt * ty
-    b2.angle += b.invInertia * stb * jt
-    w.bodies[c.a] = a2
-    w.bodies[c.b] = b2
-    if a2.angle != a.angle && a2.shape != SHAPE_CIRCLE {
-        w.cosCache[c.a] = a2.angle.cos()
-        w.sinCache[c.a] = a2.angle.sin()
+    let dAngB = b.invInertia * stb * jt
+    b2.angle += dAngB
+    w.bodies[ia] = a2
+    w.bodies[ib] = b2
+    if dAngA != 0.0 && a2.shape != SHAPE_CIRCLE {
+        rotate_cos_sin(mut w, ia, -dAngA, a2.angle)
     }
-    if b2.angle != b.angle && b2.shape != SHAPE_CIRCLE {
-        w.cosCache[c.b] = b2.angle.cos()
-        w.sinCache[c.b] = b2.angle.sin()
+    if dAngB != 0.0 && b2.shape != SHAPE_CIRCLE {
+        rotate_cos_sin(mut w, ib, dAngB, b2.angle)
     }
 }
 
@@ -1222,6 +1439,21 @@ pub fn World.step(mut w: World, dt: f64) {
             b.px = b.x
             b.py = b.y
             b.pangle = b.angle
+            if b.shape != SHAPE_CIRCLE {
+                if w.cacheValid[i] != 0u8 && w.cachedAngle[i] == b.pangle {
+                    w.pcosCache[i] = w.cosCache[i]
+                    w.psinCache[i] = w.sinCache[i]
+                } else {
+                    let c0 = b.pangle.cos()
+                    let s0 = b.pangle.sin()
+                    w.pcosCache[i] = c0
+                    w.psinCache[i] = s0
+                    w.cosCache[i] = c0
+                    w.sinCache[i] = s0
+                    w.cachedAngle[i] = b.pangle
+                    w.cacheValid[i] = 1u8
+                }
+            }
             if b.kinematic {
                 b.vx = b.kinVx
                 b.vy = b.kinVy
@@ -1240,7 +1472,6 @@ pub fn World.step(mut w: World, dt: f64) {
                 }
                 b.x += b.vx * h
                 b.y += b.vy * h
-                b.pangle = b.angle
                 b.angle += b.angVel * h
             }
             w.bodies[i] = b
@@ -1297,19 +1528,113 @@ pub fn World.step(mut w: World, dt: f64) {
                             let hi = if i < j { j } else { i }
                             let blo = w.bodies[lo]
                             let bhi = w.bodies[hi]
-                            let (hit, g) = contact_pair_cs(blo, bhi, w.cosCache[lo], w.sinCache[lo], w.cosCache[hi], w.sinCache[hi])
-                            if !hit { continue }
+                            let clo = w.cosCache[lo]
+                            let slo = w.sinCache[lo]
+                            let chi = w.cosCache[hi]
+                            let shi = w.sinCache[hi]
+                            let cnx = 0.0
+                            let cny = 0.0
+                            let cpx = 0.0
+                            let cpy = 0.0
+                            let cnt: u64 = 1u64
+                            let lax0 = 0.0
+                            let lay0 = 0.0
+                            let lbx0 = 0.0
+                            let lby0 = 0.0
+                            let lax1 = 0.0
+                            let lay1 = 0.0
+                            let lbx1 = 0.0
+                            let lby1 = 0.0
+                            if blo.shape != SHAPE_CIRCLE && bhi.shape != SHAPE_CIRCLE {
+                                let m = obb_manifold_cs(blo, bhi, clo, slo, chi, shi)
+                                if !m.hit { continue }
+                                cnx = m.nx
+                                cny = m.ny
+                                cnt = m.count
+                                let pa0x = if m.refIsA { m.x0 + m.d0 * cnx } else { m.x0 }
+                                let pa0y = if m.refIsA { m.y0 + m.d0 * cny } else { m.y0 }
+                                let pb0x = if m.refIsA { m.x0 } else { m.x0 - m.d0 * cnx }
+                                let pb0y = if m.refIsA { m.y0 } else { m.y0 - m.d0 * cny }
+                                let ra0x = pa0x - blo.x
+                                let ra0y = pa0y - blo.y
+                                lax0 = clo * ra0x + slo * ra0y
+                                lay0 = -slo * ra0x + clo * ra0y
+                                let rb0x = pb0x - bhi.x
+                                let rb0y = pb0y - bhi.y
+                                lbx0 = chi * rb0x + shi * rb0y
+                                lby0 = -shi * rb0x + chi * rb0y
+                                if cnt > 1u64 {
+                                    let pa1x = if m.refIsA { m.x1 + m.d1 * cnx } else { m.x1 }
+                                    let pa1y = if m.refIsA { m.y1 + m.d1 * cny } else { m.y1 }
+                                    let pb1x = if m.refIsA { m.x1 } else { m.x1 - m.d1 * cnx }
+                                    let pb1y = if m.refIsA { m.y1 } else { m.y1 - m.d1 * cny }
+                                    let ra1x = pa1x - blo.x
+                                    let ra1y = pa1y - blo.y
+                                    lax1 = clo * ra1x + slo * ra1y
+                                    lay1 = -slo * ra1x + clo * ra1y
+                                    let rb1x = pb1x - bhi.x
+                                    let rb1y = pb1y - bhi.y
+                                    lbx1 = chi * rb1x + shi * rb1y
+                                    lby1 = -shi * rb1x + chi * rb1y
+                                    if m.d0 > 0.0 && m.d1 > 0.0 {
+                                        cpx = 0.5 * (m.x0 + m.x1)
+                                        cpy = 0.5 * (m.y0 + m.y1)
+                                    } else if m.d0 > 0.0 {
+                                        cpx = m.x0
+                                        cpy = m.y0
+                                    } else {
+                                        cpx = m.x1
+                                        cpy = m.y1
+                                    }
+                                } else {
+                                    cpx = m.x0
+                                    cpy = m.y0
+                                }
+                            } else {
+                                let (hit, g) = contact_pair_cs(blo, bhi, clo, slo, chi, shi)
+                                if !hit { continue }
+                                cnx = g.nx
+                                cny = g.ny
+                                cpx = g.px
+                                cpy = g.py
+                                cnt = 1u64
+                                let pax = g.px
+                                let pay = g.py
+                                let pbx = g.px
+                                let pby = g.py
+                                if blo.shape == SHAPE_CIRCLE && bhi.shape != SHAPE_CIRCLE {
+                                    // g.px, g.py is on box B
+                                    pax = g.px + g.depth * cnx
+                                    pay = g.py + g.depth * cny
+                                } else {
+                                    // g.px, g.py is on body A (circle-circle or box-circle)
+                                    pbx = g.px - g.depth * cnx
+                                    pby = g.py - g.depth * cny
+                                }
+                                let rax = pax - blo.x
+                                let ray = pay - blo.y
+                                lax0 = clo * rax + slo * ray
+                                lay0 = -slo * rax + clo * ray
+                                let rbx = pbx - bhi.x
+                                let rby = pby - bhi.y
+                                lbx0 = chi * rbx + shi * rby
+                                lby0 = -shi * rbx + chi * rby
+                            }
                             // Wake sleeping body immediately so contacts solve in this substep
                             if !w.bodies[j].kinematic && w.bodies[j].sleeping {
                                 wake_from(mut w, j)
                             }
                             // preVn relative normal velocity B - A
-                            let avx = blo.vx - blo.angVel * (g.py - blo.y)
-                            let avy = blo.vy + blo.angVel * (g.px - blo.x)
-                            let bvx = bhi.vx - bhi.angVel * (g.py - bhi.y)
-                            let bvy = bhi.vy + bhi.angVel * (g.px - bhi.x)
-                            let preVn = (bvx - avx) * g.nx + (bvy - avy) * g.ny
-                            w.contacts.push(Contact { a: lo, b: hi, nx: g.nx, ny: g.ny, px: g.px, py: g.py, preVn, lambdaN: 0.0 })
+                            let avx = blo.vx - blo.angVel * (cpy - blo.y)
+                            let avy = blo.vy + blo.angVel * (cpx - blo.x)
+                            let bvx = bhi.vx - bhi.angVel * (cpy - bhi.y)
+                            let bvy = bhi.vy + bhi.angVel * (cpx - bhi.x)
+                            let preVn = (bvx - avx) * cnx + (bvy - avy) * cny
+                            w.contacts.push(Contact {
+                                a: lo, b: hi, nx: cnx, ny: cny, px: cpx, py: cpy,
+                                preVn, lambdaN: 0.0, count: cnt,
+                                lax0, lay0, lbx0, lby0, lax1, lay1, lbx1, lby1,
+                            })
                             if blo.role == ROLE_PROJECTILE || bhi.role == ROLE_PROJECTILE || blo.role == ROLE_CHAR || bhi.role == ROLE_CHAR {
                                 let key = pair_key(blo.id, bhi.id)
                                 if !w.tickPairs.contains(key) {
@@ -1322,9 +1647,9 @@ pub fn World.step(mut w: World, dt: f64) {
                                     let bChar = bhi.role == ROLE_CHAR
                                     let aActor = aProj || (aChar && !bChar)
                                     let (actorId, otherId, enx, eny) = if aActor {
-                                        (blo.id, bhi.id, g.nx, g.ny)
+                                        (blo.id, bhi.id, cnx, cny)
                                     } else {
-                                        (bhi.id, blo.id, -g.nx, -g.ny)
+                                        (bhi.id, blo.id, -cnx, -cny)
                                     }
                                     let spd = if preVn < 0.0 { -preVn } else { 0.0 }
                                     w.pendingEvents.push(ContactEvent {
@@ -1332,8 +1657,8 @@ pub fn World.step(mut w: World, dt: f64) {
                                         otherBid: otherId,
                                         nx: enx,
                                         ny: eny,
-                                        px: g.px,
-                                        py: g.py,
+                                        px: cpx,
+                                        py: cpy,
                                         speed: spd,
                                     })
                                 }

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "imports": {},
+  "packages": {
+    "registry:fda3b334722271242f4258ebc287a3429fad1361285a7caeebebe6db446a16bd:cxxruntime": {
+      "recipe": "default.js",
+      "bundle": "06a2d8353fc8f70547a5d1eb41419cbedf118b24418048ab251b0a8f290a8708",
+      "revision": "9db85877c7df32afc6b7a55a96e598e8e307146e",
+      "version": "12.2.0"
+    },
+    "registry:fda3b334722271242f4258ebc287a3429fad1361285a7caeebebe6db446a16bd:libc": {
+      "recipe": "default.js",
+      "bundle": "f19c007540ffbc04ac0e24f48c1b6bc0ab62dce0c48bc0cf307c9580b50f0f49",
+      "revision": "9db85877c7df32afc6b7a55a96e598e8e307146e",
+      "version": "2.36"
+    },
+    "root:bun-bin@1.3.13": {
+      "recipe": "default.js",
+      "bundle": "fda3b334722271242f4258ebc287a3429fad1361285a7caeebebe6db446a16bd",
+      "revision": "9db85877c7df32afc6b7a55a96e598e8e307146e",
+      "version": "1.3.13"
+    },
+    "root:libc": {
+      "recipe": "default.js",
+      "bundle": "f19c007540ffbc04ac0e24f48c1b6bc0ab62dce0c48bc0cf307c9580b50f0f49",
+      "revision": "9db85877c7df32afc6b7a55a96e598e8e307146e",
+      "version": "2.36"
+    }
+  },
+  "sources": {
+    "https://github.com/oven-sh/bun/releases/download/bun-v1.3.13/bun-darwin-aarch64.zip": "5467e3f65dba526b9fea98f0cce04efafc0c63e169733ec27b876a3ad32da190",
+    "https://github.com/oven-sh/bun/releases/download/bun-v1.3.13/bun-linux-x64-baseline.zip": "9d8a24292a7068090205daac0a5a223f5f69736f5287e37bf88d3b4031edc750"
+  }
+}

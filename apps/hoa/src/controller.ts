@@ -35,7 +35,7 @@ import {
   type KamikazeState,
   type PageId,
 } from "./controller-core";
-import { AimThrottle, aimDegree, CANCEL_DISTANCE } from "./aim-core";
+import { computeAim, angleChanged, CANCEL_DISTANCE } from "./aim-core";
 import {
   Net,
   getBloodParam,
@@ -109,6 +109,7 @@ let kamikaze: KamikazeState = createKamikazeState();
 let lastTurnKey = "";
 let lastRenderKey = "";
 let cleanupView: (() => void) | null = null;
+let activeAimDragging = false;
 let toastTimer = 0;
 let hostStatus: HostStatus = "online";
 let linkStatus: NetLinkStatus = { transport: "cloud", rttMs: null };
@@ -615,14 +616,18 @@ function viewHtml(view: string): string {
 }
 
 function makeRenderKey(view: string): string {
-  return JSON.stringify([
+  const l = state.lobby;
+  const lobbyKey = l
+    ? `${l.phase}|${l.room}|${l.mode}|${l.mirror ? 1 : 0}|${l.tutorial ? 1 : 0}|${l.masterId}|${l.previewSlot ?? ""}|${l.canStart ? 1 : 0}|${l.scoreA}|${l.scoreB}|${l.paused ? 1 : 0}|${l.passPlay ? 1 : 0}|${l.bloodMode ? 1 : 0}|${l.layouts.teamA},${l.layouts.teamB},${l.layouts.central}|${l.weapons.join(",")}|${l.players.map((p) => `${p.id}:${p.name}:${p.team}:${p.ai ? 1 : 0}`).join(",")}`
+    : "";
+  return [
     view,
     slot,
-    state.connected,
+    state.connected ? 1 : 0,
     state.connectionLabel,
     state.id,
     state.room,
-    state.isMaster,
+    state.isMaster ? 1 : 0,
     state.nickname,
     state.team,
     state.serverView,
@@ -630,17 +635,16 @@ function makeRenderKey(view: string): string {
     state.weaponId,
     state.weaponName,
     state.weaponDesc,
-    state.canKamikaze,
+    state.canKamikaze ? 1 : 0,
     state.scoreA,
     state.scoreB,
-    state.paused,
+    state.paused ? 1 : 0,
     state.winnerText,
     state.tutorialTitle,
     state.tutorialText,
-    state.lobby,
-    state.bloodMode,
-    state.lobby?.bloodMode,
-  ]);
+    lobbyKey,
+    state.bloodMode ? 1 : 0,
+  ].join("\x1f");
 }
 
 let cachedTimerEls: HTMLElement[] = [];
@@ -1031,7 +1035,8 @@ function setupAimPad(): void {
   const pad = document.getElementById("aim-pad");
   const canvas = document.getElementById("aim-canvas") as HTMLCanvasElement | null;
   if (!pad || !canvas) return;
-  const ctx = canvas.getContext("2d");
+  // Request desynchronized 2D context for minimal compositor delay on mobile Chromium.
+  const ctx = canvas.getContext("2d", { desynchronized: true }) ?? canvas.getContext("2d");
   if (!ctx) return;
   let activePointerId: number | null = null;
   let drag: {
@@ -1044,28 +1049,59 @@ function setupAimPad(): void {
   } | null = null;
   let raf = 0;
   let disposed = false;
-  const throttle = new AimThrottle(
-    (u) => {
-      net.send({
-        t: "aim",
-        distance: u.distance,
-        degree: u.degree,
-        cancelled: u.cancelled,
-        touch: u.touch,
-      });
-    },
-    { minIntervalMs: 16 },
-  );
+
+  // Per-frame coalesced aim sender: sends immediately on the first move of a
+  // frame when no send has gone out yet this frame, and coalesces subsequent
+  // raw/coalesced pointer samples into at most one packet per animation frame.
+  let hasSentDrag = false;
+  let sentThisFrame = false;
+  let lastSentDeg = 0;
+  let lastSentDist = 0;
+  let pendingAim: { distance: number; degree: number; cancelled: boolean } | null = null;
+  const MIN_DIST_DELTA = 2;
+  const MIN_ANGLE_DELTA = 0.2;
+
+  const emitAim = (distance: number, degree: number, cancelled: boolean, touch: boolean): void => {
+    net.send({ t: "aim", distance, degree, cancelled, touch });
+    lastSentDeg = degree;
+    lastSentDist = distance;
+    if (touch) hasSentDrag = true;
+  };
+
+  const queueDragSample = (x: number, y: number): void => {
+    if (!drag) return;
+    const dx = x - drag.x0;
+    const dy = y - drag.y0;
+    const dist = Math.hypot(dx, dy);
+    drag.x1 = x;
+    drag.y1 = y;
+    drag.dist = dist;
+    drag.cancelled = dist < CANCEL_DISTANCE;
+    const u = computeAim(drag.x0, drag.y0, x, y, true);
+    const eligible = hasSentDrag
+      ? Math.abs(u.distance - lastSentDist) > MIN_DIST_DELTA ||
+        angleChanged(lastSentDeg, u.degree, MIN_ANGLE_DELTA)
+      : u.distance > MIN_DIST_DELTA;
+    if (!eligible) return;
+    if (!sentThisFrame) {
+      sentThisFrame = true;
+      pendingAim = null;
+      emitAim(u.distance, u.degree, u.cancelled, true);
+    } else {
+      pendingAim = { distance: u.distance, degree: u.degree, cancelled: u.cancelled };
+    }
+  };
 
   let cachedRect: DOMRect | null = null;
   const invalidateRect = (): void => {
     cachedRect = null;
   };
   const getRect = (): DOMRect => cachedRect ?? (cachedRect = pad.getBoundingClientRect());
-  const point = (ev: PointerEvent): { x: number; y: number } => {
+  const pointXY = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = getRect();
-    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    return { x: clientX - rect.left, y: clientY - rect.top };
   };
+  const point = (ev: PointerEvent): { x: number; y: number } => pointXY(ev.clientX, ev.clientY);
 
   let resizeObserver: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -1084,6 +1120,10 @@ function setupAimPad(): void {
     ev.preventDefault();
     const p = point(ev);
     activePointerId = ev.pointerId;
+    activeAimDragging = true;
+    hasSentDrag = false;
+    sentThisFrame = false;
+    pendingAim = null;
     drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, dist: 0, cancelled: true };
     pad.classList.add("dragging");
     try {
@@ -1091,31 +1131,39 @@ function setupAimPad(): void {
     } catch {
       // ignore
     }
-    throttle.pointerDown(p.x, p.y, true);
   };
 
-  const onMove = (ev: PointerEvent): void => {
+  const applyMoveEvent = (ev: PointerEvent): void => {
     if (!drag || ev.pointerId !== activePointerId) return;
     ev.preventDefault();
+    const coalesced =
+      typeof ev.getCoalescedEvents === "function" ? ev.getCoalescedEvents() : undefined;
+    if (coalesced && coalesced.length > 0) {
+      // Update drag visuals & latest sample from every coalesced raw event.
+      for (let i = 0; i < coalesced.length; i++) {
+        const ce = coalesced[i]!;
+        const p = point(ce);
+        queueDragSample(p.x, p.y);
+      }
+      return;
+    }
     const p = point(ev);
-    const dx = p.x - drag.x0;
-    const dy = p.y - drag.y0;
-    const dist = Math.hypot(dx, dy);
-    drag.x1 = p.x;
-    drag.y1 = p.y;
-    drag.dist = dist;
-    drag.cancelled = dist < CANCEL_DISTANCE;
-    throttle.pointerMove(p.x, p.y, true);
+    queueDragSample(p.x, p.y);
   };
 
   const onUp = (ev: PointerEvent): void => {
     if (!drag || ev.pointerId !== activePointerId) return;
     ev.preventDefault();
     const p = point(ev);
-    throttle.pointerUp(p.x, p.y, true);
+    const u = computeAim(drag.x0, drag.y0, p.x, p.y, false);
+    pendingAim = null;
+    hasSentDrag = false;
     drag = null;
     activePointerId = null;
+    activeAimDragging = false;
     pad.classList.remove("dragging");
+    // Immediate unqueued release-to-fire bypasses the per-frame aim coalescer.
+    emitAim(u.distance, u.degree, u.cancelled, false);
     try {
       pad.releasePointerCapture(ev.pointerId);
     } catch {
@@ -1126,14 +1174,22 @@ function setupAimPad(): void {
   const onCancel = (ev: PointerEvent): void => {
     if (!drag || ev.pointerId !== activePointerId) return;
     const p = point(ev);
-    throttle.pointerCancel(p.x, p.y);
+    const u = computeAim(drag.x0, drag.y0, p.x, p.y, false);
+    pendingAim = null;
+    hasSentDrag = false;
     drag = null;
     activePointerId = null;
+    activeAimDragging = false;
     pad.classList.remove("dragging");
+    emitAim(u.distance, u.degree, true, false);
   };
 
+  const useRawUpdate =
+    typeof window !== "undefined" &&
+    ("onpointerrawupdate" in pad || "onpointerrawupdate" in window);
+  const moveEventName = useRawUpdate ? "pointerrawupdate" : "pointermove";
   pad.addEventListener("pointerdown", onDown as EventListener);
-  pad.addEventListener("pointermove", onMove as EventListener);
+  pad.addEventListener(moveEventName, applyMoveEvent as EventListener);
   pad.addEventListener("pointerup", onUp as EventListener);
   pad.addEventListener("pointercancel", onCancel as EventListener);
   pad.addEventListener("lostpointercapture", onCancel as EventListener);
@@ -1276,6 +1332,14 @@ function setupAimPad(): void {
 
   const loop = (time: number): void => {
     if (disposed) return;
+    if (pendingAim && drag) {
+      const p = pendingAim;
+      pendingAim = null;
+      sentThisFrame = true;
+      emitAim(p.distance, p.degree, p.cancelled, true);
+    } else {
+      sentThisFrame = false;
+    }
     draw(time);
     raf = requestAnimationFrame(loop);
   };
@@ -1283,19 +1347,19 @@ function setupAimPad(): void {
 
   cleanupView = () => {
     disposed = true;
+    activeAimDragging = false;
     cancelAnimationFrame(raf);
-    throttle.dispose();
+    pendingAim = null;
     resizeObserver?.disconnect();
     window.removeEventListener("resize", invalidateRect);
     window.removeEventListener("orientationchange", invalidateRect);
     window.removeEventListener("scroll", invalidateRect);
     pad.removeEventListener("pointerdown", onDown as EventListener);
-    pad.removeEventListener("pointermove", onMove as EventListener);
+    pad.removeEventListener(moveEventName, applyMoveEvent as EventListener);
     pad.removeEventListener("pointerup", onUp as EventListener);
     pad.removeEventListener("pointercancel", onCancel as EventListener);
     pad.removeEventListener("lostpointercapture", onCancel as EventListener);
   };
-  void aimDegree;
 }
 
 function bindTrigger(): void {
@@ -1363,6 +1427,7 @@ if (typeof document !== "undefined" && "fonts" in document) {
     void document.fonts.load('20px "HoaSerif"');
     void document.fonts.load('20px "HoaMono"');
     void document.fonts.ready.then(() => {
+      if (activeAimDragging) return;
       lastRenderKey = "";
       render();
     });

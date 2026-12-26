@@ -1,8 +1,23 @@
 // WebRTC DataChannel link (shared for host-per-peer and phone single-peer).
-// Host creates two channels before the offer:
+// Host creates two binary (arraybuffer) channels before the offer:
 //   aim  — unreliable, unordered (latest aim wins, never retransmit stale drags)
-//   ctrl — reliable, ordered (taps, buttons, state updates)
+//   ctrl — reliable, ordered (taps, release-to-fire, buttons, state updates)
 // Phone receives both via pc.ondatachannel. STUN only, no TURN relays.
+// All traffic uses compact binary packets from src/wire.ts (zero JSON).
+
+import {
+  OP_P2P_PING,
+  OP_P2P_PONG,
+  PING_PACKET_BYTES,
+  decodeClientMsg,
+  decodeRtcSignal,
+  decodeServerMsg,
+  encodeClientMsg,
+  encodePingScratch,
+  encodeRtcSignal,
+  encodeServerMsg,
+  toBytes,
+} from "./wire";
 
 export type PeerRole = "host" | "phone";
 export type PeerLinkState = "new" | "connecting" | "open" | "closed" | "failed";
@@ -10,10 +25,12 @@ export type PeerChannelKind = "aim" | "ctrl";
 
 export interface PeerLinkOptions {
   role: PeerRole;
-  /** Emits signaling messages ({t:"rtc-offer"|"rtc-answer"|"rtc-ice", ...}). */
+  /** Emits signaling messages ({t:"rtc-offer"|"rtc-answer"|"rtc-ice", ...} or binary). */
   sendSignal: (msg: Record<string, unknown>) => void;
   /** Non-internal game messages; channel distinguishes aim vs ctrl payloads. */
   onGameMessage: (msg: Record<string, unknown>, channel: PeerChannelKind) => void;
+  /** Optional raw binary game message sink (called instead of decoded object when supplied). */
+  onBinaryMessage?: (bytes: Uint8Array, channel: PeerChannelKind) => void;
   onStateChange?: (state: PeerLinkState) => void;
   /** Injectable RTCPeerConnection factory for tests (receives the exact config). */
   pcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
@@ -63,6 +80,7 @@ export class PeerLink {
     msg: Record<string, unknown>,
     channel: PeerChannelKind,
   ) => void;
+  private readonly onBinaryMessageCb?: (bytes: Uint8Array, channel: PeerChannelKind) => void;
   private readonly onStateChangeCb?: (state: PeerLinkState) => void;
   private readonly pcFactory: (config: RTCConfiguration) => RTCPeerConnection;
   private readonly now: () => number;
@@ -91,6 +109,7 @@ export class PeerLink {
     this.role = opts.role;
     this.sendSignalCb = opts.sendSignal;
     this.onGameMessageCb = opts.onGameMessage;
+    this.onBinaryMessageCb = opts.onBinaryMessage;
     this.onStateChangeCb = opts.onStateChange;
     this.pcFactory = opts.pcFactory ?? defaultPcFactory;
     this.now = opts.now ?? defaultNow;
@@ -161,10 +180,18 @@ export class PeerLink {
 
   /**
    * Emits {t:"rtc-answer", sdp} after handling an offer (phone), sets the
-   * remote answer (host), or adds a remote ICE candidate. Never throws.
+   * remote answer (host), or adds a remote ICE candidate. Accepts either a
+   * decoded signal object or raw OP_RTC_SIGNAL binary bytes. Never throws.
    */
-  async handleSignal(msg: Record<string, unknown>): Promise<void> {
-    if (!msg || typeof msg !== "object" || this.closedFlag) return;
+  async handleSignal(input: Record<string, unknown> | Uint8Array | ArrayBuffer): Promise<void> {
+    if (this.closedFlag || !input) return;
+    let msg: Record<string, unknown> | null = null;
+    if (input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
+      msg = decodeRtcSignal(toBytes(input as ArrayBuffer | ArrayBufferView));
+    } else if (typeof input === "object") {
+      msg = input;
+    }
+    if (!msg) return;
     const t = typeof msg.t === "string" ? msg.t : "";
 
     if (t === "rtc-offer") {
@@ -234,21 +261,20 @@ export class PeerLink {
     // Unknown signal types are ignored gracefully.
   }
 
-  sendAim(msg: Record<string, unknown>): boolean {
+  /** Sends raw binary bytes on the unreliable aim channel (no backpressure drop for release). */
+  sendAimBytes(bytes: Uint8Array, dropIfCongested = true): boolean {
     if (!this.isOpen()) return false;
     const ch = this.aimChannel;
     if (!ch || ch.readyState !== "open") return false;
-    // Drop ephemeral in-drag aim updates if the unreliable channel is congested
-    // so stale drags never queue; always deliver shot release (touch === false).
     if (
-      msg.touch !== false &&
+      dropIfCongested &&
       typeof ch.bufferedAmount === "number" &&
       ch.bufferedAmount > AIM_CHANNEL_MAX_BUFFERED_BYTES
     ) {
       return true;
     }
     try {
-      ch.send(JSON.stringify(msg));
+      ch.send(bytes as unknown as ArrayBufferView<ArrayBuffer>);
       this.aimSent++;
       return true;
     } catch {
@@ -257,18 +283,38 @@ export class PeerLink {
     }
   }
 
-  sendCtrl(msg: Record<string, unknown>): boolean {
+  /** Sends raw binary bytes on the reliable ordered ctrl channel. */
+  sendCtrlBytes(bytes: Uint8Array): boolean {
     if (!this.isOpen()) return false;
     const ch = this.ctrlChannel;
     if (!ch || ch.readyState !== "open") return false;
     try {
-      ch.send(JSON.stringify(msg));
+      ch.send(bytes as unknown as ArrayBufferView<ArrayBuffer>);
       this.ctrlSent++;
       return true;
     } catch {
       this.markFailed();
       return false;
     }
+  }
+
+  sendAim(msg: Record<string, unknown>): boolean {
+    const bytes = encodeClientMsg(msg, true);
+    if (bytes.byteLength === 0) return false;
+    // Drop ephemeral in-drag aim updates if the unreliable channel is congested
+    // so stale drags never queue; always deliver shot release (touch === false).
+    return this.sendAimBytes(bytes, msg.touch !== false);
+  }
+
+  sendCtrl(msg: Record<string, unknown>): boolean {
+    const bytes = this.role === "phone" ? encodeClientMsg(msg, true) : encodeServerMsg(msg, true);
+    if (bytes.byteLength === 0) return false;
+    return this.sendCtrlBytes(bytes);
+  }
+
+  /** Convenience helper returning encoded OP_RTC_SIGNAL binary bytes. */
+  static encodeSignal(sig: Record<string, unknown>): Uint8Array {
+    return encodeRtcSignal(sig);
   }
 
   /**
@@ -379,6 +425,11 @@ export class PeerLink {
     }
     if (kind === "aim") this.aimChannel = ch;
     else this.ctrlChannel = ch;
+    try {
+      ch.binaryType = "arraybuffer";
+    } catch {
+      // Some fake test channels may expose read-only binaryType.
+    }
 
     ch.onopen = () => {
       this.refreshState();
@@ -513,25 +564,28 @@ export class PeerLink {
     const ch = this.ctrlChannel;
     if (!ch || ch.readyState !== "open") return;
     try {
-      ch.send(JSON.stringify({ t: "__p2p_ping", ts: now }));
+      ch.send(encodePingScratch(OP_P2P_PING, now) as unknown as ArrayBufferView<ArrayBuffer>);
     } catch {
       this.markFailed();
     }
   }
 
-  private sendPong(ts: unknown): void {
+  private sendPong(tsBytes: Uint8Array): void {
     const ch = this.ctrlChannel;
     if (!ch || ch.readyState !== "open") return;
     try {
-      ch.send(JSON.stringify({ t: "__p2p_pong", ts }));
+      const pong = new Uint8Array(PING_PACKET_BYTES);
+      pong[0] = OP_P2P_PONG;
+      pong.set(tsBytes.subarray(0, 8), 1);
+      ch.send(pong as unknown as ArrayBufferView<ArrayBuffer>);
     } catch {
       this.markFailed();
     }
   }
 
-  private handlePong(ts: unknown): void {
+  private handlePong(ts: number): void {
     const now = this.now();
-    if (typeof ts === "number" && Number.isFinite(ts)) {
+    if (Number.isFinite(ts)) {
       const sample = now - ts;
       if (sample >= 0) this.rttMs = sample;
     }
@@ -541,24 +595,34 @@ export class PeerLink {
   }
 
   private handleChannelMessage(kind: PeerChannelKind, data: unknown): void {
-    if (typeof data !== "string") return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(data);
-    } catch {
+    if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return;
+    const bytes = toBytes(data as ArrayBuffer | ArrayBufferView);
+    if (bytes.byteLength < 1) return;
+    const op = bytes[0]!;
+    if (op === OP_P2P_PING) {
+      if (bytes.byteLength >= PING_PACKET_BYTES) this.sendPong(bytes.subarray(1, 9));
       return;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    const msg = parsed as Record<string, unknown>;
-    const t = typeof msg.t === "string" ? msg.t : "";
-    if (t.startsWith("__p2p_")) {
-      if (t === "__p2p_ping") {
-        this.sendPong(msg.ts);
-      } else if (t === "__p2p_pong") {
-        this.handlePong(msg.ts);
+    if (op === OP_P2P_PONG) {
+      if (bytes.byteLength >= PING_PACKET_BYTES) {
+        const ts = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(
+          1,
+          true,
+        );
+        this.handlePong(ts);
       }
-      return; // internal transport messages are never delivered to game handler
+      return;
     }
+    if (this.onBinaryMessageCb) {
+      try {
+        this.onBinaryMessageCb(bytes, kind);
+      } catch {
+        // game handler errors must not break the data channel
+      }
+      return;
+    }
+    const msg = this.role === "host" ? decodeClientMsg(bytes) : decodeServerMsg(bytes);
+    if (!msg) return;
     try {
       this.onGameMessageCb(msg, kind);
     } catch {

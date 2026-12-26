@@ -70,17 +70,20 @@ Generated outputs (`dist/`, `.blood-wasm-pkg/`, `**/.blood/`) are gitignored.
 
 ## Build
 
-Node 24 + pnpm. The first Blood build installs the pinned compiler from
-`scripts/blood-version.json` into `~/.local/share/hoa-blood/<version>` (or
-uses `BLOOD_BIN` when set). `wasm-ld` is located from `BLOOD_WASM_LD`, `PATH`,
-`/usr/bin`, `/nix/store`, or `nixpkgs#lld`.
+Bun 1.3.13 + Blood 0.0.21 via [Thorn](https://github.com/anomalyco/thorn)
+(`project.js`, `thorn/blood.js`, `thorn.lock`). `clang` and `wasm-ld` come from
+the host (`apt-get install clang lld` on Debian/Ubuntu, or `BLOOD_WASM_LD`,
+`PATH`, `/usr/bin`, `/nix/store`, or `nixpkgs#lld`). `blood-env.cjs` prefers
+`BLOOD_BIN`, then a matching `blood` on `PATH` (such as Thorn's), then
+`~/.local/share/hoa-blood/<version>`.
 
 ```nu
-pnpm install --frozen-lockfile
-pnpm build:hoa
+cd apps/hoa
+thorn run -- bun install --frozen-lockfile
+thorn run -- bun run build
 ```
 
-`pnpm build:hoa` produces in `apps/hoa/dist/`:
+`bun run build` produces in `apps/hoa/dist/`:
 
 - `index.html` and `play.html` plus hashed assets under `assets/`
 - 61 SFX WAVs in `audio/` (verified: no music/ambience)
@@ -95,13 +98,13 @@ The build asserts `dist/` contains no native executables.
 ## Tests and toolchain
 
 ```nu
-pnpm --filter @ukg/hoa check          # tsrs strict typecheck
-pnpm --filter @ukg/hoa test           # TS/Worker/DO unit tests + WASM ABI + full cloud E2E
-pnpm --filter @ukg/hoa test:web       # TS unit tests + Worker unit tests + HoaRoom workerd test
-pnpm --filter @ukg/hoa test:wasm      # Node WASM ABI tests against dist/game-core.wasm
-pnpm --filter @ukg/hoa test:e2e       # real workerd + Chromium multi-page E2E
-pnpm --filter @ukg/hoa test:blood     # Blood gate (native tests + WASM build + WASM tests)
-node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
+cd apps/hoa
+thorn run -- bun run check        # tsrs strict typecheck
+thorn run -- bun run test         # TS/Worker/DO unit tests + WASM ABI + full cloud E2E
+thorn run -- bun run test:web     # TS unit tests + Worker unit tests + HoaRoom workerd test
+thorn run -- bun run test:wasm    # WASM ABI tests against dist/game-core.wasm
+thorn run -- bun run test:e2e     # real workerd + Chromium multi-page E2E
+thorn run -- bun run test:blood   # Blood gate (native tests + WASM build + WASM tests)
 ```
 
 - **Native Blood core tests** stay in the Blood package (core, network codec,
@@ -142,9 +145,9 @@ board, pause overlay, and end overlay reflow in portrait and landscape, and
 both HUD skins switch to a compact two-row layout. Phones control gameplay.
 
 ```nu
-pnpm test:hoa:e2e                                            # from repo root
-pnpm --filter @ukg/hoa test:e2e                              # direct workspace script
-$env.CHROMIUM_BIN = "/path/to/chromium"; pnpm test:hoa:e2e   # explicit browser override
+pnpm test:hoa:e2e                                              # from repo root
+cd apps/hoa; thorn run -- bun run test:e2e                     # direct app script
+$env.CHROMIUM_BIN = "/path/to/chromium"; pnpm test:hoa:e2e     # explicit browser override
 ```
 
 The E2E runs entirely on loopback with local `workerd` and headless
@@ -167,7 +170,7 @@ installs the pinned Blood toolchain, runs builds/tests/Blood gate, and runs
 Alchemy `Website("hoa")` in `alchemy.run.ts`:
 
 - Worker `ukg-hoa` at `entrypoint: ./apps/hoa/worker/index.ts` with
-  `build: node apps/hoa/build.cjs`
+  `build: bun run --cwd apps/hoa build`
 - static assets from `apps/hoa/dist` (`run_worker_first: ["/api/*"]`)
 - binding `ROOMS: DurableObjectNamespace("hoa-rooms", { className: "HoaRoom", sqlite: true })`
   (Alchemy emits a `new_sqlite_classes: ["HoaRoom"]` migration; SQLite-backed

@@ -302,6 +302,167 @@ pub fn Game.controller_hud_json(g: Game) -> str {
 // World snapshot JSON (drains pending fx & sounds)
 // ---------------------------------------------------------------------------
 
+priv fn cam_mode_name(code: u64) -> str {
+    match code {
+        1u64 => "target",
+        2u64 => "follow",
+        3u64 => "blast",
+        _ => "global",
+    }
+}
+
+priv fn frame_phase_code(g: Game) -> u64 {
+    if g.phase == PHASE_PLAYING {
+        match g.subphase {
+            SUB_COUNTDOWN => 0u64,
+            SUB_AIM => 1u64,
+            SUB_FLIGHT => 2u64,
+            _ => 3u64,
+        }
+    } else {
+        match g.phase {
+            PHASE_ROUND_END => 4u64,
+            PHASE_MATCH_END => 5u64,
+            _ => 6u64,
+        }
+    }
+}
+
+/// Compute camera target (modeCode, x, y, zoom, shake, pip) shared by JSON and binary frames.
+priv fn compute_camera(g: Game) -> (u64, f64, f64, f64, f64, bool) {
+    let playing = g.phase == PHASE_PLAYING
+    let camMode: u64 = 0u64
+    let camX: f64 = 0.0
+    let camY: f64 = -14.0
+    let camZoom: f64 = 1.0
+    let camPip: bool = false
+    if playing {
+        if g.subphase == SUB_AIM {
+            if !g.aimStarted && !g.storm_active() {
+                let ch = g.teams[g.activeTeam].chars[g.activeChar]
+                let def = character_def(ch.charIndex)
+                let cb = g.world.get(ch.bid)
+                camMode = 1u64
+                camX = cb.x
+                camY = cb.y - def.height * 0.5 + 3.25
+                camZoom = 3.2
+                camPip = false
+            } else {
+                camMode = 0u64
+                camX = 0.0
+                camY = -14.0
+                camZoom = 1.0
+                camPip = g.aimStarted
+            }
+        } else if g.storm_active() {
+            camMode = 0u64
+            camX = 0.0
+            camY = -14.0
+            camZoom = 1.0
+            camPip = g.aimStarted
+        } else if g.blastTimer > 0.0 && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) {
+            camMode = 3u64
+            camX = g.blastX
+            camY = g.blastY
+            camZoom = if g.blastKeepFar { 1.0 } else { 1.6 }
+            camPip = g.aimStarted
+        } else if g.subphase == SUB_FLIGHT {
+            let ti = g.tracked_bullet()
+            if ti >= 0 {
+                let bu = g.bullets[ti.to_u64()]
+                let tb = g.world.get(bu.bid)
+                camMode = 2u64
+                camX = tb.x
+                camY = tb.y
+                camZoom = if keep_camera_far_kind(bu.kind) { 1.0 } else { 1.6 }
+            } else {
+                camMode = 0u64
+                camX = 0.0
+                camY = -14.0
+                camZoom = 1.0
+            }
+            camPip = g.aimStarted
+        } else {
+            camMode = 0u64
+            camX = 0.0
+            camY = -14.0
+            camZoom = 1.0
+            camPip = g.aimStarted
+        }
+    }
+    let shake = if g.camShakeTime > 0.0 && g.camShakeDur > 0.0 { g.camShakeMag * (g.camShakeTime / g.camShakeDur) } else { 0.0 }
+    (camMode, camX, camY, camZoom, shake, camPip)
+}
+
+/// Populate cached ballistic preview points (including linear drag) for the active aim state.
+priv fn Game.ensure_traj_pts(mut g: Game, aimX: f64, aimY: f64) {
+    let seq = g.world.structureSeq
+    let hitCache = g.trajCacheValid
+        && g.trajCacheTeam == g.activeTeam
+        && g.trajCacheChar == g.activeChar
+        && g.trajCacheWeapon == g.activeWeapon
+        && g.trajCacheAimX == aimX
+        && g.trajCacheAimY == aimY
+        && g.trajCacheAngle == g.aimAngle
+        && g.trajCachePower == g.aimPower
+        && g.trajCacheSeq == seq
+    if hitCache { return }
+    g.trajCachePtsX.clear()
+    g.trajCachePtsY.clear()
+    let awd = weapon_def(g.activeWeapon)
+    let abd = bullet_def(awd.bulletKind)
+    let angR = deg_to_rad(g.aimAngle)
+    let dirx = angR.cos()
+    let diry = angR.sin()
+    let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset)
+    let x = lp.0
+    let y = lp.1
+    let spd = weapon_speed(awd, g.aimPower)
+    let vx = dirx * spd
+    let vy = diry * spd
+    let geff = 9.81 * abd.gravityScale
+    let drag = abd.linDrag
+    let n = awd.dots
+    let dtp = awd.predTime / n.to_f64()
+    let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
+    let fullSteps = (dtp / hsub).floor().to_u64()
+    let rem = dtp - fullSteps.to_f64() * hsub
+    for _i in 1..=n {
+        for _s in 0..fullSteps {
+            vy -= geff * hsub
+            if drag > 0.0 {
+                let f = clampf(1.0 - drag * hsub, 0.0, 1.0)
+                vx *= f
+                vy *= f
+            }
+            x += vx * hsub
+            y += vy * hsub
+        }
+        if rem > 1e-9 {
+            vy -= geff * rem
+            if drag > 0.0 {
+                let f = clampf(1.0 - drag * rem, 0.0, 1.0)
+                vx *= f
+                vy *= f
+            }
+            x += vx * rem
+            y += vy * rem
+        }
+        g.trajCachePtsX.push(x)
+        g.trajCachePtsY.push(y)
+    }
+    g.trajCacheValid = true
+    g.trajCacheTeam = g.activeTeam
+    g.trajCacheChar = g.activeChar
+    g.trajCacheWeapon = g.activeWeapon
+    g.trajCacheAimX = aimX
+    g.trajCacheAimY = aimY
+    g.trajCacheAngle = g.aimAngle
+    g.trajCachePower = g.aimPower
+    g.trajCacheSeq = seq
+    g.trajCacheJsonValid = false
+}
+
 /// Remaining action/bounce counter shown on active projectiles and tap prompts.
 pub fn bullet_counter(bu: Bullet) -> u64 {
     match bu.kind {
@@ -424,68 +585,9 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     }
     b.raw("]")
     // ---- camera ----
-    let camMode: str = "global"
-    let camX: f64 = 0.0
-    let camY: f64 = -14.0
-    let camZoom: f64 = 1.0
-    let camPip: bool = false
-    if playing {
-        if g.subphase == SUB_AIM {
-            if !g.aimStarted && !g.storm_active() {
-                let ch = g.teams[g.activeTeam].chars[g.activeChar]
-                let def = character_def(ch.charIndex)
-                let cb = g.world.get(ch.bid)
-                camMode = "target"
-                camX = cb.x
-                camY = cb.y - def.height * 0.5 + 3.25
-                camZoom = 3.2
-                camPip = false
-            } else {
-                camMode = "global"
-                camX = 0.0
-                camY = -14.0
-                camZoom = 1.0
-                camPip = g.aimStarted
-            }
-        } else if g.storm_active() {
-            camMode = "global"
-            camX = 0.0
-            camY = -14.0
-            camZoom = 1.0
-            camPip = g.aimStarted
-        } else if g.blastTimer > 0.0 && (g.subphase == SUB_FLIGHT || g.subphase == SUB_SETTLE) {
-            camMode = "blast"
-            camX = g.blastX
-            camY = g.blastY
-            camZoom = if g.blastKeepFar { 1.0 } else { 1.6 }
-            camPip = g.aimStarted
-        } else if g.subphase == SUB_FLIGHT {
-            let ti = g.tracked_bullet()
-            if ti >= 0 {
-                let bu = g.bullets[ti.to_u64()]
-                let tb = g.world.get(bu.bid)
-                camMode = "follow"
-                camX = tb.x
-                camY = tb.y
-                camZoom = if keep_camera_far_kind(bu.kind) { 1.0 } else { 1.6 }
-            } else {
-                camMode = "global"
-                camX = 0.0
-                camY = -14.0
-                camZoom = 1.0
-            }
-            camPip = g.aimStarted
-        } else {
-            camMode = "global"
-            camX = 0.0
-            camY = -14.0
-            camZoom = 1.0
-            camPip = g.aimStarted
-        }
-    }
-    let shake = if g.camShakeTime > 0.0 && g.camShakeDur > 0.0 { g.camShakeMag * (g.camShakeTime / g.camShakeDur) } else { 0.0 }
+    let (camModeCode, camX, camY, camZoom, shake, camPip) = compute_camera(g)
     b.raw(",\"cam\":{\"mode\":")
-    b.str(camMode)
+    b.str(cam_mode_name(camModeCode))
     b.raw(",\"x\":")
     b.num(camX, 2u64)
     b.raw(",\"y\":")
@@ -515,69 +617,22 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
     b.ch('}')
     b.raw(",\"traj\":[")
     if aimVisible {
-        let seq = g.world.structureSeq
-        let hitCache = g.trajCacheValid
-            && g.trajCacheTeam == g.activeTeam
-            && g.trajCacheChar == g.activeChar
-            && g.trajCacheWeapon == g.activeWeapon
-            && g.trajCacheAimX == aimX
-            && g.trajCacheAimY == aimY
-            && g.trajCacheAngle == g.aimAngle
-            && g.trajCachePower == g.aimPower
-            && g.trajCacheSeq == seq
-        if hitCache {
-            b.raw(g.trajCacheJson)
-        } else {
+        g.ensure_traj_pts(aimX, aimY)
+        if !g.trajCacheJsonValid {
             let tb = jb()
-            let awd = weapon_def(g.activeWeapon)
-            let abd = bullet_def(awd.bulletKind)
-            let angR = deg_to_rad(g.aimAngle)
-            let dirx = angR.cos()
-            let diry = angR.sin()
-            let lp = g.clear_launch_point(aimX, aimY, dirx, diry, awd.fingerOffset)
-            let x = lp.0
-            let y = lp.1
-            let spd = weapon_speed(awd, g.aimPower)
-            let vx = dirx * spd
-            let vy0 = diry * spd
-            let vy = vy0
-            let geff = 9.81 * abd.gravityScale
-            let n = awd.dots
-            let dtp = awd.predTime / n.to_f64()
-            let hsub = PHYSICS_DT / PHYSICS_SUBSTEPS.to_f64()
-            let fullSteps = (dtp / hsub).floor().to_u64()
-            let rem = dtp - fullSteps.to_f64() * hsub
-            for i in 1..=n {
-                for _s in 0..fullSteps {
-                    vy -= geff * hsub
-                    x += vx * hsub
-                    y += vy * hsub
-                }
-                if rem > 1e-9 {
-                    vy -= geff * rem
-                    x += vx * rem
-                    y += vy * rem
-                }
-                if i > 1u64 { tb.ch(',') }
+            let pn = g.trajCachePtsX.len()
+            for i in 0..pn {
+                if i > 0u64 { tb.ch(',') }
                 tb.ch('[')
-                tb.num(x, 3u64)
+                tb.num(g.trajCachePtsX[i], 3u64)
                 tb.ch(',')
-                tb.num(y, 3u64)
+                tb.num(g.trajCachePtsY[i], 3u64)
                 tb.ch(']')
             }
-            let _ = vy0
-            g.trajCacheValid = true
-            g.trajCacheTeam = g.activeTeam
-            g.trajCacheChar = g.activeChar
-            g.trajCacheWeapon = g.activeWeapon
-            g.trajCacheAimX = aimX
-            g.trajCacheAimY = aimY
-            g.trajCacheAngle = g.aimAngle
-            g.trajCachePower = g.aimPower
-            g.trajCacheSeq = seq
             g.trajCacheJson = tb.s
-            b.raw(g.trajCacheJson)
+            g.trajCacheJsonValid = true
         }
+        b.raw(g.trajCacheJson)
     }
     b.raw("]")
     // ---- bodies ----
@@ -725,6 +780,278 @@ pub fn Game.snapshot_json(mut g: Game) -> str {
         b.raw("null")
     }
     b.ch('}')
+    b.s
+}
+
+/// Fill g.frameBuf with the dense binary f32 render frame (drains g.fx; leaves g.sounds for meta_json).
+/// Layout: 32-f32 header + bodies(11) + chars(8) + bullets(7) + fx(5) + traj(2).
+pub fn Game.fill_frame_f32(mut g: Game) {
+    g.frameBuf.clear()
+    let fxRows = std.mem.take(mut g.fx)
+    let playing = g.phase == PHASE_PLAYING
+    let activeChar = g.teams[g.activeTeam].chars[g.activeChar]
+    let actionable = if playing { g.actionable_bullet() } else { -1 }
+    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed
+    let (camModeCode, camX, camY, camZoom, camShake, camPip) = compute_camera(g)
+    let aimVisible = playing && g.subphase == SUB_AIM && g.aimVisible
+    let aimBody = g.world.get(activeChar.bid)
+    let aimX = if aimBody.alive { aimBody.x } else { 0.0 }
+    let aimY = if aimBody.alive { aimBody.y } else { 0.0 }
+    if aimVisible {
+        g.ensure_traj_pts(aimX, aimY)
+    }
+    let trajCount: u64 = if aimVisible { g.trajCachePtsX.len() } else { 0u64 }
+    let tapPromptX = 0.0
+    let tapPromptY = 0.0
+    let tapPromptCount: u64 = 0u64
+    if actionable >= 0 {
+        let abu = g.bullets[actionable.to_u64()]
+        let tb = g.world.get(abu.bid)
+        tapPromptX = tb.x
+        tapPromptY = tb.y
+        tapPromptCount = bullet_counter(abu)
+    }
+    let hasHazard = g.hasRig && g.rigActive
+    let hazardX = 0.0
+    let hazardY = 0.0
+    let hazardTurns: u64 = 0u64
+    if hasHazard {
+        let cb = g.world.get(g.rigBid)
+        hazardX = cb.x
+        hazardY = cb.y
+        hazardTurns = g.rigTurns
+    }
+    let flags: u64 = 0u64
+    if g.paused { flags |= 1u64 }
+    if g.passPlay { flags |= 2u64 }
+    if g.sides_flipped() { flags |= 4u64 }
+    if actionable >= 0 { flags |= 8u64 }
+    if canK { flags |= 16u64 }
+    if camPip { flags |= 32u64 }
+    if aimVisible { flags |= 64u64 }
+    if actionable >= 0 { flags |= 128u64 }
+    if g.sounds.len() > 0u64 { flags |= 256u64 }
+    if hasHazard { flags |= 512u64 }
+
+    // Reserve 32 header floats (counts patched after writing slices).
+    for _ in 0..32u64 { g.frameBuf.push(0.0f32) }
+
+    // Bodies (stride 11: id, x, y, angleDeg, w, h, shape, matIndex, hpFrac, flags, team)
+    let bodyCount: u64 = 0u64
+    let bn = g.world.bodies.len()
+    for i in 0..bn {
+        let bd = g.world.bodies[i]
+        if !bd.alive { continue }
+        if bd.role != ROLE_BLOCK && bd.role != ROLE_FENCE && bd.role != ROLE_BOUNCE && bd.role != ROLE_CART { continue }
+        let hpf = if bd.invulnerable || bd.maxHp <= 0.0 { 1.0 } else { clampf(bd.hp / bd.maxHp, 0.0, 1.0) }
+        g.frameBuf.push(bd.id.to_f32())
+        g.frameBuf.push(bd.x.to_f32())
+        g.frameBuf.push(bd.y.to_f32())
+        g.frameBuf.push(rad_to_deg(bd.angle).to_f32())
+        g.frameBuf.push(bd.w.to_f32())
+        g.frameBuf.push((if bd.shape == SHAPE_CIRCLE { bd.w } else { bd.h }).to_f32())
+        g.frameBuf.push(bd.shape.to_f32())
+        g.frameBuf.push(bd.matIndex.to_f32())
+        g.frameBuf.push(hpf.to_f32())
+        g.frameBuf.push(bd.flags.to_f32())
+        g.frameBuf.push(bd.team.to_f32())
+        bodyCount += 1u64
+    }
+
+    // Chars (stride 8: charIdx, x, y, angleDeg, facing, state, team, active)
+    let charCount: u64 = 0u64
+    for t in 0..2u64 {
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            if !c.alive { continue }
+            let cb = g.world.get(c.bid)
+            if !cb.alive { continue }
+            let isActive = playing && t == g.activeTeam && k == g.activeChar
+            g.frameBuf.push(c.charIndex.to_f32())
+            g.frameBuf.push(cb.x.to_f32())
+            g.frameBuf.push(cb.y.to_f32())
+            g.frameBuf.push(rad_to_deg(cb.angle).to_f32())
+            g.frameBuf.push(c.facing.to_f32())
+            g.frameBuf.push(c.state.to_f32())
+            g.frameBuf.push(t.to_f32())
+            g.frameBuf.push((if isActive { 1u64 } else { 0u64 }).to_f32())
+            charCount += 1u64
+        }
+    }
+
+    // Bullets (stride 7: kind, x, y, angleDeg, scale(=1.0), boosted(0/1), counter)
+    let bulletCount: u64 = 0u64
+    let bln = g.bullets.len()
+    for i in 0..bln {
+        let bu = g.bullets[i]
+        if bu.bid == 0u32 { continue }
+        let bb = g.world.get(bu.bid)
+        if !bb.alive { continue }
+        g.frameBuf.push(bu.kind.to_f32())
+        g.frameBuf.push(bb.x.to_f32())
+        g.frameBuf.push(bb.y.to_f32())
+        g.frameBuf.push(rad_to_deg(bb.angle).to_f32())
+        g.frameBuf.push(1.0f32)
+        g.frameBuf.push((if bu.boosted { 1u64 } else { 0u64 }).to_f32())
+        g.frameBuf.push(bullet_counter(bu).to_f32())
+        bulletCount += 1u64
+    }
+
+    // Fx (stride 5: kind, x, y, radius, extra(e0))
+    let fxCount = fxRows.len()
+    for i in 0..fxCount {
+        let f = fxRows[i]
+        g.frameBuf.push(f.kind.to_f32())
+        g.frameBuf.push(f.x.to_f32())
+        g.frameBuf.push(f.y.to_f32())
+        g.frameBuf.push(f.radius.to_f32())
+        g.frameBuf.push(f.e0.to_f32())
+    }
+
+    // Traj (stride 2: x, y)
+    for i in 0..trajCount {
+        g.frameBuf.push(g.trajCachePtsX[i].to_f32())
+        g.frameBuf.push(g.trajCachePtsY[i].to_f32())
+    }
+
+    // Write 32-float header
+    let mask24: u64 = 16777215u64
+    g.frameBuf[0] = 1.0f32
+    g.frameBuf[1] = (g.metaRev & mask24).to_f32()
+    g.frameBuf[2] = (g.lobbyRev & mask24).to_f32()
+    g.frameBuf[3] = bodyCount.to_f32()
+    g.frameBuf[4] = charCount.to_f32()
+    g.frameBuf[5] = bulletCount.to_f32()
+    g.frameBuf[6] = fxCount.to_f32()
+    g.frameBuf[7] = trajCount.to_f32()
+    g.frameBuf[8] = g.timer.to_f32()
+    g.frameBuf[9] = g.countdown.to_f32()
+    g.frameBuf[10] = frame_phase_code(g).to_f32()
+    g.frameBuf[11] = (if g.phase == PHASE_LOBBY { -1i64 } else { g.activeTeam.to_i64() }).to_f32()
+    g.frameBuf[12] = flags.to_f32()
+    g.frameBuf[13] = camModeCode.to_f32()
+    g.frameBuf[14] = camX.to_f32()
+    g.frameBuf[15] = camY.to_f32()
+    g.frameBuf[16] = camZoom.to_f32()
+    g.frameBuf[17] = camShake.to_f32()
+    g.frameBuf[18] = aimX.to_f32()
+    g.frameBuf[19] = aimY.to_f32()
+    g.frameBuf[20] = (if aimVisible { g.aimAngle } else { 0.0 }).to_f32()
+    g.frameBuf[21] = (if aimVisible { g.aimPower } else { 0.0 }).to_f32()
+    g.frameBuf[22] = tapPromptX.to_f32()
+    g.frameBuf[23] = tapPromptY.to_f32()
+    g.frameBuf[24] = tapPromptCount.to_f32()
+    g.frameBuf[25] = (g.world.structureSeq & mask24).to_f32()
+    g.frameBuf[26] = hazardX.to_f32()
+    g.frameBuf[27] = hazardY.to_f32()
+    g.frameBuf[28] = hazardTurns.to_f32()
+    g.frameBuf[29] = g.scoreA.to_f32()
+    g.frameBuf[30] = g.scoreB.to_f32()
+    g.frameBuf[31] = g.round.to_f32()
+}
+
+/// Compact metadata + drained sound events JSON (called only when metaRev or hasSoundEvents changes).
+pub fn Game.meta_json(mut g: Game) -> str {
+    let sndRows = std.mem.take(mut g.sounds)
+    let playing = g.phase == PHASE_PLAYING
+    let phaseStr = if playing { subphase_name(g.subphase) } else { phase_name(g.phase) }
+    let activeChar = g.teams[g.activeTeam].chars[g.activeChar]
+    let activeCharId = if g.phase == PHASE_LOBBY { "" } else { character_def(activeChar.charIndex).id.clone() }
+    let wd = weapon_def(g.activeWeapon)
+    let wid = if g.phase == PHASE_LOBBY { "" } else { wd.id.clone() }
+    let wname = if g.phase == PHASE_LOBBY { "" } else { wd.name.clone() }
+    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed
+    let mask24: u64 = 16777215u64
+    let b = jb()
+    b.ch('{')
+    b.key("t")
+    b.str("meta")
+    b.raw(",\"metaRev\":")
+    b.uint(g.metaRev & mask24)
+    b.raw(",\"lobbyRev\":")
+    b.uint(g.lobbyRev & mask24)
+    b.raw(",\"phase\":")
+    b.str(phaseStr)
+    b.raw(",\"room\":")
+    b.str(g.room)
+    b.raw(",\"round\":")
+    b.uint(g.round)
+    b.raw(",\"mode\":")
+    b.str(mode_name(g.mode))
+    b.raw(",\"scoreA\":")
+    b.uint(g.scoreA)
+    b.raw(",\"scoreB\":")
+    b.uint(g.scoreB)
+    b.raw(",\"seriesTarget\":")
+    b.uint(series_target(g.mode))
+    b.raw(",\"activeTeam\":")
+    b.uint(g.activeTeam)
+    b.raw(",\"activePlayerName\":")
+    b.str(g.activePlayerName)
+    b.raw(",\"activeCharId\":")
+    b.str(activeCharId)
+    b.raw(",\"weaponId\":")
+    b.str(wid)
+    b.raw(",\"weaponName\":")
+    b.str(wname)
+    b.raw(",\"sidesFlipped\":")
+    b.bool(g.sides_flipped())
+    b.raw(",\"paused\":")
+    b.bool(g.paused)
+    b.raw(",\"passPlay\":")
+    b.bool(g.passPlay)
+    b.raw(",\"tutorialTitle\":")
+    if g.tutorialMode && g.tutorialBannerTimer > 0.0 { b.str(g.tutorialTitle) } else { b.str("") }
+    b.raw(",\"tutorialText\":")
+    if g.tutorialMode && g.tutorialBannerTimer > 0.0 { b.str(g.tutorialText) } else { b.str("") }
+    b.raw(",\"canKamikaze\":")
+    b.bool(canK)
+    b.raw(",\"banner\":{\"title\":")
+    b.str(g.bannerTitle)
+    b.raw(",\"sub\":")
+    b.str(g.bannerSub)
+    b.raw(",\"kind\":")
+    b.str(g.bannerKind)
+    b.ch('}')
+    b.raw(",\"teams\":[")
+    for t in 0..2u64 {
+        if t > 0u64 { b.ch(',') }
+        let lay = if t < g.teamLayouts.len() { g.teamLayouts[t].clone() } else { "" }
+        b.raw("{\"team\":")
+        b.uint(t)
+        b.raw(",\"playerName\":")
+        b.str(g.team_player_name(t))
+        b.raw(",\"layout\":")
+        b.str(lay)
+        b.raw(",\"aliveCount\":")
+        b.uint(g.count_alive(t))
+        b.raw(",\"chars\":[")
+        for k in 0..6u64 {
+            if k > 0u64 { b.ch(',') }
+            let c = g.teams[t].chars[k]
+            b.raw("{\"charId\":")
+            b.str(character_def(c.charIndex).id)
+            b.raw(",\"alive\":")
+            b.bool(c.alive)
+            b.raw(",\"active\":")
+            b.bool(playing && t == g.activeTeam && k == g.activeChar)
+            b.ch('}')
+        }
+        b.raw("]}")
+    }
+    b.raw("],\"sounds\":[")
+    for i in 0..sndRows.len() {
+        let s = sndRows[i]
+        if i > 0u64 { b.ch(',') }
+        b.ch('[')
+        b.str(s.id)
+        b.ch(',')
+        b.num(s.gain, 2u64)
+        b.ch(',')
+        b.num(s.rate, 2u64)
+        b.ch(']')
+    }
+    b.raw("]}")
     b.s
 }
 

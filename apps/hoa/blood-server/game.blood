@@ -210,6 +210,12 @@ pub struct Game {
     pub trajCachePower: f64 = 0.0
     pub trajCacheSeq: u64 = 0
     pub trajCacheJson: str = ""
+    pub trajCacheJsonValid: bool = false
+    pub trajCachePtsX: Vec<f64> = []
+    pub trajCachePtsY: Vec<f64> = []
+    pub metaRev: u64 = 1
+    pub lobbyRev: u64 = 1
+    pub frameBuf: Vec<f32> = []
 }
 
 pub fn team_state_new() -> TeamState {
@@ -242,12 +248,21 @@ pub fn game_new(seed: u64) -> Game {
 // Small mutation helpers
 // ---------------------------------------------------------------------------
 
+pub fn Game.bump_meta(mut g: Game) {
+    g.metaRev += 1u64
+}
+
+pub fn Game.bump_lobby(mut g: Game) {
+    g.lobbyRev += 1u64
+}
+
 pub fn Game.push_fx(mut g: Game, kind: u64, x: f64, y: f64, radius: f64, e0: f64, e1: f64, e2: f64) {
     g.fx.push(FxRow { kind, x, y, radius, e0, e1, e2 })
 }
 
 pub fn Game.push_sound(mut g: Game, id: str, gain: f64, rate: f64) {
     g.sounds.push(SoundRow { id: id.clone(), gain, rate })
+    g.bump_meta()
 }
 
 pub fn Game.set_banner(mut g: Game, title: str, sub: str, kind: str, seconds: f64) {
@@ -255,6 +270,7 @@ pub fn Game.set_banner(mut g: Game, title: str, sub: str, kind: str, seconds: f6
     g.bannerSub = sub.clone()
     g.bannerKind = kind.clone()
     g.bannerTimer = seconds
+    g.bump_meta()
 }
 
 pub fn Game.set_cam_shake(mut g: Game, mag: f64, dur: f64) {
@@ -327,6 +343,8 @@ pub fn Game.add_player(mut g: Game, id: str, name: str) -> str {
         g.players[ei].connected = true
         if name != "" { g.players[ei].name = name.clone() }
         if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = id.clone() }
+        g.bump_lobby()
+        g.bump_meta()
         return id.clone()
     }
     // choose a free palette color
@@ -342,6 +360,8 @@ pub fn Game.add_player(mut g: Game, id: str, name: str) -> str {
     let nm = if name == "" { "Neighbor" } else { name.clone() }
     g.players.push(Player { id: id.clone(), name: nm, team: -1, colorIndex: ci, color: badge_color(ci).clone(), isAI: false, connected: true, progression: 0, uiPage: "lobby" })
     if g.masterId == "" || g.find_player(g.masterId) < 0 { g.masterId = id.clone() }
+    g.bump_lobby()
+    g.bump_meta()
     id.clone()
 }
 
@@ -360,6 +380,8 @@ pub fn Game.remove_player(mut g: Game, id: str) {
             }
         }
     }
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn Game.rename_player(mut g: Game, id: str, name: str) {
@@ -369,6 +391,8 @@ pub fn Game.rename_player(mut g: Game, id: str, name: str) {
     let mut_name = clean.clone()
     if mut_name.len() > 24u64 { mut_name = mut_name[0..24u64].trim().clone() }
     g.players[i.to_u64()].name = mut_name
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn Game.join_team(mut g: Game, id: str, team: i64) {
@@ -382,6 +406,8 @@ pub fn Game.join_team(mut g: Game, id: str, team: i64) {
     } else {
         g.players[ui].team = -1
     }
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn Game.set_ui_page(mut g: Game, playerId: str, page: str) {
@@ -395,16 +421,22 @@ pub fn Game.set_ui_page(mut g: Game, playerId: str, page: str) {
         // Leaving the structures screen (Back to lobby or any other page) ends
         // the big-screen layout preview; only structures keeps previewing.
         if page != "structures" { g.previewSlot = "" }
+        g.bump_lobby()
     }
 }
 
 pub fn Game.set_room(mut g: Game, room: str) {
-    if room != "" { g.room = room.clone() }
+    if room != "" {
+        g.room = room.clone()
+        g.bump_lobby()
+        g.bump_meta()
+    }
 }
 
 pub fn Game.set_public_origin(mut g: Game, publicOrigin: str, lanOrigin: str) {
     g.publicOrigin = publicOrigin.clone()
     g.lanOrigin = lanOrigin.clone()
+    g.bump_lobby()
 }
 
 // ---------------------------------------------------------------------------
@@ -413,12 +445,23 @@ pub fn Game.set_public_origin(mut g: Game, publicOrigin: str, lanOrigin: str) {
 
 pub fn Game.set_mode(mut g: Game, modeStr: str) {
     let mi = mode_index(modeStr)
-    if mi >= 0 { g.mode = mi.to_u64() }
+    if mi >= 0 {
+        g.mode = mi.to_u64()
+        g.bump_lobby()
+        g.bump_meta()
+    }
 }
 
-pub fn Game.set_mirror(mut g: Game, mirror: bool) { g.mirror = mirror }
+pub fn Game.set_mirror(mut g: Game, mirror: bool) {
+    g.mirror = mirror
+    g.bump_lobby()
+}
 
-pub fn Game.set_tutorial_mode(mut g: Game, tutorial: bool) { g.tutorialMode = tutorial }
+pub fn Game.set_tutorial_mode(mut g: Game, tutorial: bool) {
+    g.tutorialMode = tutorial
+    g.bump_lobby()
+    g.bump_meta()
+}
 
 pub fn Game.set_allowed_weapons(mut g: Game, ids: Vec<str>) {
     let mask: Vec<bool> = [false, false, false, false, false, false, false, false, false]
@@ -432,7 +475,10 @@ pub fn Game.set_allowed_weapons(mut g: Game, ids: Vec<str>) {
     for i in 0..9 {
         if mask[i] { out.push(i) }
     }
-    if out.len() > 0 { g.allowedWeapons = out }
+    if out.len() > 0 {
+        g.allowedWeapons = out
+        g.bump_lobby()
+    }
 }
 
 /// Base allowed weapon pool (0..8 indices in canonical order).
@@ -479,6 +525,7 @@ pub fn Game.set_layouts_selection(mut g: Game, teamA: str, teamB: str, central: 
     if layout_known(teamA) { g.layoutTeamA = teamA.clone() }
     if layout_known(teamB) { g.layoutTeamB = teamB.clone() }
     if layout_known(central) { g.layoutCentral = central.clone() }
+    g.bump_lobby()
 }
 
 /// Cycle a layout slot for preview (dir -1 or +1). Returns true when changed.
@@ -511,6 +558,7 @@ pub fn Game.preview_layout_cycle(mut g: Game, slot: str, dir: i64) -> bool {
     let chosen = cands[idx.to_u64()].clone()
     if slot == "teamA" { g.layoutTeamA = chosen } else if slot == "teamB" { g.layoutTeamB = chosen } else { g.layoutCentral = chosen }
     g.previewSlot = slot.clone()
+    g.bump_lobby()
     true
 }
 
@@ -753,7 +801,7 @@ pub fn place_chars(mut g: Game, team: u64, l: Layout, chosenChar: Vec<u64>, chos
             shape: SHAPE_BOX,
             mass: 0.2,
             gravityScale: 1.0,
-            linDrag: 0.05,
+            linDrag: 0.0,
             angDrag: 0.05,
             friction: 0.5,
             restitution: 0.0,
@@ -999,7 +1047,7 @@ pub fn Game.start_round(mut g: Game) {
             shape: SHAPE_BOX,
             mass: 0.4,
             gravityScale: 1.0,
-            linDrag: 0.05,
+            linDrag: 0.0,
             angDrag: 0.1,
             friction: 0.5,
             restitution: 0.1,
@@ -1099,6 +1147,8 @@ pub fn Game.start_round(mut g: Game) {
         g.tutorialBannerTimer = 0.0
     }
     g.push_sound("countdown_beep", 0.6, 1.0)
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn crate_loot_mask(loot: Vec<str>) -> u64 {
@@ -1222,6 +1272,7 @@ pub fn refresh_active_controller(mut g: Game) {
         g.activePlayerName = g.players[idx].name.clone()
         g.teams[team].playerPtr = (pp + 1u64) % hs.len()
     }
+    g.bump_meta()
 }
 
 pub fn Game.miss_turn(mut g: Game) {
@@ -1558,6 +1609,8 @@ pub fn Game.round_end(mut g: Game) {
             }
         }
     }
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn Game.next_round(mut g: Game) {
@@ -1615,10 +1668,14 @@ pub fn Game.quit_match(mut g: Game) {
     for p in mut g.players {
         p.uiPage = "lobby"
     }
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 pub fn Game.set_paused(mut g: Game, paused: bool) {
     g.paused = paused
+    g.bump_lobby()
+    g.bump_meta()
 }
 
 /// Compute each team's house zone bounds from its spawned blocks and characters

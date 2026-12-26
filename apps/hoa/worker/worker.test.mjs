@@ -1,21 +1,11 @@
-// Worker routing unit tests. Bundles worker/index.ts with the esbuild that
-// ships with Vite into an isolated temp file, then runs node:test against it.
+// Worker routing unit tests. Bundles worker/index.ts with Bun.build into an
+// isolated temp file, then runs node:test against it.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-
-const require = createRequire(import.meta.url);
-let esbuild;
-try {
-  esbuild = require("esbuild");
-} catch {
-  const viteEntry = require.resolve("vite");
-  esbuild = createRequire(viteEntry)("esbuild");
-}
 
 function makeTempDir(prefix) {
   const base = "/var/tmp/opencode/hoa-w4-worker";
@@ -30,15 +20,16 @@ function makeTempDir(prefix) {
 const root = join(import.meta.dirname, "..");
 const dir = makeTempDir("worker-test-");
 const outFile = join(dir, "worker.mjs");
-await esbuild.build({
-  entryPoints: [join(root, "worker", "index.ts")],
-  bundle: true,
+const built = await Bun.build({
+  entrypoints: [join(root, "worker", "index.ts")],
+  outdir: dir,
+  naming: "worker.mjs",
   format: "esm",
-  platform: "neutral",
-  target: "es2022",
-  outfile: outFile,
-  logLevel: "silent",
+  target: "browser",
 });
+if (!built.success) {
+  throw new AggregateError(built.logs, "Failed to bundle worker/index.ts");
+}
 const mod = await import(pathToFileURL(outFile).href);
 const { handleRequest, HoaRoom, default: workerDefault } = mod;
 

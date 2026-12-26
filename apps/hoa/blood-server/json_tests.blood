@@ -1092,3 +1092,62 @@ test "bullet tuple counter and tapPrompt count for flamingo, squirrel, and drone
     assert cd2.field("bullets")?.index(0u64)?.index(6u64)?.as_u64()? == 4u64
     assert cd2.field("tapPrompt")?.u64_or("count", 0u64)? == 4u64
 }
+
+test "binary frame_f32 and meta_json match snapshot_json and track revs and drains" {
+    let g1 = tk_arena(132u64)
+    let g2 = tk_arena(132u64)
+    tk_only_shooter(mut g1)
+    tk_only_shooter(mut g2)
+    let lrev0 = g1.lobbyRev
+    let mrev0 = g1.metaRev
+    g1.set_paused(true)
+    assert g1.lobbyRev > lrev0 && g1.metaRev > mrev0
+    g1.set_paused(false)
+    g2.set_paused(true)
+    g2.set_paused(false)
+
+    // Aim to populate trajectory dots
+    assert g1.apply_aim_input(120.0, 42.0, false, true)
+    assert g2.apply_aim_input(120.0, 42.0, false, true)
+    g1.push_fx(2u64, 1.5, 2.5, 3.0, 4.0, 0.0, 0.0)
+    g2.push_fx(2u64, 1.5, 2.5, 3.0, 4.0, 0.0, 0.0)
+    g1.push_sound("ui_pop", 0.7, 1.0)
+    g2.push_sound("ui_pop", 0.7, 1.0)
+
+    let snapStr = g2.snapshot_json()
+    let c = std.json.Cursor.new(snapStr)
+
+    g1.fill_frame_f32()
+    assert g1.frameBuf.len() >= 32u64
+    assert g1.frameBuf[0] == 1.0f32
+    let bodyCount = g1.frameBuf[3].to_u64()
+    let charCount = g1.frameBuf[4].to_u64()
+    let bulletCount = g1.frameBuf[5].to_u64()
+    let fxCount = g1.frameBuf[6].to_u64()
+    let trajCount = g1.frameBuf[7].to_u64()
+    assert g1.frameBuf.len() == 32u64 + bodyCount * 11u64 + charCount * 8u64 + bulletCount * 7u64 + fxCount * 5u64 + trajCount * 2u64
+    assert g1.frameBuf[10].to_u64() == 1u64 // aim
+    assert g1.frameBuf[11].to_i64() == 0i64
+    let flags = g1.frameBuf[12].to_u64()
+    assert (flags & 64u64) != 0u64 // aimVisible
+    assert (flags & 256u64) != 0u64 // hasSoundEvents (NOT drained by fill_frame_f32!)
+    assert fxCount == 1u64
+    assert trajCount == 20u64
+    assert g1.fx.len() == 0u64 // fx drained
+    assert g1.sounds.len() > 0u64 // sounds preserved for meta_json
+
+    // meta_json drains sounds and matches snapshot metadata
+    let metaStr = g1.meta_json()
+    let mc = std.json.Cursor.new(metaStr)
+    assert mc.str_or("t", "")? == "meta"
+    assert mc.str_or("phase", "")? == c.str_or("phase", "")?
+    assert mc.str_or("weaponId", "")? == c.str_or("weaponId", "")?
+    assert mc.str_or("activeCharId", "")? == c.str_or("activeCharId", "")?
+    assert mc.u64_or("round", 0u64)? == c.u64_or("round", 0u64)?
+    assert g1.sounds.len() == 0u64
+
+    // Next fill_frame_f32 sees fxCount == 0 and hasSoundEvents == 0
+    g1.fill_frame_f32()
+    assert g1.frameBuf[6].to_u64() == 0u64
+    assert (g1.frameBuf[12].to_u64() & 256u64) == 0u64
+}

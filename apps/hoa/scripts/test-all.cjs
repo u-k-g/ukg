@@ -19,7 +19,7 @@ function needsBuild() {
     path.join(HOA_ROOT, "dist", "index.html"),
     path.join(HOA_ROOT, "dist", "play.html"),
     path.join(HOA_ROOT, "dist", "game-core.wasm"),
-    path.join(HOA_ROOT, "dist", "layouts-bundle.json"),
+    path.join(HOA_ROOT, "dist", "layouts.bin"),
     path.join(HOA_ROOT, "dist", "audio", "flamingo_boom.wav"),
     path.join(HOA_ROOT, "dist", "layouts", "index.json"),
   ];

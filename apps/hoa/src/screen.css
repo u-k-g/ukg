@@ -80,6 +80,16 @@ body {
   cursor: crosshair;
 }
 
+#hud-stage {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .host-error {
   position: fixed;
   inset: 0;
@@ -141,7 +151,6 @@ body {
   font-size: 14px;
   padding: 6px 12px;
   background: var(--yellow);
-  animation: badge-bob 1.4s ease-in-out infinite;
 }
 
 #pause-btn {
@@ -151,16 +160,6 @@ body {
   font-size: 14px;
   padding: 6px 12px;
   min-height: 32px;
-}
-
-@keyframes badge-bob {
-  0%,
-  100% {
-    transform: translate(-50%, 0);
-  }
-  50% {
-    transform: translate(-50%, -2px);
-  }
 }
 
 #conn-pill {
@@ -895,33 +894,11 @@ body.blood-mode #blood-scanlines {
 }
 
 body.blood-mode #blood-vignette {
-  animation: blood-heartbeat 0.625s ease-in-out infinite;
-}
-
-@keyframes blood-heartbeat {
-  0% {
-    opacity: 0;
-  }
-  6% {
-    opacity: 0.08;
-  }
-  15% {
-    opacity: 0.02;
-  }
-  25% {
-    opacity: 0.068;
-  }
-  38% {
-    opacity: 0;
-  }
-  100% {
-    opacity: 0;
-  }
+  opacity: 0.06;
 }
 
 @media (prefers-reduced-motion: reduce) {
   body.blood-mode #blood-vignette {
-    animation: none;
     opacity: 0.03;
   }
 }

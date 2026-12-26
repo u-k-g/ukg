@@ -5,6 +5,19 @@ import { ROOM_DEFAULT, type ClientMsg, type ServerMsg } from "./protocol";
 import { parseBloodParam } from "./blood-core";
 import { PeerLink } from "./webrtc-link";
 import { CTRL_ACK_TYPE, ReliableCtrlSender } from "./reliable-ctrl";
+import {
+  OP_PING,
+  OP_RTC_SIGNAL,
+  decodeRtcSignal,
+  decodeServerMsg,
+  encodeAimScratch,
+  encodeAttach,
+  encodeClientMsg,
+  encodeCtrlEnvelope,
+  encodePingScratch,
+  encodeRtcSignal,
+  toBytes,
+} from "./wire";
 
 export type ConnStatus = "connecting" | "open" | "reconnecting" | "fixture" | "closed" | "replaced";
 
@@ -395,6 +408,11 @@ export class Net {
       return;
     }
     this.ws = ws;
+    try {
+      ws.binaryType = "arraybuffer";
+    } catch {
+      // Fake test WebSocket may omit binaryType.
+    }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
@@ -427,15 +445,20 @@ export class Net {
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      if (typeof ev.data !== "string") return;
-      try {
-        const msg = JSON.parse(ev.data) as unknown;
-        if (msg && typeof msg === "object" && !Array.isArray(msg)) {
-          this.handleWsMessage(msg as Record<string, unknown>);
+      const data = ev.data;
+      if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return;
+      const bytes = toBytes(data as ArrayBuffer | ArrayBufferView);
+      if (bytes.byteLength < 1) return;
+      if (bytes[0] === OP_RTC_SIGNAL) {
+        const sig = decodeRtcSignal(bytes);
+        if (sig) {
+          const link = this.peerLink;
+          if (link) void link.handleSignal(sig).catch(() => {});
         }
-      } catch {
-        // Ignore malformed frames.
+        return;
       }
+      const msg = decodeServerMsg(bytes);
+      if (msg) this.handleWsMessage(msg);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
@@ -508,7 +531,7 @@ export class Net {
   private sendAttach(): void {
     const link = this.peerLink;
     if (!link || !link.isOpen()) return;
-    link.sendCtrl({ t: "__attach", clientKey: this.clientKey });
+    link.sendCtrlBytes(encodeAttach(this.clientKey));
   }
 
   private scheduleRtcRetry(): void {
@@ -571,7 +594,7 @@ export class Net {
     const ts = nowMs();
     this.lastPingTs = ts;
     this.lastWsPingAt = ts;
-    this.sendRawWs({ t: "ping", ts });
+    this.sendRawWsBytes(encodePingScratch(OP_PING, ts));
   }
 
   private publishLinkStatus(): void {
@@ -673,22 +696,37 @@ export class Net {
     if (t.length > 0) this.opts.onMessage(msg as unknown as ServerMsg);
   }
 
-  private sendRawWs(msg: Record<string, unknown>): boolean {
-    if (this.isFixture) return false;
+  private sendRawWsBytes(bytes: Uint8Array): boolean {
+    if (this.isFixture || bytes.byteLength === 0) return false;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
-      ws.send(JSON.stringify(msg));
+      ws.send(bytes as unknown as ArrayBufferView<ArrayBuffer>);
       return true;
     } catch {
       return false;
     }
   }
 
+  private sendRawWs(msg: Record<string, unknown>): boolean {
+    const t = typeof msg.t === "string" ? msg.t : "";
+    const bytes = t.startsWith("rtc-") ? encodeRtcSignal(msg) : encodeClientMsg(msg, true);
+    return this.sendRawWsBytes(bytes);
+  }
+
+  private encodeCtrlWire(wire: Record<string, unknown>): Uint8Array {
+    const msgId = typeof wire.msgId === "string" ? wire.msgId : "";
+    const inner = encodeClientMsg(wire, false);
+    if (inner.byteLength === 0) return inner;
+    return msgId !== "" ? encodeCtrlEnvelope(msgId, inner) : inner;
+  }
+
   private sendCtrlWire(wire: Record<string, unknown>): boolean {
+    const bytes = this.encodeCtrlWire(wire);
+    if (bytes.byteLength === 0) return false;
     const link = this.peerLink;
-    if (link && link.isOpen() && link.sendCtrl(wire)) return true;
-    return this.sendRawWs(wire);
+    if (link && link.isOpen() && link.sendCtrlBytes(bytes)) return true;
+    return this.sendRawWsBytes(bytes);
   }
 
   send(msg: ClientMsg): boolean {
@@ -708,13 +746,22 @@ export class Net {
       return this.sendRawWs(rec);
     }
     if (t === "aim") {
-      const seq = this.seqCounter.next();
-      const p2pOpen = this.peerLink ? this.peerLink.isOpen() : false;
-      const chosen = chooseOutgoingEnvelope(rec, seq, "", p2pOpen);
-      if (chosen.transport === "aim") {
-        if (this.peerLink && this.peerLink.sendAim(chosen.message)) return true;
+      const deg = Number(rec.degree ?? 0);
+      const dist = Number(rec.distance ?? 0);
+      const touch = Boolean(rec.touch);
+      const cancelled = Boolean(rec.cancelled);
+      const bytes = encodeAimScratch(deg, dist, touch, cancelled);
+      const link = this.peerLink;
+      if (link && link.isOpen()) {
+        // Immediate unqueued release-to-fire (touch === false) bypasses the
+        // unreliable aim channel and sends directly on the reliable ctrl channel.
+        if (!touch) {
+          if (link.sendCtrlBytes(bytes)) return true;
+        } else if (link.sendAimBytes(bytes, true)) {
+          return true;
+        }
       }
-      return this.sendRawWs(chosen.message);
+      return this.sendRawWsBytes(bytes);
     }
     const msgId = `${this.sessionPrefix}:${this.seqCounter.next()}`;
     return this.reliableSender.sendWithId(msgId, rec, (wire) => this.sendCtrlWire(wire), nowMs());

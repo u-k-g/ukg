@@ -245,14 +245,14 @@ test "hailstorm stacking allows two concurrent storms" {
     assert g.storms.len() == 2u64
 }
 
-test "hailstorm falls straight with box collider and damages both teams houses" {
+test "hailstorm launches at 53.33 u/s within [-45, +45] deg of straight down and damages both teams houses" {
     let g = tk_arena(67u64)
     tk_only_shooter(mut g)
     tk_move_char(mut g, 0u64, 0u64, 0.0, -36.0)
     let hd = bullet_def(BK_HAIL)
     assert hd.shape == SHAPE_BOX && hd.w == 1.88 && hd.h == 1.97
     assert hd.mass == 1.5 && hd.gravityScale == 1.0 && hd.radius == 3.0 && hd.force == 1200.0
-    // Wide granite slabs across both halves catch every hailstone down its straight fall.
+    // Wide granite slabs across both halves catch hailstones across the arena.
     let left = tk_static_block(-55.0, 30.0, 110.0, 2.0, 7u64)
     left.team = 0i64
     let leftId = g.world.spawn(left)
@@ -266,6 +266,8 @@ test "hailstorm falls straight with box collider and damages both teams houses" 
     g.activeChar = 0u64
     g.begin_turn(1u64)
     let sawHail = false
+    let sawLeft = false
+    let sawRight = false
     let i = 0u64
     while i < 1000u64 && (g.storms.len() > 0u64 || g.bullets.len() > 0u64) && g.phase == PHASE_PLAYING {
         g.tick()
@@ -274,7 +276,12 @@ test "hailstorm falls straight with box collider and damages both teams houses" 
             if b.kind == BK_HAIL && b.bid != 0u32 {
                 let hb = g.world.get(b.bid)
                 if hb.alive {
-                    assert hb.vx == 0.0
+                    assert hb.vy < -35.0
+                    let sp = (hb.vx * hb.vx + hb.vy * hb.vy).sqrt()
+                    assert sp >= 53.0
+                    assert hb.vx.abs() <= -hb.vy + 1.0
+                    if hb.vx < -1.0 { sawLeft = true }
+                    if hb.vx > 1.0 { sawRight = true }
                     sawHail = true
                 }
             }
@@ -282,7 +289,7 @@ test "hailstorm falls straight with box collider and damages both teams houses" 
         g.sounds.clear()
         g.fx.clear()
     }
-    assert sawHail
+    assert sawHail && sawLeft && sawRight
     assert g.world.get(leftId).hp < leftHp0
     assert g.world.get(rightId).hp < rightHp0
 }

@@ -139,16 +139,18 @@ test "weapon and bullet tables exact signature numbers" {
     let kinds: [str; 15] = ["flamingo", "leafblower", "boulder", "citation", "skyrocket", "tri_main", "tri_mini", "gran_main", "gran_mini", "squirrel", "squirrel_mini", "drone", "drone_bomb", "hail", "lawnchair"]
     for i in 0..15u64 { assert bullet_def(i).kind == i && bullet_def(i).id == kinds[i] }
     assert bullet_def(0u64).maxBounces == 3 && bullet_def(0u64).restitution == 0.95
-    assert bullet_def(2u64).sensor && bullet_def(2u64).hitPoints == 500.0
+    assert bullet_def(1u64).linDrag == 0.0
+    assert bullet_def(2u64).sensor && bullet_def(2u64).hitPoints == 500.0 && bullet_def(2u64).linDrag == 0.1
     assert bullet_def(3u64).ttl == 6.4 && bullet_def(3u64).hitPoints == 100000.0
     assert bullet_def(4u64).ttl == 20.0
+    assert bullet_def(5u64).gravityScale == 1.3 && TRIPLE_SPREAD_STEP_DEG == 10.0
     assert bullet_def(6u64).w == 0.52 && bullet_def(6u64).maxBounces == -1 && bullet_def(6u64).hitPoints == 225.0
-    assert bullet_def(7u64).radius == 3.0 && bullet_def(7u64).force == 850.0 && bullet_def(7u64).centerDamage == 0.0 && bullet_def(7u64).linDrag == 0.0
-    assert bullet_def(8u64).maxBounces == 1 && bullet_def(8u64).restitution == 0.9 && bullet_def(8u64).centerDamage == 0.0 && bullet_def(8u64).linDrag == 0.0
-    assert bullet_def(11u64).w == 2.0 && bullet_def(11u64).h == 3.2
+    assert bullet_def(7u64).radius == 3.0 && bullet_def(7u64).force == 850.0 && bullet_def(7u64).centerDamage == 0.0 && bullet_def(7u64).linDrag == 0.0 && bullet_def(7u64).gravityScale == 1.3
+    assert bullet_def(8u64).maxBounces == 1 && bullet_def(8u64).restitution == 0.9 && bullet_def(8u64).centerDamage == 140.0 && bullet_def(8u64).linDrag == 0.0
+    assert bullet_def(11u64).w == 2.0 && bullet_def(11u64).h == 3.2 && bullet_def(11u64).linDrag == 0.0
     assert bullet_def(12u64).mass == 10.0 && bullet_def(12u64).centerDamage == 150.0 && bullet_def(12u64).angDrag == 20.0
     assert bullet_def(13u64).shape == SHAPE_BOX && bullet_def(13u64).w == 1.88 && bullet_def(13u64).h == 1.97 && bullet_def(13u64).mass == 1.5 && bullet_def(13u64).gravityScale == 1.0
-    assert bullet_def(14u64).radius == 20.0 && bullet_def(14u64).force == 10000.0 && bullet_def(14u64).centerDamage == 400.0
+    assert bullet_def(14u64).radius == 20.0 && bullet_def(14u64).force == 10000.0 && bullet_def(14u64).centerDamage == 400.0 && bullet_def(14u64).linDrag == 0.0
 }
 
 test "spawn selection guarantees 6 living characters on sparse layouts and tiny pools" {

@@ -304,7 +304,7 @@ test "all gravity bullet kinds visibly drop, citation/skyrocket intentional, pre
     let patrolBody2 = gd.world.get(dbid)
     assert (patrolBody2.y - py).abs() < 0.01
 
-    // preview matches dragless granola main flight; boulder preview ignores its drag
+    // preview includes linear drag: both boulder (linDrag=0.1) and dragless granola match real flight
     let gp = tk_arena(4310u64)
     tk_only_shooter(mut gp)
     tk_move_char(mut gp, 0u64, 0u64, -30.0, -20.0)
@@ -316,7 +316,22 @@ test "all gravity bullet kinds visibly drop, citation/skyrocket intentional, pre
     for _ in 0..40 { gp.tick() }
     let bb = gp.world.get(gp.bullets[0].bid)
     assert bb.alive
-    assert (bb.x - pts[19u64].0).abs() > 0.1
+    assert (bb.x - pts[19u64].0).abs() < 0.05
+    assert (bb.y - pts[19u64].1).abs() < 0.05
+    // flamingo (linDrag=0.1) preview also matches real flight
+    let gf = tk_arena(4312u64)
+    tk_only_shooter(mut gf)
+    tk_move_char(mut gf, 0u64, 0u64, -30.0, -10.0)
+    tk_set_weapon(mut gf, 0u64, 0u64)
+    tk_aim_preview(mut gf, 60.0, 0.5)
+    let ptsf = gt_traj_points(gf.snapshot_json())?
+    assert ptsf.len() == 20u64
+    assert gf.fire_active(60.0, 0.5)
+    for _ in 0..50 { gf.tick() }
+    let bf = gf.world.get(gf.bullets[0].bid)
+    assert bf.alive
+    assert (bf.x - ptsf[19u64].0).abs() < 0.05
+    assert (bf.y - ptsf[19u64].1).abs() < 0.05
     let gg = tk_arena(4311u64)
     tk_only_shooter(mut gg)
     tk_move_char(mut gg, 0u64, 0u64, -30.0, -20.0)

@@ -93,3 +93,108 @@ export function layoutTrajectory(
   }
   return out;
 }
+
+const binPtsX = new Float32Array(256);
+const binPtsY = new Float32Array(256);
+const binCum = new Float32Array(256);
+
+/**
+ * Zero-allocation trajectory dot layout directly from a packed Float32Array
+ * slice `[x0, y0, x1, y1, ...]`. Writes interleaved `(x, y)` pairs into `out`
+ * and returns the number of dots written.
+ */
+export function layoutTrajectoryBin(
+  buf: Float32Array,
+  off: number,
+  count: number,
+  t: ViewTransform,
+  radius: number,
+  out: Float32Array,
+): number {
+  const maxSrc = Math.min(count, binPtsX.length);
+  let n = 0;
+  for (let i = 0; i < maxSrc; i++) {
+    const o = off + i * 2;
+    const wx = buf[o]!;
+    const wy = buf[o + 1]!;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) continue;
+    const x = t.sx(wx);
+    const y = t.sy(wy);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (n > 0 && Math.hypot(x - binPtsX[n - 1]!, y - binPtsY[n - 1]!) < 1e-6) continue;
+    binPtsX[n] = x;
+    binPtsY[n] = y;
+    n++;
+  }
+  const maxOut = out.length >>> 1;
+  if (n === 0 || maxOut === 0) return 0;
+  if (n === 1) {
+    out[0] = binPtsX[0]!;
+    out[1] = binPtsY[0]!;
+    return 1;
+  }
+
+  binCum[0] = 0;
+  for (let i = 1; i < n; i++) {
+    binCum[i] =
+      binCum[i - 1]! + Math.hypot(binPtsX[i]! - binPtsX[i - 1]!, binPtsY[i]! - binPtsY[i - 1]!);
+  }
+  const total = binCum[n - 1]!;
+  if (!(total > 0)) {
+    out[0] = binPtsX[0]!;
+    out[1] = binPtsY[0]!;
+    return 1;
+  }
+
+  const gap = trajectoryDotGap(radius);
+  const maxDots = Math.min(n, maxOut, Math.floor(total / gap) + 1);
+  if (maxDots <= 1) {
+    out[0] = binPtsX[0]!;
+    out[1] = binPtsY[0]!;
+    return 1;
+  }
+
+  let qx = 0;
+  let qy = 0;
+  const sampleAt = (distVal: number): void => {
+    const clamped = Math.max(0, Math.min(total, distVal));
+    let i = 1;
+    while (i < n - 1 && binCum[i]! < clamped) i++;
+    const segStart = binCum[i - 1]!;
+    const segLen = binCum[i]! - segStart;
+    if (segLen <= 0) {
+      qx = binPtsX[i]!;
+      qy = binPtsY[i]!;
+      return;
+    }
+    const u = (clamped - segStart) / segLen;
+    qx = binPtsX[i - 1]! + (binPtsX[i]! - binPtsX[i - 1]!) * u;
+    qy = binPtsY[i - 1]! + (binPtsY[i]! - binPtsY[i - 1]!) * u;
+  };
+
+  const spacing = total / (maxDots - 1);
+  out[0] = binPtsX[0]!;
+  out[1] = binPtsY[0]!;
+  let outCount = 1;
+  let d = spacing;
+  while (outCount < maxDots && d <= total + 1e-9) {
+    const lastX = out[(outCount - 1) * 2]!;
+    const lastY = out[(outCount - 1) * 2 + 1]!;
+    let target = Math.min(total, d);
+    sampleAt(target);
+    let dist = Math.hypot(qx - lastX, qy - lastY);
+    let guard = 0;
+    while (dist < gap - 1e-9 && target < total - 1e-9 && guard < 12) {
+      target = Math.min(total, target + Math.max(gap - dist, 0.5));
+      sampleAt(target);
+      dist = Math.hypot(qx - lastX, qy - lastY);
+      guard++;
+    }
+    if (dist < gap - 1e-9) break;
+    out[outCount * 2] = qx;
+    out[outCount * 2 + 1] = qy;
+    outCount++;
+    d = target + spacing;
+  }
+  return outCount;
+}

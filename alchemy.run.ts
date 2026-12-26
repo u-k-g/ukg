@@ -123,7 +123,7 @@ console.log(`Deployed JADENS printer: ${jadensPrinter.url}`);
 
 const hoa = await Website("hoa", {
   name: "ukg-hoa",
-  build: "node apps/hoa/build.cjs",
+  build: "bun run --cwd apps/hoa build",
   entrypoint: "./apps/hoa/worker/index.ts",
   bindings: {
     ROOMS: DurableObjectNamespace("hoa-rooms", {

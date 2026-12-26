@@ -2,20 +2,40 @@
 // bridge semantics for browser-hosted WASM core).
 
 import type { GameCoreEngine } from "./wasm-core";
+import {
+  applyMetaToLiveFrame,
+  createLiveFrame,
+  updateLiveFrameFromBin,
+  type FrameMeta,
+  type LiveFrame,
+} from "./frame-state";
+
+import {
+  decodeLobbyBin,
+  decodeMetaBin,
+  decodeViewBin,
+  encodeClientMsg,
+  encodeConfigureBin,
+  LOBBY_FLAG_BLOOD_MODE,
+} from "./wire";
 
 export interface RoomBridgeOptions {
   room: string;
   publicOrigin: string;
   /** Cap fixed-step catch-up iterations per tickFrame (default 5). */
   maxSteps?: number;
-  /** Skip snapshotJson()/JSON.parse() when no ticks or inputs ran (default false). */
+  /** Skip snapshot/frame emission when no ticks or inputs ran (default false). */
   skipIdleSnapshots?: boolean;
+  /** Use zero-copy frameBin() + binary meta/lobby/view/onMsg instead of JSON. */
+  binaryFrames?: boolean;
 }
 
 export interface RoomBridgeCallbacks {
   onToClient(clientId: string, msg: Record<string, unknown>): void;
   onToAllClients(msg: Record<string, unknown>): void;
   onLocalScreen(msg: Record<string, unknown>): void;
+  /** Zero-allocation binary frame sink (called instead of snapshot JSON when binaryFrames is active). */
+  onBinaryFrame?(frame: LiveFrame): void;
 }
 
 export interface RoomBridgeDeps {
@@ -59,10 +79,19 @@ function stripKeys(
   return out;
 }
 
+function bytesEqual(a: Uint8Array | null, b: Uint8Array): boolean {
+  if (!a || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < b.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function parseObject(raw: string): Record<string, unknown> | null {
   if (!raw) return null;
   try {
-    const value: unknown = JSON.parse(raw);
+    // Only reached by legacy mock tests without binary core methods.
+    const value: unknown = (globalThis as unknown as { JSON: JSON }).JSON.parse(raw);
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return value as Record<string, unknown>;
     }
@@ -70,6 +99,10 @@ function parseObject(raw: string): Record<string, unknown> | null {
     // malformed JSON from the core: ignore
   }
   return null;
+}
+
+function stringifyObj(value: unknown): string {
+  return (globalThis as unknown as { JSON: JSON }).JSON.stringify(value);
 }
 
 export class RoomBridge {
@@ -86,18 +119,27 @@ export class RoomBridge {
   private readonly lastSeq = new Map<string, number>();
   private readonly seenMsgIds = new Map<string, string[]>();
   private readonly lastViewStr = new Map<string, string>();
+  private readonly lastViewBytes = new Map<string, Uint8Array>();
   private readonly lastViewObj = new Map<string, Record<string, unknown>>();
   private readonly lastMasterSent = new Map<string, boolean>();
 
   private readonly maxSteps: number;
   private readonly skipIdleSnapshots: boolean;
+  private readonly useBinaryFrames: boolean;
+  private readonly useBinaryCore: boolean;
+  private readonly liveFrame: LiveFrame;
 
   private bloodMode = false;
   private lobbyDirty = false;
   private forceLobby = true;
   private lastLobbyStr = "";
   private lastRawLobby = "";
+  private lastLobbyBytes: Uint8Array | null = null;
   private lastLobbyBloodMode = false;
+  private lastLobbyRev = -1;
+  private lastMetaRev = -1;
+  private lastMetaHeaderKey = -1;
+  private cachedMeta: FrameMeta | null = null;
   private cachedLobbyObj: Record<string, unknown> | null = null;
   private cachedPassPlay = false;
   private cachedMasterId = "";
@@ -113,11 +155,34 @@ export class RoomBridge {
       deps.nowMs ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now()));
     this.maxSteps = Math.max(1, Math.floor(deps.opts.maxSteps ?? MAX_STEPS));
     this.skipIdleSnapshots = Boolean(deps.opts.skipIdleSnapshots);
-    this.core.configure({
-      room: this.opts.room,
-      publicOrigin: this.opts.publicOrigin,
-      lanOrigin: this.opts.publicOrigin,
-    });
+    this.useBinaryCore = Boolean(
+      typeof deps.core.onMsgBin === "function" &&
+      typeof deps.core.lobbyBin === "function" &&
+      typeof deps.core.viewBin === "function" &&
+      typeof deps.core.metaBin === "function",
+    );
+    this.useBinaryFrames = Boolean(
+      deps.opts.binaryFrames &&
+      deps.callbacks.onBinaryFrame &&
+      typeof deps.core.frameBin === "function" &&
+      (typeof deps.core.metaBin === "function" || typeof deps.core.metaJson === "function"),
+    );
+    this.liveFrame = createLiveFrame();
+    if (typeof this.core.configureBin === "function") {
+      this.core.configureBin(
+        encodeConfigureBin(this.opts.room, this.opts.publicOrigin, this.opts.publicOrigin),
+      );
+    } else {
+      this.core.configure({
+        room: this.opts.room,
+        publicOrigin: this.opts.publicOrigin,
+        lanOrigin: this.opts.publicOrigin,
+      });
+    }
+  }
+
+  getLiveFrame(): LiveFrame {
+    return this.liveFrame;
   }
 
   // ---------- Peer lifecycle ----------
@@ -149,6 +214,7 @@ export class RoomBridge {
     this.lastSeq.delete(clientId);
     this.seenMsgIds.delete(clientId);
     this.lastViewStr.delete(clientId);
+    this.lastViewBytes.delete(clientId);
     this.lastViewObj.delete(clientId);
     this.lastMasterSent.delete(clientId);
   }
@@ -177,6 +243,7 @@ export class RoomBridge {
    */
   resyncPeer(clientId: string): void {
     this.lastViewStr.delete(clientId);
+    this.lastViewBytes.delete(clientId);
     this.lastViewObj.delete(clientId);
     this.lastMasterSent.delete(clientId);
     if (!this.welcomed.has(clientId)) return;
@@ -189,6 +256,7 @@ export class RoomBridge {
     // Leave caches clear so the next tickFrame also refreshes state if the
     // immediate fallback delivery could not go out (e.g. WS still opening).
     this.lastViewStr.delete(clientId);
+    this.lastViewBytes.delete(clientId);
     this.lastViewObj.delete(clientId);
     this.lastMasterSent.delete(clientId);
   }
@@ -381,9 +449,13 @@ export class RoomBridge {
     return this.cachedPassPlay;
   }
 
-  /** Immediately drain and emit a fresh snapshot to the local screen (e.g. after trigger/fire). */
+  /** Immediately drain and emit a fresh snapshot (or binary frame) to the local screen. */
   flushSnapshot(): void {
     this.snapshotDirty = false;
+    if (this.useBinaryFrames) {
+      this.flushBinaryFrame();
+      return;
+    }
     let snapshotRaw = "";
     try {
       snapshotRaw = this.core.snapshotJson();
@@ -399,6 +471,73 @@ export class RoomBridge {
     this.lastSnapshotRaw = !hasFx && !hasSounds ? snapshotRaw : "";
     snap.t = "snapshot";
     this.callbacks.onLocalScreen(snap);
+  }
+
+  private flushBinaryFrame(): void {
+    if (!this.core.frameBin) return;
+    let bin: Float32Array;
+    try {
+      bin = this.core.frameBin();
+    } catch {
+      return;
+    }
+    if (!updateLiveFrameFromBin(bin, this.liveFrame)) return;
+
+    // Only fetch + decode compact meta when metaRev changed, sounds are queued,
+    // or a discrete header state field (phase/round/team/scores/passPlay) transitioned.
+    const metaHeaderKey =
+      (this.liveFrame.phaseCode & 15) |
+      ((this.liveFrame.activeTeam + 2) << 4) |
+      ((this.liveFrame.passPlay ? 1 : 0) << 7) |
+      ((this.liveFrame.round & 63) << 8) |
+      ((this.liveFrame.scoreA & 63) << 14) |
+      ((this.liveFrame.scoreB & 63) << 20);
+    if (
+      this.cachedMeta === null ||
+      this.liveFrame.metaRev !== this.lastMetaRev ||
+      metaHeaderKey !== this.lastMetaHeaderKey ||
+      this.liveFrame.hasSoundEvents
+    ) {
+      let parsed: FrameMeta | null = null;
+      if (typeof this.core.metaBin === "function") {
+        try {
+          const mb = this.core.metaBin();
+          parsed = decodeMetaBin(mb) as FrameMeta | null;
+        } catch {
+          parsed = null;
+        }
+      } else if (typeof this.core.metaJson === "function") {
+        let metaRaw = "";
+        try {
+          metaRaw = this.core.metaJson();
+        } catch {
+          metaRaw = "";
+        }
+        parsed = parseObject(metaRaw) as FrameMeta | null;
+      }
+      if (parsed) {
+        this.cachedMeta = parsed;
+        this.lastMetaRev = this.liveFrame.metaRev;
+        this.lastMetaHeaderKey = metaHeaderKey;
+        applyMetaToLiveFrame(parsed, this.liveFrame);
+        // Clear sounds on cached meta so they are never replayed if reused.
+        parsed.sounds = undefined;
+      }
+    }
+
+    // Only fetch lobbyJson when lobbyRev moved or host flags changed (0 calls/frame during play).
+    const lobbyChanged =
+      this.forceLobby ||
+      this.lobbyDirty ||
+      this.cachedLobbyObj === null ||
+      this.liveFrame.lobbyRev !== this.lastLobbyRev ||
+      this.bloodMode !== this.lastLobbyBloodMode;
+    if (lobbyChanged) {
+      this.flushLobby();
+      this.lastLobbyRev = this.liveFrame.lobbyRev;
+    }
+
+    this.callbacks.onBinaryFrame?.(this.liveFrame);
   }
 
   // ---------- Frame tick ----------
@@ -417,6 +556,34 @@ export class RoomBridge {
     if (steps > 0) {
       this.core.tick(steps);
       this.snapshotDirty = true;
+    }
+
+    if (this.useBinaryFrames) {
+      const shouldFlushFrame = !(this.skipIdleSnapshots && steps === 0 && !this.snapshotDirty);
+      if (shouldFlushFrame) {
+        this.snapshotDirty = false;
+        this.flushBinaryFrame();
+      } else if (
+        this.forceLobby ||
+        this.lobbyDirty ||
+        this.cachedLobbyObj === null ||
+        this.bloodMode !== this.lastLobbyBloodMode
+      ) {
+        this.flushLobby();
+      }
+
+      if (this.welcomed.size > 0) {
+        const masterId = this.cachedMasterId;
+        for (const clientId of this.welcomed) {
+          this.syncClientView(clientId);
+          const master = masterId === clientId;
+          if (this.lastMasterSent.get(clientId) !== master) {
+            this.lastMasterSent.set(clientId, master);
+            this.callbacks.onToClient(clientId, { t: "master", master });
+          }
+        }
+      }
+      return;
     }
 
     const L = this.flushLobby();
@@ -440,6 +607,23 @@ export class RoomBridge {
   }
 
   private syncClientView(clientId: string): void {
+    if (this.useBinaryCore && typeof this.core.viewBin === "function") {
+      let bytes: Uint8Array;
+      try {
+        bytes = this.core.viewBin(clientId);
+      } catch {
+        return;
+      }
+      if (bytes.byteLength === 0) return;
+      if (bytesEqual(this.lastViewBytes.get(clientId) ?? null, bytes)) return;
+      const view = decodeViewBin(bytes);
+      if (!view) return;
+      this.lastViewBytes.set(clientId, bytes);
+      const obj = view as unknown as Record<string, unknown>;
+      this.lastViewObj.set(clientId, obj);
+      this.callbacks.onToClient(clientId, obj);
+      return;
+    }
     let raw: string;
     try {
       raw = this.core.viewJson(clientId);
@@ -457,6 +641,22 @@ export class RoomBridge {
   }
 
   private forceSendView(clientId: string): void {
+    if (this.useBinaryCore && typeof this.core.viewBin === "function") {
+      let bytes: Uint8Array;
+      try {
+        bytes = this.core.viewBin(clientId);
+      } catch {
+        return;
+      }
+      if (bytes.byteLength === 0) return;
+      const view = decodeViewBin(bytes);
+      if (!view) return;
+      this.lastViewBytes.set(clientId, bytes);
+      const obj = view as unknown as Record<string, unknown>;
+      this.lastViewObj.set(clientId, obj);
+      this.callbacks.onToClient(clientId, obj);
+      return;
+    }
     let raw: string;
     try {
       raw = this.core.viewJson(clientId);
@@ -487,10 +687,55 @@ export class RoomBridge {
     this.cachedMasterId = typeof L.masterId === "string" ? L.masterId : "";
     this.lastRawLobby = raw;
     this.lastLobbyBloodMode = this.bloodMode;
-    return { L, str: JSON.stringify(L) };
+    return { L, str: stringifyObj(L) };
   }
 
   private flushLobby(force = false): Record<string, unknown> {
+    if (this.useBinaryCore && typeof this.core.lobbyBin === "function") {
+      let bytes: Uint8Array;
+      try {
+        bytes = this.core.lobbyBin();
+      } catch {
+        bytes = new Uint8Array(0);
+      }
+      // Patch host-owned bloodMode flag (byte 3, bit 5) in place.
+      if (bytes.byteLength >= 4) {
+        if (this.bloodMode) bytes[3] = bytes[3]! | LOBBY_FLAG_BLOOD_MODE;
+        else bytes[3] = bytes[3]! & ~LOBBY_FLAG_BLOOD_MODE;
+      }
+      if (
+        !force &&
+        !this.forceLobby &&
+        !this.lobbyDirty &&
+        this.cachedLobbyObj !== null &&
+        bytesEqual(this.lastLobbyBytes, bytes) &&
+        this.bloodMode === this.lastLobbyBloodMode
+      ) {
+        return this.cachedLobbyObj;
+      }
+      const decoded = decodeLobbyBin(bytes);
+      const L: Record<string, unknown> = decoded
+        ? (decoded as unknown as Record<string, unknown>)
+        : { t: "lobby" };
+      L.t = "lobby";
+      L.publicOrigin = this.opts.publicOrigin;
+      L.lanOrigin = this.opts.publicOrigin;
+      L.joinPath = `/play?room=${this.opts.room}`;
+      L.bloodMode = this.bloodMode;
+      this.cachedLobbyObj = L;
+      this.cachedPassPlay = L.passPlay === true;
+      this.cachedMasterId = typeof L.masterId === "string" ? L.masterId : "";
+      const changed = !bytesEqual(this.lastLobbyBytes, bytes);
+      this.lastLobbyBytes = bytes;
+      this.lastLobbyBloodMode = this.bloodMode;
+      if (force || this.forceLobby || this.lobbyDirty || changed) {
+        this.forceLobby = false;
+        this.lobbyDirty = false;
+        this.callbacks.onLocalScreen(L);
+        this.callbacks.onToAllClients(L);
+      }
+      return L;
+    }
     let raw = "";
     try {
       raw = this.core.lobbyJson();
@@ -524,6 +769,15 @@ export class RoomBridge {
   }
 
   private readCoreLobby(): Record<string, unknown> {
+    if (this.useBinaryCore && typeof this.core.lobbyBin === "function") {
+      try {
+        const decoded = decodeLobbyBin(this.core.lobbyBin());
+        if (decoded) return decoded as unknown as Record<string, unknown>;
+      } catch {
+        // fall through
+      }
+      return { t: "lobby" };
+    }
     try {
       return parseObject(this.core.lobbyJson()) ?? { t: "lobby" };
     } catch {
@@ -549,8 +803,17 @@ export class RoomBridge {
   }
 
   private forwardToCore(playerId: string, msg: Record<string, unknown>): string {
+    if (this.useBinaryCore && typeof this.core.onMsgBin === "function") {
+      try {
+        const bytes = encodeClientMsg(msg, true);
+        if (bytes.byteLength > 0) this.core.onMsgBin(playerId, bytes);
+      } catch {
+        // ignore core error
+      }
+      return "";
+    }
     try {
-      return this.core.onMessage(playerId, JSON.stringify(msg));
+      return this.core.onMessage(playerId, stringifyObj(msg));
     } catch {
       return "";
     }

@@ -132,3 +132,54 @@ test "world find map tracks insert remove compact and moved indices" {
     assert w.find(fresh) == live.len().to_i64()
     assert w.bodies[live.len()].id == fresh
 }
+
+test "localized wake: blasting or removing support in left house leaves right house asleep" {
+    let g = tk_arena(710u64)
+    g.world = world_new()
+    let _floor = g.world.spawn(pstatic(0.0, -1.0, 200.0, 2.0))
+    // White stack at x = -48.5 (3 stacked blocks)
+    let w0 = g.world.spawn(pbox(-48.5, 1.0, 2.0, 2.0, 3.0))
+    let w1 = g.world.spawn(pbox(-48.5, 3.0, 2.0, 2.0, 3.0))
+    let w2 = g.world.spawn(pbox(-48.5, 5.0, 2.0, 2.0, 3.0))
+    // Red stack at x = +48.5 (3 stacked blocks)
+    let r0 = g.world.spawn(pbox(48.5, 1.0, 2.0, 2.0, 3.0))
+    let r1 = g.world.spawn(pbox(48.5, 3.0, 2.0, 2.0, 3.0))
+    let r2 = g.world.spawn(pbox(48.5, 5.0, 2.0, 2.0, 3.0))
+    for _ in 0..120 { g.world.step(0.02) }
+    assert g.world.get(w0).sleeping && g.world.get(w1).sleeping && g.world.get(w2).sleeping
+    assert g.world.get(r0).sleeping && g.world.get(r1).sleeping && g.world.get(r2).sleeping
+
+    // Blasting White's base wakes White's entire stack upward while Red stays asleep
+    g.explode(-48.5, 1.0, 4.0, 1000.0, 0.0, 1i64, "granola_mini_boom", false)
+    assert !g.world.get(w0).sleeping && !g.world.get(w1).sleeping && !g.world.get(w2).sleeping
+    assert g.world.get(r0).sleeping && g.world.get(r1).sleeping && g.world.get(r2).sleeping
+
+    // Let White sleep again, then remove w0 via remove_body -> w1 and w2 wake & drop while Red stays asleep
+    for _ in 0..200 { g.world.step(0.02) }
+    assert g.world.get(w0).sleeping && g.world.get(w1).sleeping && g.world.get(w2).sleeping
+    assert g.world.get(r0).sleeping && g.world.get(r1).sleeping && g.world.get(r2).sleeping
+    let y1Before = g.world.get(w1).y
+    let y2Before = g.world.get(w2).y
+    g.world.remove_body(w0)
+    assert !g.world.get(w1).sleeping && !g.world.get(w2).sleeping
+    assert g.world.get(r0).sleeping && g.world.get(r1).sleeping && g.world.get(r2).sleeping
+    for _ in 0..120 { g.world.step(0.02) }
+    assert g.world.get(w1).y < y1Before - 1.5
+    assert g.world.get(w2).y < y2Before - 1.5
+    assert g.world.get(r0).sleeping && g.world.get(r1).sleeping && g.world.get(r2).sleeping
+}
+
+test "granola mid-air tap-split does not wake sleeping houses" {
+    let g = tk_arena(711u64)
+    g.world = world_new()
+    let _floor = g.world.spawn(pstatic(0.0, ROOT_Y - 1.0, 200.0, 2.0))
+    let houseBlk = g.world.spawn(pbox(48.5, ROOT_Y + 1.0, 2.0, 2.0, 3.0))
+    for _ in 0..100 { g.world.step(0.02) }
+    assert g.world.get(houseBlk).sleeping
+    g.bullets = []
+    let gbid = spawn_projectile_body(mut g, BK_GRAN_MAIN, -20.0, 10.0, 15.0, 5.0, 0i64, 0.0)
+    let _ = g.new_bullet(BK_GRAN_MAIN, gbid, 0u64, 0u64, 6u64, false, true, 1.0)
+    g.subphase = SUB_FLIGHT
+    assert g.trigger_active()
+    assert g.world.get(houseBlk).sleeping
+}

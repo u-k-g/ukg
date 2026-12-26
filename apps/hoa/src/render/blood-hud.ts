@@ -29,10 +29,22 @@ import {
   type ViewTransform,
 } from "./common";
 import { drawGlow, drawHalftoneOrb, drawRoughEdge, drawStamp, getGlowSprite } from "./blood";
-import { drawCharacter, drawHeadPortrait, drawLauncher, drawSkull } from "./characters";
+import {
+  drawCharacter,
+  drawCharacterCached,
+  drawHeadPortrait,
+  drawLauncher,
+  drawSkull,
+} from "./characters";
 import type { LocalDrag, PipBox } from "./hud";
 import { compactHudLayout, compactPipBox, hudTopInset, isCompactHudWidth } from "./hud-layout";
-import { layoutTrajectory, trajectoryDotOutline, trajectoryDotRadius } from "./trajectory";
+import {
+  layoutTrajectory,
+  layoutTrajectoryBin,
+  trajectoryDotOutline,
+  trajectoryDotRadius,
+} from "./trajectory";
+import type { LiveFrame } from "../frame-state";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -831,6 +843,70 @@ function drawBloodCountdown(ctx: Ctx, w: number, h: number, k: number, snap: Sna
   ctx.restore();
 }
 
+const bloodPipBgCache = new Map<string, HTMLCanvasElement>();
+
+function bloodHudDpr(): number {
+  try {
+    return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  } catch {
+    return 1;
+  }
+}
+
+export function clearBloodHudCaches(): void {
+  bloodPipBgCache.clear();
+}
+
+function getBloodPipBg(width: number, height: number, k: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  const dpr = bloodHudDpr();
+  const kQ = Math.round(k * 20);
+  const key = `${w}|${h}|${dpr}|${kQ}`;
+  const hit = bloodPipBgCache.get(key);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(w * dpr));
+  canvas.height = Math.max(1, Math.ceil(h * dpr));
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#0a0a0a";
+  g.fillRect(0, 0, w, h);
+  const pool = g.createRadialGradient(w * 0.5, h * 0.62, h * 0.04, w * 0.5, h * 0.62, h * 0.85);
+  pool.addColorStop(0, "rgba(220,31,58,0.42)");
+  pool.addColorStop(0.6, "rgba(220,31,58,0.14)");
+  pool.addColorStop(1, "rgba(220,31,58,0)");
+  g.fillStyle = pool;
+  g.fillRect(0, 0, w, h);
+  drawHalftoneOrb(g, w * 0.78, h * 0.22, h * 0.36, 0, 0.95);
+  const skyY = h * 0.82;
+  for (let i = 0; i < 5; i++) {
+    const bhx = w * (0.08 + i * 0.2);
+    const bhW = w * 0.14;
+    const bhH = h * (0.1 + (i % 2) * 0.06);
+    g.fillStyle = BLOOD_COLORS.silhouette;
+    g.fillRect(bhx, skyY - bhH, bhW, bhH);
+    fillPoly(
+      g,
+      [
+        [bhx - 4 * k, skyY - bhH],
+        [bhx + bhW / 2, skyY - bhH - h * 0.08],
+        [bhx + bhW + 4 * k, skyY - bhH],
+      ],
+      BLOOD_COLORS.silhouette,
+    );
+  }
+  g.fillStyle = BLOOD_COLORS.ground;
+  g.fillRect(0, skyY, w, h - skyY);
+  g.fillStyle = BLOOD_COLORS.red;
+  g.fillRect(0, skyY - 1.5 * k, w, 2.4 * k);
+  if (bloodPipBgCache.size >= 8) bloodPipBgCache.clear();
+  bloodPipBgCache.set(key, canvas);
+  return canvas;
+}
+
 function drawBloodPip(
   ctx: Ctx,
   w: number,
@@ -874,47 +950,48 @@ function drawBloodPip(
   ctx.beginPath();
   ctx.rect(x, y, width, height);
   ctx.clip();
-  // Pitch-black PiP ground with crimson glow pool.
-  ctx.fillStyle = "#0a0a0a";
-  ctx.fillRect(x, y, width, height);
-  const pool = ctx.createRadialGradient(
-    x + width * 0.5,
-    y + height * 0.62,
-    height * 0.04,
-    x + width * 0.5,
-    y + height * 0.62,
-    height * 0.85,
-  );
-  pool.addColorStop(0, "rgba(220,31,58,0.42)");
-  pool.addColorStop(0.6, "rgba(220,31,58,0.14)");
-  pool.addColorStop(1, "rgba(220,31,58,0)");
-  ctx.fillStyle = pool;
-  ctx.fillRect(x, y, width, height);
-  // Halftone crimson moon.
-  drawHalftoneOrb(ctx, x + width * 0.78, y + height * 0.22, height * 0.36, 0, 0.95);
-  // Black skyline silhouettes.
-  const skyY = y + height * 0.82;
-  for (let i = 0; i < 5; i++) {
-    const bhx = x + width * (0.08 + i * 0.2);
-    const bhW = width * 0.14;
-    const bhH = height * (0.1 + (i % 2) * 0.06);
-    ctx.fillStyle = BLOOD_COLORS.silhouette;
-    ctx.fillRect(bhx, skyY - bhH, bhW, bhH);
-    fillPoly(
-      ctx,
-      [
-        [bhx - 4 * k, skyY - bhH],
-        [bhx + bhW / 2, skyY - bhH - height * 0.08],
-        [bhx + bhW + 4 * k, skyY - bhH],
-      ],
-      BLOOD_COLORS.silhouette,
+  const pipBg = getBloodPipBg(width, height, k);
+  if (pipBg) {
+    ctx.drawImage(pipBg, x, y, width, height);
+  } else {
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(x, y, width, height);
+    const pool = ctx.createRadialGradient(
+      x + width * 0.5,
+      y + height * 0.62,
+      height * 0.04,
+      x + width * 0.5,
+      y + height * 0.62,
+      height * 0.85,
     );
+    pool.addColorStop(0, "rgba(220,31,58,0.42)");
+    pool.addColorStop(0.6, "rgba(220,31,58,0.14)");
+    pool.addColorStop(1, "rgba(220,31,58,0)");
+    ctx.fillStyle = pool;
+    ctx.fillRect(x, y, width, height);
+    drawHalftoneOrb(ctx, x + width * 0.78, y + height * 0.22, height * 0.36, 0, 0.95);
+    const skyY = y + height * 0.82;
+    for (let i = 0; i < 5; i++) {
+      const bhx = x + width * (0.08 + i * 0.2);
+      const bhW = width * 0.14;
+      const bhH = height * (0.1 + (i % 2) * 0.06);
+      ctx.fillStyle = BLOOD_COLORS.silhouette;
+      ctx.fillRect(bhx, skyY - bhH, bhW, bhH);
+      fillPoly(
+        ctx,
+        [
+          [bhx - 4 * k, skyY - bhH],
+          [bhx + bhW / 2, skyY - bhH - height * 0.08],
+          [bhx + bhW + 4 * k, skyY - bhH],
+        ],
+        BLOOD_COLORS.silhouette,
+      );
+    }
+    ctx.fillStyle = BLOOD_COLORS.ground;
+    ctx.fillRect(x, skyY, width, height - (skyY - y));
+    ctx.fillStyle = BLOOD_COLORS.red;
+    ctx.fillRect(x, skyY - 1.5 * k, width, 2.4 * k);
   }
-  // Ground strip + crimson rim line.
-  ctx.fillStyle = BLOOD_COLORS.ground;
-  ctx.fillRect(x, skyY, width, height - (skyY - y));
-  ctx.fillStyle = BLOOD_COLORS.red;
-  ctx.fillRect(x, skyY - 1.5 * k, width, 2.4 * k);
 
   // Character + hand-anchored launcher + muzzle-to-reticle dotted arc.
   const charH = height * 1.04;
@@ -939,8 +1016,8 @@ function drawBloodPip(
     ctx.lineWidth = 1.8 * k;
     ctx.stroke();
   }
-  // Neighbor in blood palette (active, crimson irises).
-  drawCharacter(ctx, charIdx, {
+  // Neighbor in blood palette (active, crimson irises, cached sprite).
+  drawCharacterCached(ctx, charIdx, {
     x: charX,
     y: charY,
     heightWorld: 2.0,
@@ -954,6 +1031,7 @@ function drawBloodPip(
     active: true,
     team: activeTeam,
   });
+  void drawCharacter;
   // Launcher prop gripped in the character's aiming hand.
   drawLauncher(
     ctx,
@@ -1582,6 +1660,87 @@ export function drawBloodAimAndTraj(
     ctx.stroke();
     fillCircle(ctx, x1, y1, knobR * 0.24, "#ffffff");
   }
+  void localDrag;
+  void time;
+}
+
+const bloodBinTrajOut = new Float32Array(256);
+
+export function drawBloodAimAndTrajBin(
+  ctx: Ctx,
+  t: ViewTransform,
+  frame: LiveFrame,
+  time: number,
+  localDrag?: LocalDrag | null,
+  cssW = 1920,
+): void {
+  if (!frame.aimVisible) return;
+  const activeTeam = frame.activeTeam === 1 ? 1 : 0;
+  const red = bloodTeamColor(activeTeam);
+  const dotR = trajectoryDotRadius(cssW);
+  const dotCount = layoutTrajectoryBin(
+    frame.buf,
+    frame.trajOff,
+    frame.trajCount,
+    t,
+    dotR,
+    bloodBinTrajOut,
+  );
+  if (dotCount > 0) {
+    const outline = trajectoryDotOutline(dotR);
+    ctx.save();
+    ctx.fillStyle = activeTeam === 0 ? BLOOD_COLORS.offwhite : BLOOD_COLORS.red;
+    ctx.strokeStyle = activeTeam === 0 ? "#0a0a0a" : "rgba(244,240,234,0.92)";
+    ctx.lineWidth = outline;
+    for (let i = 0; i < dotCount; i++) {
+      ctx.beginPath();
+      ctx.arc(bloodBinTrajOut[i * 2]!, bloodBinTrajOut[i * 2 + 1]!, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  const rad = (frame.aimAngle * Math.PI) / 180;
+  const originX = frame.aimX;
+  const originY = frame.aimY;
+  const len = 3.6 + clamp(frame.aimPower, 0, 1) * 6.2;
+  const x0 = t.sx(originX);
+  const y0 = t.sy(originY);
+  const x1 = t.sx(originX - Math.cos(rad) * len);
+  const y1 = t.sy(originY - Math.sin(rad) * len);
+  const scaleK = clamp(t.scale / 14, 0.7, 1.4);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.strokeStyle = "#050505";
+  ctx.lineWidth = 11 * scaleK;
+  ctx.stroke();
+  ctx.strokeStyle = BLOOD_COLORS.offwhite;
+  ctx.lineWidth = 8 * scaleK;
+  ctx.stroke();
+  ctx.strokeStyle = red;
+  ctx.lineWidth = 5.4 * scaleK;
+  ctx.stroke();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(x0, y0, 9 * scaleK, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(227,225,221,0.85)";
+  ctx.fill();
+  ctx.strokeStyle = "#050505";
+  ctx.lineWidth = 3 * scaleK;
+  ctx.stroke();
+  const knobR = 12 * scaleK;
+  drawGlow(ctx, x1, y1, knobR * 5, red, 0.55);
+  fillCircle(ctx, x1, y1, knobR + 3 * scaleK, "#050505");
+  fillCircle(ctx, x1, y1, knobR, red);
+  ctx.beginPath();
+  ctx.arc(x1, y1, knobR * 0.5, 0, Math.PI * 2);
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2.2 * scaleK;
+  ctx.stroke();
+  fillCircle(ctx, x1, y1, knobR * 0.24, "#ffffff");
   void localDrag;
   void time;
 }

@@ -114,9 +114,10 @@ function defaultBloodDest(version, env = process.env) {
 
 // Locate the pinned Blood executable:
 //   1. BLOOD_BIN env (or opts.bloodBin)
-//   2. pinned install at HOA_BLOOD_DEST/<version> or ~/.local/share/hoa-blood/<version>
-//   3. `blood` on PATH / ~/.blood/bin / ~/.blood/default when its version matches the pin
-//   4. install the pinned version via install-blood.cjs
+//   2. `blood` on PATH (e.g. Thorn dev shell) when its version matches the pin
+//   3. pinned install at HOA_BLOOD_DEST/<version> or ~/.local/share/hoa-blood/<version>
+//   4. ~/.blood/bin / ~/.blood/default when its version matches the pin
+//   5. install the pinned version via install-blood.cjs
 function locateBlood(opts = {}) {
   const env = opts.env || process.env;
   const explicit = opts.bloodBin || env.BLOOD_BIN;
@@ -129,15 +130,15 @@ function locateBlood(opts = {}) {
   }
 
   const version = opts.version || readPinnedVersion();
+  const onPath = which("blood", env);
+  if (onPath && bloodMatchesVersion(onPath, version)) {
+    return { bin: onPath, source: "PATH" };
+  }
+
   const pinnedDest = opts.dest ? path.resolve(opts.dest) : defaultBloodDest(version, env);
   const pinnedBin = path.join(pinnedDest, "blood");
   if (isExecutableFile(pinnedBin) && bloodMatchesVersion(pinnedBin, version)) {
     return { bin: pinnedBin, source: "hoa-blood/<version>" };
-  }
-
-  const onPath = which("blood", env);
-  if (onPath && bloodMatchesVersion(onPath, version)) {
-    return { bin: onPath, source: "PATH" };
   }
 
   const home = os.homedir();
@@ -210,6 +211,8 @@ function compareVersions(a, b) {
 
 function findNixClang() {
   const candidates = [];
+  const expectedTarget =
+    process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : null;
   for (const entry of nixStoreEntries()) {
     const base = storeBaseName(entry);
     const match = base && /^clang-(\d+\.\d+\.\d+)$/.exec(base);
@@ -220,7 +223,12 @@ function findNixClang() {
   candidates.sort((a, b) => compareVersions(b.version, a.version));
   for (const candidate of candidates) {
     const probe = spawnSync(candidate.bin, ["--version"], { encoding: "utf8", timeout: 15000 });
-    if (!probe.error && probe.status === 0) return candidate;
+    if (probe.error || probe.status !== 0) continue;
+    if (expectedTarget) {
+      const targetMatch = /^Target:\s*(\S+)/m.exec(probe.stdout || "");
+      if (targetMatch && !targetMatch[1].startsWith(expectedTarget)) continue;
+    }
+    return candidate;
   }
   return null;
 }

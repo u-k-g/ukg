@@ -300,40 +300,63 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   );
   assert.equal(pickRandomPreviewId("teamA", {}), null);
 
-  const calls: string[] = [];
-  const docs: Record<string, unknown> = {
-    "/layouts/index.json": {
-      team: ["split-level", "mansion"],
-      neutral: ["neighborhood"],
-      special: [],
-    },
-    "/layouts/mansion.json": {
-      id: "mansion",
-      name: "The McMansion",
-      kind: "team",
-      blocks: [{ mat: "brick", x: 1, y: 2, w: 4, h: 2, angle: 0, fixedToGround: false }],
-      spawnPoints: [{ x: 0, y: 3 }],
-    },
-    "/layouts/split-level.json": {
-      id: "split-level",
-      name: "Split-Level",
-      kind: "team",
-      blocks: [{ mat: "concrete", x: 0, y: 1, w: 3, h: 1, angle: 0, fixedToGround: true }],
-    },
-    "/layouts/neighborhood.json": {
-      id: "neighborhood",
-      name: "The Neighborhood",
-      kind: "neutral",
-      blocks: [{ mat: "foundation", x: 0, y: 0.5, w: 8, h: 1, angle: 0, fixedToGround: true }],
-    },
+  const enc = new TextEncoder();
+  const buildLayoutsBin = (): Uint8Array => {
+    const out: number[] = [0x48, 0x4f, 0x41, 0x4c, 1, 0, 3, 0, 0, 0, 0, 0];
+    const u16 = (v: number) => out.push(v & 0xff, (v >> 8) & 0xff);
+    const f32 = (v: number) => {
+      const b = new ArrayBuffer(4);
+      new DataView(b).setFloat32(0, v, true);
+      out.push(...new Uint8Array(b));
+    };
+    const str8 = (s: string) => {
+      const raw = enc.encode(s);
+      out.push(raw.length, ...raw);
+    };
+    const add = (
+      id: string,
+      name: string,
+      kind: number,
+      blocks: Array<[number, number, number, number, number, number, number]>,
+      spawns: Array<[number, number]>,
+    ) => {
+      str8(id);
+      str8(name);
+      out.push(kind);
+      u16(blocks.length);
+      out.push(0); // flags
+      u16(blocks.length);
+      for (const [mat, fixed, x, y, w, h, ang] of blocks) {
+        out.push(mat, fixed);
+        u16(0);
+        f32(x);
+        f32(y);
+        f32(w);
+        f32(h);
+        f32(ang);
+      }
+      out.push(spawns.length);
+      for (const [sx, sy] of spawns) {
+        f32(sx);
+        f32(sy);
+        out.push(0);
+      }
+      out.push(0); // shields
+      out.push(0); // crates
+    };
+    add("split-level", "Split-Level", 0, [[5, 1, 0, 1, 3, 1, 0]], []);
+    add("mansion", "The McMansion", 0, [[4, 0, 1, 2, 4, 2, 0]], [[0, 3]]);
+    add("neighborhood", "The Neighborhood", 1, [[8, 1, 0, 0.5, 8, 1, 0]], []);
+    return new Uint8Array(out);
   };
+  const bin = buildLayoutsBin();
+  const calls: string[] = [];
   const loader = new PreviewLoader(async (url) => {
     calls.push(url);
-    const doc = docs[url];
-    if (!doc) return new Response("missing", { status: 404 });
-    return new Response(JSON.stringify(doc), {
+    if (url !== "/layouts.bin") return new Response("missing", { status: 404 });
+    return new Response(bin.buffer as ArrayBuffer, {
       status: 200,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/octet-stream" },
     });
   });
 
@@ -344,24 +367,18 @@ test("lobby preview slot resolution maps layouts and random fallback", async () 
   // Second load uses the cache: no extra fetch.
   const again = await loader.resolve(layouts, "teamA");
   assert.equal(again.id, "mansion");
-  assert.deepEqual(calls, ["/layouts/mansion.json"]);
+  assert.deepEqual(calls, ["/layouts.bin"]);
 
   const random = await loader.resolve(layouts, "central");
   assert.equal(random.id, "neighborhood");
   assert.equal(random.random, true);
   assert.equal(random.layout.id, "neighborhood");
-  assert.deepEqual(calls, [
-    "/layouts/mansion.json",
-    "/layouts/index.json",
-    "/layouts/neighborhood.json",
-  ]);
+  assert.deepEqual(calls, ["/layouts.bin"]);
 
   await loader.resolve({ teamA: "split-level", teamB: "split-level", central: "random" }, "teamA");
   await loader.resolve(layouts, "central");
-  // index is cached too; only split-level was newly fetched.
-  assert.equal(calls.filter((u) => u === "/layouts/index.json").length, 1);
-  assert.equal(calls.filter((u) => u === "/layouts/neighborhood.json").length, 1);
-  assert.equal(calls.filter((u) => u === "/layouts/split-level.json").length, 1);
+  // Single fetch for the entire binary bundle.
+  assert.equal(calls.length, 1);
 
   const bad = new PreviewLoader(async () => new Response("missing", { status: 404 }));
   await assert.rejects(() =>

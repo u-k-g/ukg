@@ -5,18 +5,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer } from "node:net";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-
-const require = createRequire(import.meta.url);
-let esbuild;
-try {
-  esbuild = require("esbuild");
-} catch {
-  esbuild = createRequire(require.resolve("vite"))("esbuild");
-}
 
 function makeTempDir(prefix) {
   const base = "/var/tmp/opencode/hoa-w4-worker";
@@ -31,15 +22,16 @@ function makeTempDir(prefix) {
 const root = join(import.meta.dirname, "..");
 const bundleDir = makeTempDir("do-bundle-");
 const bundleOut = join(bundleDir, "worker.mjs");
-await esbuild.build({
-  entryPoints: [join(root, "worker", "index.ts")],
-  bundle: true,
+const bundleRes = await Bun.build({
+  entrypoints: [join(root, "worker", "index.ts")],
+  outdir: bundleDir,
+  naming: "worker.mjs",
   format: "esm",
-  platform: "neutral",
-  target: "es2022",
-  outfile: bundleOut,
-  logLevel: "silent",
+  target: "browser",
 });
+if (!bundleRes.success) {
+  throw new AggregateError(bundleRes.logs, "Failed to bundle worker/index.ts");
+}
 const { HoaRoom } = await import(pathToFileURL(bundleOut).href);
 
 after(() => {
@@ -50,6 +42,67 @@ after(() => {
 // Mock Durable Object socket plumbing for unit tests
 // ---------------------------------------------------------------------------
 
+import {
+  OP_HOST_OFFLINE,
+  OP_INIT,
+  OP_PEER_JOIN,
+  OP_PEER_LEAVE,
+  OP_PING,
+  OP_PONG,
+  OP_REHELLO,
+  OP_RELAY_FROM,
+  OP_REPLACED,
+  OP_WAITING_HOST,
+  decodeClientMsg,
+  decodeDoInit,
+  decodePeerEvent,
+  decodeRelayWithId,
+  decodeServerMsg,
+  encodeClientMsg,
+  encodePing,
+  encodeRelayAll,
+  encodeRelayTo,
+  encodeServerMsg,
+  toBytes,
+} from "../src/wire.ts";
+
+function decodeDoFrame(raw) {
+  const bytes = toBytes(raw);
+  if (bytes.byteLength < 1) return null;
+  const op = bytes[0];
+  if (op === OP_REPLACED) return { t: "__replaced" };
+  if (op === OP_REHELLO) return { t: "__rehello" };
+  if (op === OP_WAITING_HOST) return { t: "__waiting_host" };
+  if (op === OP_HOST_OFFLINE) return { t: "__host_offline" };
+  if (op === OP_PEER_JOIN) return { t: "__peer_join", id: decodePeerEvent(bytes) };
+  if (op === OP_PEER_LEAVE) return { t: "__peer_leave", id: decodePeerEvent(bytes) };
+  if (op === OP_INIT) {
+    const init = decodeDoInit(bytes);
+    return init ? { t: "__init", controllers: init.controllers, room: init.room } : null;
+  }
+  if (op === OP_RELAY_FROM) {
+    const rel = decodeRelayWithId(bytes);
+    if (!rel) return null;
+    const data = decodeClientMsg(rel.inner);
+    return { t: "__from", id: rel.id, data };
+  }
+  if (op === OP_PONG) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { t: "pong", ts: dv.getFloat64(1, true) };
+  }
+  return decodeServerMsg(bytes) ?? decodeClientMsg(bytes);
+}
+
+function encodeDoInput(msg) {
+  if (msg.t === "__to") {
+    const inner = encodeServerMsg(msg.data);
+    if (msg.to === "*") return encodeRelayAll(inner);
+    return encodeRelayTo(String(msg.to), inner);
+  }
+  if (msg.t === "ping") return encodePing(OP_PING, Number(msg.ts ?? 0));
+  return encodeClientMsg(msg);
+}
+
 class MockWebSocket {
   constructor() {
     this.readyState = 1;
@@ -59,7 +112,8 @@ class MockWebSocket {
   }
   send(data) {
     if (this.readyState !== 1) throw new Error("socket not open");
-    this.sent.push(data);
+    const u8 = toBytes(data).slice();
+    this.sent.push(u8);
   }
   close(code, reason) {
     this.closeCalls.push([code, reason]);
@@ -72,7 +126,7 @@ class MockWebSocket {
     return this.attachment === undefined ? null : structuredClone(this.attachment);
   }
   messages() {
-    return this.sent.map((s) => JSON.parse(s));
+    return this.sent.map((b) => decodeDoFrame(b));
   }
   clear() {
     this.sent = [];
@@ -147,7 +201,7 @@ async function openSocket(ctx, room, roomName, role) {
 }
 
 function send(room, ws, msg) {
-  room.webSocketMessage(ws, JSON.stringify(msg));
+  room.webSocketMessage(ws, encodeDoInput(msg));
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +269,7 @@ test("controller ping gets direct pong; other controller messages route to all s
     {
       t: "__from",
       id: c2Id,
-      data: { t: "aim", distance: 0.5, degree: 30 },
+      data: { t: "aim", distance: 0.5, degree: 30, touch: false, cancelled: false },
     },
   ]);
   assert.deepEqual(c1.server.messages(), []);
@@ -227,7 +281,6 @@ test("screen __to routes to one controller by id or broadcasts to *", async () =
   const c1 = await openSocket(ctx, room, "TEST", "controller");
   const c2 = await openSocket(ctx, room, "TEST", "controller");
   const c1Id = c1.server.attachment.id;
-  const c2Id = c2.server.attachment.id;
   screen.server.clear();
   c1.server.clear();
   c2.server.clear();
@@ -235,30 +288,57 @@ test("screen __to routes to one controller by id or broadcasts to *", async () =
   send(room, screen.server, {
     t: "__to",
     to: c1Id,
-    data: { t: "welcome", id: c1Id, master: true },
+    data: { t: "welcome", id: c1Id, role: "controller", room: "TEST", master: true },
   });
-  assert.deepEqual(c1.server.messages(), [{ t: "welcome", id: c1Id, master: true }]);
+  assert.deepEqual(c1.server.messages(), [
+    { t: "welcome", id: c1Id, role: "controller", room: "TEST", master: true },
+  ]);
   assert.deepEqual(c2.server.messages(), []);
   assert.deepEqual(screen.server.messages(), []);
 
   c1.server.clear();
-  send(room, screen.server, { t: "__to", to: "*", data: { t: "lobby", room: "TEST" } });
-  assert.deepEqual(c1.server.messages(), [{ t: "lobby", room: "TEST" }]);
-  assert.deepEqual(c2.server.messages(), [{ t: "lobby", room: "TEST" }]);
+  send(room, screen.server, {
+    t: "__to",
+    to: "*",
+    data: {
+      t: "lobby",
+      phase: "lobby",
+      room: "TEST",
+      mode: "bo5",
+      mirror: false,
+      tutorial: false,
+      masterId: c1Id,
+      players: [],
+      weapons: [],
+      layouts: { teamA: "random", teamB: "random", central: "random" },
+      previewSlot: null,
+      canStart: false,
+      scoreA: 0,
+      scoreB: 0,
+      publicOrigin: "",
+      lanOrigin: "",
+      joinPath: "/play?room=TEST",
+      paused: false,
+      passPlay: false,
+      bloodMode: false,
+    },
+  });
+  assert.equal(c1.server.messages()[0].t, "lobby");
+  assert.equal(c1.server.messages()[0].room, "TEST");
+  assert.equal(c2.server.messages()[0].t, "lobby");
+  assert.equal(c2.server.messages()[0].room, "TEST");
   assert.deepEqual(screen.server.messages(), []);
 
   c1.server.clear();
   c2.server.clear();
-  send(room, screen.server, { t: "__to", to: "c_missing", data: { t: "view" } });
-  send(room, screen.server, { t: "__to", to: c2Id, data: "not-an-object" });
-  send(room, screen.server, { t: "__to", to: 42, data: { t: "view" } });
-  send(room, screen.server, { t: "view", data: { t: "unwrapped" } });
+  send(room, screen.server, { t: "__to", to: "c_missing", data: { t: "view", view: "lobby" } });
+  room.webSocketMessage(screen.server, new Uint8Array([0x99]));
   assert.deepEqual(c1.server.messages(), []);
   assert.deepEqual(c2.server.messages(), []);
   assert.deepEqual(screen.server.messages(), []);
 });
 
-test("malformed JSON and non-object payloads are ignored", async () => {
+test("non-binary and empty payloads are ignored", async () => {
   const { ctx, room } = makeRoom();
   const screen = await openSocket(ctx, room, "TEST", "screen");
   const c1 = await openSocket(ctx, room, "TEST", "controller");
@@ -269,7 +349,7 @@ test("malformed JSON and non-object payloads are ignored", async () => {
     room.webSocketMessage(c1.server, raw);
     room.webSocketMessage(screen.server, raw);
   }
-  room.webSocketMessage(c1.server, new Uint8Array([1, 2, 3]));
+  room.webSocketMessage(c1.server, new Uint8Array(0));
   room.webSocketMessage(c1.server, null);
   room.webSocketMessage(c1.server, { t: "ping" });
 
@@ -363,14 +443,18 @@ test("attachments survive a fresh HoaRoom instance after hibernation", async () 
   // Simulate waking a brand new DO object over the same sockets.
   const woke = new HoaRoom(ctx, {});
 
-  send(woke, c1.server, { t: "hello", name: "Bob" });
+  send(woke, c1.server, { t: "hello", role: "controller", name: "Bob" });
   assert.deepEqual(screen.server.messages(), [
-    { t: "__from", id: c1Id, data: { t: "hello", name: "Bob" } },
+    { t: "__from", id: c1Id, data: { t: "hello", role: "controller", name: "Bob" } },
   ]);
 
   screen.server.clear();
-  send(woke, screen.server, { t: "__to", to: c1Id, data: { t: "welcome" } });
-  assert.deepEqual(c1.server.messages(), [{ t: "welcome" }]);
+  send(woke, screen.server, {
+    t: "__to",
+    to: c1Id,
+    data: { t: "welcome", id: c1Id, role: "controller", room: "TEST", master: false },
+  });
+  assert.equal(c1.server.messages()[0].t, "welcome");
   assert.equal(c1.server.attachment.count, 1);
   assert.equal(screen.server.attachment.count, 1);
 
@@ -462,6 +546,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 function connectWs(url) {
   return new Promise((resolveConnect, rejectConnect) => {
     const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
     const queue = [];
     const waiters = [];
     const closeWaiters = [];
@@ -472,10 +557,10 @@ function connectWs(url) {
       url,
       ws,
       send(obj) {
-        ws.send(JSON.stringify(obj));
+        ws.send(encodeDoInput(obj));
       },
-      sendRaw(text) {
-        ws.send(text);
+      sendRaw(raw) {
+        ws.send(raw);
       },
       close(code = 1000, reason = "") {
         try {
@@ -569,12 +654,9 @@ function connectWs(url) {
       }
     });
     ws.addEventListener("message", (event) => {
-      let data;
-      try {
-        data = JSON.parse(String(event.data));
-      } catch {
-        data = { raw: String(event.data) };
-      }
+      if (!(event.data instanceof ArrayBuffer) && !ArrayBuffer.isView(event.data)) return;
+      const data = decodeDoFrame(event.data);
+      if (!data) return;
       for (let i = 0; i < waiters.length; i++) {
         const waiter = waiters[i];
         if (waiter.pred(data)) {
@@ -596,20 +678,20 @@ test("real workerd runtime: Worker routes and HoaRoom relay over WebSockets", as
   const workerdBin = findWorkerdBinary();
   const rtDir = makeTempDir("workerd-rt-");
   const assetsDir = join(rtDir, "assets");
-  const workerFile = join(rtDir, "worker.mjs");
   const cfgFile = join(rtDir, "serve.capnp");
   mkdirSync(assetsDir, { recursive: true });
   writeFileSync(join(assetsDir, "index.html"), "asset-ok");
 
-  await esbuild.build({
-    entryPoints: [join(root, "worker", "index.ts")],
-    bundle: true,
+  const rtBundleRes = await Bun.build({
+    entrypoints: [join(root, "worker", "index.ts")],
+    outdir: rtDir,
+    naming: "worker.mjs",
     format: "esm",
-    platform: "neutral",
-    target: "es2022",
-    outfile: workerFile,
-    logLevel: "silent",
+    target: "browser",
   });
+  if (!rtBundleRes.success) {
+    throw new AggregateError(rtBundleRes.logs, "Failed to bundle worker/index.ts for workerd");
+  }
 
   const port = await getFreePort();
   const cfg = `using Workerd = import "/workerd/workerd.capnp";
@@ -753,24 +835,45 @@ const config :Workerd.Config = (
     screen1.send({
       t: "__to",
       to: c1Id,
-      data: { t: "welcome", id: c1Id, master: true },
+      data: { t: "welcome", id: c1Id, role: "controller", room: "RT12", master: true },
     });
     assert.deepEqual(await c1.waitFor((m) => m.t === "welcome"), {
       t: "welcome",
       id: c1Id,
+      role: "controller",
+      room: "RT12",
       master: true,
     });
     await c2.expectNo((m) => m.t === "welcome", 150);
 
-    screen1.send({ t: "__to", to: "*", data: { t: "lobby", room: "RT12" } });
-    assert.deepEqual(await c1.waitFor((m) => m.t === "lobby"), {
-      t: "lobby",
-      room: "RT12",
+    screen1.send({
+      t: "__to",
+      to: "*",
+      data: {
+        t: "lobby",
+        phase: "lobby",
+        room: "RT12",
+        mode: "bo5",
+        mirror: false,
+        tutorial: false,
+        masterId: c1Id,
+        players: [],
+        weapons: [],
+        layouts: { teamA: "random", teamB: "random", central: "random" },
+        previewSlot: null,
+        canStart: false,
+        scoreA: 0,
+        scoreB: 0,
+        publicOrigin: "",
+        lanOrigin: "",
+        joinPath: "/play?room=RT12",
+        paused: false,
+        passPlay: false,
+        bloodMode: false,
+      },
     });
-    assert.deepEqual(await c2.waitFor((m) => m.t === "lobby"), {
-      t: "lobby",
-      room: "RT12",
-    });
+    assert.equal((await c1.waitFor((m) => m.t === "lobby")).room, "RT12");
+    assert.equal((await c2.waitFor((m) => m.t === "lobby")).room, "RT12");
     await screen1.expectNo((m) => m.t === "lobby", 150);
 
     // Controller aim message reaches the screen with the sender id.
@@ -778,7 +881,7 @@ const config :Workerd.Config = (
     assert.deepEqual(await screen1.waitFor((m) => m.t === "__from" && m.data?.t === "aim"), {
       t: "__from",
       id: c2Id,
-      data: { t: "aim", distance: 0.25, degree: 15 },
+      data: { t: "aim", distance: 0.25, degree: 15, touch: false, cancelled: false },
     });
 
     // Closing a controller sends __peer_leave.
@@ -815,8 +918,8 @@ const config :Workerd.Config = (
         data: { t: "hello", role: "controller", room: "RT12", name: "Bob" },
       },
     );
-    screen2.send({ t: "__to", to: c2Id, data: { t: "view", turn: 1 } });
-    assert.deepEqual(await c2.waitFor((m) => m.t === "view"), { t: "view", turn: 1 });
+    screen2.send({ t: "__to", to: c2Id, data: { t: "view", view: "yourturn" } });
+    assert.equal((await c2.waitFor((m) => m.t === "view")).view, "yourturn");
 
     // Closing the last screen emits __host_offline once.
     screen2.close(1000, "done");
@@ -849,11 +952,11 @@ const config :Workerd.Config = (
       controllers: [],
       room: "ROOMB",
     });
-    cA.send({ t: "hello", name: "RoomA" });
+    cA.send({ t: "hello", role: "controller", name: "RoomA" });
     assert.deepEqual(await screenA.waitFor((m) => m.t === "__from" && m.id === joinA.id), {
       t: "__from",
       id: joinA.id,
-      data: { t: "hello", name: "RoomA" },
+      data: { t: "hello", role: "controller", name: "RoomA" },
     });
     await screenB.expectNo((m) => m.t === "__from", 150);
 

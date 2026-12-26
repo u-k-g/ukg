@@ -33,8 +33,24 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install Blood toolchain
+      - name: Cache Thorn store for THE HOA
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/thorn
+          key: thorn-hoa-${{ runner.os }}-${{ hashFiles('apps/hoa/thorn.lock', 'apps/hoa/thorn/blood.js', 'apps/hoa/project.js') }}
+          restore-keys: |
+            thorn-hoa-${{ runner.os }}-
+
+      - name: Install Thorn and Blood toolchain
         run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/anomalyco/thorn/releases/download/v0.3.14/thorn-linux-x64" -o "$HOME/.local/bin/thorn"
+          echo "adc8cb8776a4b6b0e89a45877e699a56830f9635839ae3b11b2ae635d2cf9e57  $HOME/.local/bin/thorn" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/thorn"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           sudo apt-get update
           sudo apt-get install -y clang lld
           if command -v wasm-ld >/dev/null 2>&1; then
@@ -46,8 +62,7 @@ jobs:
           fi
           test -n "$WASM_LD"
           echo "BLOOD_WASM_LD=$WASM_LD" >> "$GITHUB_ENV"
-          node apps/hoa/scripts/install-blood.cjs | tee /tmp/install-blood.log
-          BLOOD_BIN="$(tail -n 1 /tmp/install-blood.log | sed 's/^BLOOD_BIN=//')"
+          BLOOD_BIN="$(cd apps/hoa && "$HOME/.local/bin/thorn" run -q -- which blood)"
           test -x "$BLOOD_BIN"
           echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
 
@@ -65,11 +80,13 @@ jobs:
           echo "CHROMIUM_BIN=$CHROMIUM_PATH" >> "$GITHUB_ENV"
 
       - name: Check Blood toolchain and THE HOA
+        working-directory: apps/hoa
         run: |
-          pnpm --filter @ukg/hoa run check
-          pnpm --filter @ukg/hoa run build
-          pnpm --filter @ukg/hoa run test
-          node apps/hoa/scripts/run-blood-gate.cjs --root apps/hoa
+          thorn run -- bun install --frozen-lockfile
+          thorn run -- bun run check
+          thorn run -- bun run build
+          thorn run -- bun run test
+          thorn run -- bun run test:blood
 
       - uses: oven-sh/setup-bun@v2
         with:

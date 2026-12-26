@@ -237,13 +237,13 @@ pub fn Game.fire_active(mut g: Game, angleDeg: f64, ratio: f64) -> bool {
     g.push_fx(5u64, lx, ly, 1.6, 0.0, 0.0, 0.0)
     let fireSfx = "${wd.family}_fire"
     g.push_sound(fireSfx, 0.8, 1.0)
+    g.bump_meta()
     true
 }
 
 pub fn weapon_speed(wd: WeaponDef, ratio: f64) -> f64 {
-    let lo = if wd.maxPower > 0.0 { wd.minPower / wd.maxPower } else { 0.0 }
-    let r = clampf(ratio, lo, 1.0)
-    clampf(wd.minPower + r * (wd.maxPower - wd.minPower), wd.minPower, wd.maxPower)
+    let r = clampf(ratio, 0.0, 1.0)
+    clampf(r * wd.maxPower, wd.minPower, wd.maxPower)
 }
 
 /// Kamikaze / Lawn Chair Launch: consumes the active character immediately.
@@ -459,6 +459,8 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         g.bullets[bi] = b2
         let bx = body.x
         let by = body.y
+        let vx = body.vx
+        let vy = body.vy
         let team = b.team
         let owner = b.ownerChar
         let wIdx = b.weaponIndex
@@ -466,9 +468,19 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         let facing = b.facing
         let parentLeft = b.leftOwnZone
         g.kill_bullet(bi)
+        let parentAngle = if vx * vx + vy * vy > 1e-9 {
+            vy.atan2(vx)
+        } else if facing >= 0.0 {
+            0.0
+        } else {
+            PI
+        }
+        let sgn = if vx < 0.0 { -1.0 } else { 1.0 }
         let count: u64 = if boosted { 15u64 } else { 10u64 }
+        let step = TAU / count.to_f64()
+        let halfN = count.to_f64() * 0.5
         for i in 0..count {
-            let ang = TAU * i.to_f64() / count.to_f64()
+            let ang = parentAngle + (-halfN + i.to_f64() + 0.5) * step * sgn
             let svx = ang.cos() * GRANOLA_MINI_FORCE
             let svy = ang.sin() * GRANOLA_MINI_FORCE
             let bid = spawn_projectile_body(mut g, BK_GRAN_MINI, bx, by, svx, svy, team, ang)
@@ -479,8 +491,8 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
                 if cwb >= 0 { g.world.bodies[cwb.to_u64()].phantomOwnTeam = false }
             }
         }
+        g.push_fx(2u64, bx, by, 3.0, 0.0, 0.0, 0.0)
         g.push_sound("granola_split", 0.8, 1.0)
-        g.explode(bx, by, 3.0, 850.0, 0.0, team, "granola_boom", !parentLeft && team >= 0)
         return true
     }
     if b.kind == BK_SQUIRREL {
@@ -520,7 +532,7 @@ pub fn Game.trigger_active(mut g: Game) -> bool {
         g.bullets[bi] = b2
         let dx = body.x
         let dy = body.y - (body.h * 0.5 + 0.3)
-        let bid = spawn_projectile_body(mut g, BK_DRONE_BOMB, dx, dy, 0.0, 0.0, b.team, 0.0)
+        let bid = spawn_projectile_body(mut g, BK_DRONE_BOMB, dx, dy, 0.0, -20.0, b.team, 0.0)
         let ci = g.new_bullet(BK_DRONE_BOMB, bid, b.team.to_u64(), b.ownerChar, b.weaponIndex, b.boosted, false, b.facing)
         if b.leftOwnZone {
             g.bullets[ci].leftOwnZone = true
@@ -616,7 +628,7 @@ pub fn raycast_first_obstacle(w: World, ox: f64, oy: f64, ux: f64, uy: f64, maxT
 
 pub fn Game.explode(mut g: Game, cx: f64, cy: f64, radius: f64, force: f64, dmg: f64, team: i64, soundId: str, ignoreOwnTeam: bool) {
     if radius <= 0.0 && dmg <= 0.0 { return }
-    g.world.wake_all()
+    g.world.wake_radius(cx, cy, radius + 3.0)
     let fxKind: u64 = if radius <= 4.0 { 2u64 } else { 1u64 }
     g.push_fx(fxKind, cx, cy, radius, 0.0, 0.0, 0.0)
     if soundId != "" { g.push_sound(soundId, 0.9, 1.0) }
@@ -921,7 +933,7 @@ pub fn Game.detonate_bullet(mut g: Game, bi: u64, px: f64, py: f64) {
     } else if kind == BK_GRAN_MAIN {
         g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom", ignoreOwn)
     } else if kind == BK_GRAN_MINI {
-        g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
+        g.explode(px, py, 3.0, 4500.0, bd.centerDamage, team, "granola_mini_boom", ignoreOwn)
     } else if kind == BK_SQUIRREL {
         g.explode(px, py, 8.0, 8500.0, 170.0, team, "squirrel_boom", ignoreOwn)
     } else if kind == BK_SQUIRREL_MINI {
@@ -979,8 +991,9 @@ fn contact_gran_mini_bounce(mut g: Game, bi: u64, b: Bullet, body: Body) {
     if b2.bounces > 1u64 {
         let team = b.team
         let ignoreOwn = !b.leftOwnZone && team >= 0
+        let bd = bullet_def(BK_GRAN_MINI)
         g.kill_bullet(bi)
-        g.explode(body.x, body.y, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
+        g.explode(body.x, body.y, 3.0, 4500.0, bd.centerDamage, team, "granola_mini_boom", ignoreOwn)
     } else {
         g.bullets[bi] = b2
     }
@@ -1393,7 +1406,7 @@ pub fn Game.process_bullet_expiry(mut g: Game, dt: f64) {
                 g.explode(px, py, 3.0, 850.0, 0.0, team, "granola_boom", ignoreOwn)
             } else if kind == BK_GRAN_MINI {
                 g.kill_bullet(bi)
-                g.explode(px, py, 3.0, 4500.0, 0.0, team, "granola_mini_boom", ignoreOwn)
+                g.explode(px, py, 3.0, 4500.0, bd.centerDamage, team, "granola_mini_boom", ignoreOwn)
             } else if bd.radius > 0.0 && bd.centerDamage > 0.0 {
                 g.kill_bullet(bi)
                 g.explode(px, py, bd.radius, bd.force, bd.centerDamage, team, bd.soundBoom, kind != BK_HAIL && ignoreOwn)
@@ -1461,8 +1474,12 @@ pub fn Game.update_storms(mut g: Game, dt: f64) {
         while s.spawned < target && guard < 20u64 {
             guard += 1u64
             let x = g.rng.range_f(-95.0, 95.0)
-            // Hail falls straight and is a neutral field hazard for both houses.
-            let bid = spawn_projectile_body(mut g, BK_HAIL, x, 60.0, 0.0, 0.0, -1i64, 0.0)
+            // Hail launches at 53.33 u/s downward at deterministic PRNG angle in [-45, +45] deg.
+            let spreadDeg = g.rng.range_f(-45.0, 45.0)
+            let spreadRad = deg_to_rad(spreadDeg)
+            let hvx = spreadRad.sin() * HAIL_LAUNCH_SPEED
+            let hvy = -spreadRad.cos() * HAIL_LAUNCH_SPEED
+            let bid = spawn_projectile_body(mut g, BK_HAIL, x, 60.0, hvx, hvy, -1i64, spreadRad)
             let bi = g.new_bullet(BK_HAIL, bid, s.team, 0u64, 8u64, false, false, 1.0)
             g.bullets[bi].team = -1i64
             g.bullets[bi].leftOwnZone = true
@@ -1789,11 +1806,15 @@ pub fn Game.tick(mut g: Game) {
             g.bannerTitle = ""
             g.bannerSub = ""
             g.bannerKind = "none"
+            g.bump_meta()
         }
     }
     if g.tutorialBannerTimer > 0.0 {
         g.tutorialBannerTimer -= dt
-        if g.tutorialBannerTimer < 0.0 { g.tutorialBannerTimer = 0.0 }
+        if g.tutorialBannerTimer <= 0.0 {
+            g.tutorialBannerTimer = 0.0
+            g.bump_meta()
+        }
     }
     if g.camShakeTime > 0.0 {
         g.camShakeTime -= dt
@@ -1860,6 +1881,7 @@ pub fn Game.tick(mut g: Game) {
         g.subphase = SUB_SETTLE
         g.betweenTimer = BETWEEN_TURN_DELAY
         g.aimVisible = false
+        g.bump_meta()
     }
 }
 

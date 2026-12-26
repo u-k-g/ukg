@@ -429,6 +429,8 @@ pub fn main() -> u8 {
             } else if a == "--layouts" && i + 1u64 < args.len() {
                 layout_dir_arg = args[i + 1u64].clone()
                 i += 1u64
+            } else if a == "--smoke" {
+                return hoa.wasm_entry()
             }
             i += 1u64
         }

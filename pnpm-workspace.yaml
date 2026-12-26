@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - "!apps/jadens-printer"
+  - "!apps/hoa"
 
 allowBuilds:
   esbuild: true

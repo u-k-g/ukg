@@ -1,6 +1,7 @@
 // Scenery background and destructible house blocks.
 
 import { BLOOD_COLORS, BLOOD_FONTS, stampPolygon } from "../blood-core";
+import { BODY_STRIDE } from "../wasm-core";
 import { GROUND_Y, computeGlobalFit } from "../camera";
 import {
   clamp,
@@ -68,8 +69,8 @@ interface GroundTileCache {
   canvas: HTMLCanvasElement;
 }
 
-const GROUND_TILE_W = 512;
-const GROUND_TILE_H = 256;
+export const GROUND_TILE_W = 512;
+export const GROUND_TILE_H = 256;
 
 let normalSceneryCache: NormalSceneryCache | null = null;
 let bloodSceneryCache: BloodSceneryCache | null = null;
@@ -90,9 +91,9 @@ const ATLAS_SIZE = 1024;
 // Canonical block sprite resolution in CSS px per world unit. Sprites are keyed
 // by world dimensions (not screen zoom) and scaled when drawn, so camera pans
 // and zooms never churn the atlas or re-render block art every frame.
-const BLOCK_SPRITE_SCALE = 12;
-const BLOCK_SPRITE_MAX_UPSCALE = 3.4;
-const blockSpriteCache = new Map<string, BlockSpriteEntry>();
+export const BLOCK_SPRITE_SCALE = 12;
+export const BLOCK_SPRITE_MAX_UPSCALE = 3.4;
+const blockSpriteCache = new Map<number, BlockSpriteEntry>();
 let atlasCanvas: HTMLCanvasElement | null = null;
 let atlasCtx: Ctx | null = null;
 let atlasX = 0;
@@ -688,6 +689,47 @@ function getNormalSceneryCache(
     fg: fgOff.canvas,
   };
   return normalSceneryCache;
+}
+
+export interface SceneryCanvasPair {
+  sky: HTMLCanvasElement;
+  fg: HTMLCanvasElement;
+  w: number;
+  h: number;
+  hy: number;
+  dpr: number;
+  flipped: boolean;
+  blood: boolean;
+}
+
+export function getSceneryCanvases(
+  w: number,
+  h: number,
+  refHorizonY: number,
+  sidesFlipped: boolean,
+  blood: boolean,
+): SceneryCanvasPair | null {
+  const c = blood
+    ? getBloodSceneryCache(w, h, refHorizonY, sidesFlipped)
+    : getNormalSceneryCache(w, h, refHorizonY, sidesFlipped);
+  if (!c) return null;
+  return {
+    sky: c.sky,
+    fg: c.fg,
+    w: c.w,
+    h: c.h,
+    hy: c.hy,
+    dpr: c.dpr,
+    flipped: c.flipped,
+    blood,
+  };
+}
+
+export function getGroundTileCanvas(
+  blood: boolean,
+): { canvas: HTMLCanvasElement; dpr: number } | null {
+  const c = getGroundTileCache(blood);
+  return c ? { canvas: c.canvas, dpr: c.dpr } : null;
 }
 
 export function drawScenery(
@@ -1882,12 +1924,12 @@ export function activeGhostTeam(
   return team === 0 || team === 1 ? team : null;
 }
 
-function blockDamageBucket(hpFrac: number, blood: boolean): number {
+export function blockDamageBucket(hpFrac: number, blood: boolean): number {
   if (hpFrac >= 0.85) return 0;
   return hpFrac < (blood ? 0.42 : 0.4) ? 2 : 1;
 }
 
-function drawBlockGeometry(
+export function drawBlockGeometry(
   ctx: Ctx,
   id: number,
   wpx: number,
@@ -2018,6 +2060,41 @@ function drawBlockGeometry(
   }
 }
 
+/**
+ * Packs block visual attributes into a single exact JS safe integer (<= 2^50)
+ * so atlas lookups allocate zero temporary strings per block.
+ */
+export function computeBlockNumericKey(
+  blood: boolean,
+  flags: number,
+  shape: number,
+  mat: number,
+  dmgBucket: number,
+  team: number,
+  variantId: number,
+  wQ2: number,
+  hQ2: number,
+): number {
+  const fBits = (flags & 0xff) >>> 0;
+  const mBits = (mat & 0xf) >>> 0;
+  const dBits = (dmgBucket & 0x3) >>> 0;
+  const tBits = team === 0 ? 1 : team === 1 ? 2 : 0;
+  const vBits = (variantId & 0x3) >>> 0;
+  const wBits = clamp(Math.round(wQ2), 1, 1023);
+  const hBits = clamp(Math.round(hQ2), 1, 1023);
+  // Lower 22 bits: blood(1) + flags(8) + shape(1) + mat(4) + dmg(2) + team(2) + var(2) + bouncePhase(0) = 20 bits
+  const lo =
+    (blood ? 1 : 0) |
+    (fBits << 1) |
+    ((shape & 1) << 9) |
+    (mBits << 10) |
+    (dBits << 14) |
+    (tBits << 16) |
+    (vBits << 18);
+  // Upper 20 bits: wBits(10) + hBits(10) -> total 40 bits (well under 53-bit safe int)
+  return lo + (wBits | (hBits << 10)) * 1048576;
+}
+
 function getBlockSprite(
   id: number,
   worldW: number,
@@ -2031,30 +2108,43 @@ function getBlockSprite(
   dpr: number,
 ): BlockSpriteEntry | null {
   if (typeof document === "undefined") return null;
-  // Bounce bars animate with time and damaged blocks are rare; draw those live.
+  // Bounce bars animate smoothly with time (at most 1-2 in the arena); draw live on 2D.
   if (flags & 16) return null;
   const dmgBucket =
     shape === 1 || (flags & (2 | 4 | 8 | 16 | 64 | 128)) !== 0
       ? 0
       : blockDamageBucket(hpFrac, blood);
-  if (dmgBucket > 0) return null;
 
   const wWorld = Math.max(0.05, Math.round(worldW * 20) / 20);
   const hWorld = Math.max(0.05, Math.round(worldH * 20) / 20);
   const wBase = wWorld * BLOCK_SPRITE_SCALE;
   const hBase = shape === 1 ? wBase : hWorld * BLOCK_SPRITE_SCALE;
   const effH = flags & 128 && !(flags & 64) ? Math.max(2, hBase) : hBase;
-  const wQ = Math.max(1, Math.round(wBase * 2) / 2);
-  const hQ = Math.max(1, Math.round(effH * 2) / 2);
+  const wQ2 = Math.max(2, Math.round(wBase * 2));
+  const hQ2 = Math.max(2, Math.round(effH * 2));
+  const wQ = wQ2 * 0.5;
+  const hQ = hQ2 * 0.5;
   let variantId = 0;
-  if (flags & 128 && !(flags & 64)) {
+  if (dmgBucket > 0) {
+    variantId = id & 3;
+  } else if (flags & 128 && !(flags & 64)) {
     variantId = id & 1;
   } else if ((flags & (2 | 4 | 8 | 64)) === 0) {
     if (mat === 0) variantId = ((id % 3) + 3) % 3;
     else if (mat === 3 || mat === 5 || mat === 6) variantId = id & 3;
   }
   if (atlasDpr !== dpr) resetBlockAtlas(dpr);
-  const key = `${blood ? 1 : 0}|${flags}|${shape}|${mat}|${wQ}|${hQ}|${team}|${variantId}`;
+  const key = computeBlockNumericKey(
+    blood,
+    flags,
+    shape,
+    mat,
+    dmgBucket,
+    team,
+    variantId,
+    wQ2,
+    hQ2,
+  );
   const hit = blockSpriteCache.get(key);
   if (hit) return hit;
 
@@ -2091,6 +2181,9 @@ function getBlockSprite(
   atlasX += pw + 1;
   if (ph > atlasRowH) atlasRowH = ph;
 
+  const canonicalHp = dmgBucket === 2 ? 0.2 : dmgBucket === 1 ? 0.65 : 1;
+  const canonicalId = variantId + 1;
+
   ag.save();
   ag.setTransform(1, 0, 0, 1, 0, 0);
   ag.beginPath();
@@ -2098,7 +2191,7 @@ function getBlockSprite(
   ag.clip();
   ag.clearRect(sx, sy, pw, ph);
   ag.setTransform(dpr, 0, 0, dpr, sx + (drawW * dpr) / 2, sy + (drawH * dpr) / 2);
-  drawBlockGeometry(ag, id, wQ, hQ, shape, mat, 1, flags, team, blood, 0);
+  drawBlockGeometry(ag, canonicalId, wQ, hQ, shape, mat, canonicalHp, flags, team, blood, 0);
   ag.restore();
 
   const entry: BlockSpriteEntry = {
@@ -2134,7 +2227,7 @@ function drawSingleBlock(
   time: number,
   dpr: number,
 ): void {
-  const rotated = Math.abs(angle) >= 0.01;
+  const rotated = Math.abs(angle) >= 0.15;
   const sprite = getBlockSprite(id, worldW, worldH, shape, mat, hpFrac, flags, team, blood, dpr);
   if (sprite && atlasCanvas) {
     const baseW = Math.max(0.5, sprite.drawW - 4);
@@ -2300,4 +2393,115 @@ export function drawBodies(
   void segH;
   void fillEllipse;
   void strokeLine;
+}
+
+const binGhostIndices = new Int32Array(512);
+
+/** Zero-allocation binary Float32Array block renderer for the Canvas 2D fallback. */
+export function drawBodiesBin(
+  ctx: Ctx,
+  buf: Float32Array,
+  off: number,
+  count: number,
+  t: ViewTransform,
+  cssW: number,
+  cssH: number,
+  time: number,
+  blood = false,
+  ghostTeam: number | null = null,
+): void {
+  const dpr = worldDpr();
+  const hasGhostFilter = ghostTeam === 0 || ghostTeam === 1;
+  let ghostCount = 0;
+
+  for (let i = 0; i < count; i++) {
+    const o = off + i * BODY_STRIDE;
+    const team = Math.round(buf[o + 10]!);
+    if (hasGhostFilter && team === ghostTeam) {
+      if (ghostCount < binGhostIndices.length) binGhostIndices[ghostCount++] = o;
+      continue;
+    }
+    const id = Math.round(buf[o]!);
+    const wx = buf[o + 1]!;
+    const wy = buf[o + 2]!;
+    const angle = buf[o + 3]!;
+    const w = buf[o + 4]!;
+    const h = buf[o + 5]!;
+    const shape = Math.round(buf[o + 6]!);
+    const mat = clamp(Math.round(buf[o + 7]!), 0, 8);
+    const hpFrac = clamp(buf[o + 8]!, 0, 1);
+    const flags = Math.round(buf[o + 9]!);
+    const sx = t.sx(wx);
+    const sy = t.sy(wy);
+    const wpx = w * t.scale;
+    const hpx = h * t.scale;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+    const cullR = (shape === 1 ? wpx : Math.hypot(wpx, hpx) * 0.5) + 8;
+    if (sx + cullR < 0 || sx - cullR > cssW || sy + cullR < 0 || sy - cullR > cssH) continue;
+    drawSingleBlock(
+      ctx,
+      id,
+      sx,
+      sy,
+      angle,
+      wpx,
+      hpx,
+      w,
+      h,
+      shape,
+      mat,
+      hpFrac,
+      flags,
+      team,
+      blood,
+      time,
+      dpr,
+    );
+  }
+
+  if (ghostCount > 0) {
+    ctx.save();
+    ctx.globalAlpha *= GHOST_ALPHA;
+    for (let gi = 0; gi < ghostCount; gi++) {
+      const o = binGhostIndices[gi]!;
+      const id = Math.round(buf[o]!);
+      const wx = buf[o + 1]!;
+      const wy = buf[o + 2]!;
+      const angle = buf[o + 3]!;
+      const w = buf[o + 4]!;
+      const h = buf[o + 5]!;
+      const shape = Math.round(buf[o + 6]!);
+      const mat = clamp(Math.round(buf[o + 7]!), 0, 8);
+      const hpFrac = clamp(buf[o + 8]!, 0, 1);
+      const flags = Math.round(buf[o + 9]!);
+      const team = Math.round(buf[o + 10]!);
+      const sx = t.sx(wx);
+      const sy = t.sy(wy);
+      const wpx = w * t.scale;
+      const hpx = h * t.scale;
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(wpx)) continue;
+      const cullR = (shape === 1 ? wpx : Math.hypot(wpx, hpx) * 0.5) + 8;
+      if (sx + cullR < 0 || sx - cullR > cssW || sy + cullR < 0 || sy - cullR > cssH) continue;
+      drawSingleBlock(
+        ctx,
+        id,
+        sx,
+        sy,
+        angle,
+        wpx,
+        hpx,
+        w,
+        h,
+        shape,
+        mat,
+        hpFrac,
+        flags,
+        team,
+        blood,
+        time,
+        dpr,
+      );
+    }
+    ctx.restore();
+  }
 }

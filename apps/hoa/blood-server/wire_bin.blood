@@ -1,0 +1,713 @@
+namespace hoa
+
+// ---------------------------------------------------------------------------
+// Shared binary wire codec matching apps/hoa/src/wire.ts byte-for-byte.
+// Little-endian multi-byte fields, UTF-8 length-prefixed strings (str8/str16).
+// Zero JSON at runtime across WASM <-> JS boundary and layout loading.
+// ---------------------------------------------------------------------------
+
+// Opcodes (matching src/wire.ts)
+pub const OP_AIM: u8 = 0x01u8
+pub const OP_TRIGGER: u8 = 0x02u8
+pub const OP_KAMIKAZE: u8 = 0x03u8
+pub const OP_START_GAME: u8 = 0x04u8
+pub const OP_START_PASS: u8 = 0x05u8
+pub const OP_NEXT_ROUND: u8 = 0x06u8
+pub const OP_RETURN_LOBBY: u8 = 0x07u8
+pub const OP_PAUSE: u8 = 0x08u8
+pub const OP_JOIN_TEAM: u8 = 0x09u8
+pub const OP_HUD: u8 = 0x0au8
+pub const OP_PING: u8 = 0x0bu8
+pub const OP_PONG: u8 = 0x0cu8
+pub const OP_HELLO: u8 = 0x10u8
+pub const OP_WELCOME: u8 = 0x11u8
+pub const OP_RENAME: u8 = 0x12u8
+pub const OP_CONFIG: u8 = 0x13u8
+pub const OP_SET_WEAPONS: u8 = 0x14u8
+pub const OP_SET_LAYOUTS: u8 = 0x15u8
+pub const OP_PREVIEW_LAYOUT: u8 = 0x16u8
+pub const OP_UI_PAGE: u8 = 0x17u8
+pub const OP_LOBBY: u8 = 0x18u8
+pub const OP_VIEW: u8 = 0x19u8
+pub const OP_META: u8 = 0x1au8
+
+// ---------------------------------------------------------------------------
+// Pure-Blood IEEE-754 binary32 conversion (zero unsafe, native & wasm32)
+// ---------------------------------------------------------------------------
+
+priv fn pow2_i64(exp: i64) -> f64 {
+    let r: f64 = 1.0
+    if exp > 0i64 {
+        let e = exp
+        let b: f64 = 2.0
+        while e > 0i64 {
+            if (e & 1i64) != 0i64 { r *= b }
+            b *= b
+            e = e >> 1i64
+        }
+    } else if exp < 0i64 {
+        let e = -exp
+        let b: f64 = 0.5
+        while e > 0i64 {
+            if (e & 1i64) != 0i64 { r *= b }
+            b *= b
+            e = e >> 1i64
+        }
+    }
+    r
+}
+
+pub fn f64_to_f32_bits(val: f64) -> u64 {
+    if val != val { return 0x7fc00000u64 }
+    let sign: u64 = if val < 0.0 { 0x80000000u64 } else { 0u64 }
+    let ax = if val < 0.0 { -val } else { val }
+    if ax == 0.0 { return sign }
+    if !ax.is_finite() { return sign | 0x7f800000u64 }
+    let m = ax
+    let exp: i64 = 0i64
+    while m >= 2.0 && exp < 128i64 {
+        m *= 0.5
+        exp += 1i64
+    }
+    while m < 1.0 && exp > -150i64 {
+        m *= 2.0
+        exp -= 1i64
+    }
+    if exp >= 128i64 { return sign | 0x7f800000u64 }
+    if exp <= -127i64 {
+        // Subnormal: scale by 2^149
+        let sm = (ax * pow2_i64(149i64) + 0.5).floor()
+        let mant: u64 = if sm <= 0.0 { 0u64 } else if sm >= 8388607.0 { 8388607u64 } else { sm.to_u64() }
+        return sign | mant
+    }
+    let mant = ((m - 1.0) * 8388608.0 + 0.5).floor().to_u64()
+    if mant >= 8388608u64 {
+        mant = 0u64
+        exp += 1i64
+        if exp >= 128i64 { return sign | 0x7f800000u64 }
+    }
+    let eb = (exp + 127i64).to_u64()
+    sign | (eb << 23u64) | mant
+}
+
+pub fn f32_bits_to_f64(bits: u64) -> f64 {
+    let sign: f64 = if (bits & 0x80000000u64) != 0u64 { -1.0 } else { 1.0 }
+    let expBits = (bits >> 23u64) & 0xffu64
+    let mant = bits & 0x7fffffu64
+    if expBits == 0u64 {
+        if mant == 0u64 { return 0.0 }
+        return sign * (mant.to_f64() / 8388608.0) * pow2_i64(-126i64)
+    }
+    if expBits == 0xffu64 { return 0.0 }
+    let exp = expBits.to_i64() - 127i64
+    sign * (1.0 + mant.to_f64() / 8388608.0) * pow2_i64(exp)
+}
+
+// ---------------------------------------------------------------------------
+// Growable binary writer (backed by std.bytes.Bytes)
+// ---------------------------------------------------------------------------
+
+pub struct BinBuf {
+    pub b: std.bytes.Bytes
+}
+
+pub fn bin_buf_new(cap: u64) -> BinBuf {
+    BinBuf { b: std.bytes.Bytes.with_capacity(cap) }
+}
+
+pub fn BinBuf.u8(mut w: BinBuf, v: u64) {
+    w.b.push_byte((v & 0xffu64).to_u8())
+}
+
+pub fn BinBuf.i8(mut w: BinBuf, v: i64) {
+    let b = if v < 0i64 { (v + 256i64) & 0xffi64 } else { v & 0xffi64 }
+    w.b.push_byte(b.to_u8())
+}
+
+pub fn BinBuf.u16(mut w: BinBuf, v: u64) {
+    let c = if v > 65535u64 { 65535u64 } else { v }
+    w.b.push_byte((c & 0xffu64).to_u8())
+    w.b.push_byte(((c >> 8u64) & 0xffu64).to_u8())
+}
+
+pub fn BinBuf.i16(mut w: BinBuf, v: i64) {
+    let c = if v < -32768i64 { -32768i64 } else if v > 32767i64 { 32767i64 } else { v }
+    let u: u64 = if c < 0i64 { (c + 65536i64).to_u64() } else { c.to_u64() }
+    w.b.push_byte((u & 0xffu64).to_u8())
+    w.b.push_byte(((u >> 8u64) & 0xffu64).to_u8())
+}
+
+pub fn BinBuf.u32(mut w: BinBuf, v: u64) {
+    w.b.push_byte((v & 0xffu64).to_u8())
+    w.b.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    w.b.push_byte(((v >> 16u64) & 0xffu64).to_u8())
+    w.b.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+}
+
+pub fn BinBuf.f32(mut w: BinBuf, v: f64) {
+    w.u32(f64_to_f32_bits(v))
+}
+
+pub fn BinBuf.str8(mut w: BinBuf, s: str) {
+    let n = s.len()
+    let len = if n > 255u64 { 255u64 } else { n }
+    w.u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        w.b.push_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+pub fn BinBuf.str16(mut w: BinBuf, s: str) {
+    let n = s.len()
+    let len = if n > 65535u64 { 65535u64 } else { n }
+    w.u16(len)
+    let i: u64 = 0u64
+    while i < len {
+        w.b.push_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounds-checked binary reader over Vec<u8>
+// ---------------------------------------------------------------------------
+
+pub struct BinReader {
+    pub data: Vec<u8>
+    pub pos: u64 = 0u64
+}
+
+pub fn bin_reader_new(data: Vec<u8>) -> BinReader {
+    BinReader { data: data.clone(), pos: 0u64 }
+}
+
+pub fn BinReader.has(r: BinReader, n: u64) -> bool {
+    r.pos + n <= r.data.len()
+}
+
+pub fn BinReader.u8(mut r: BinReader) -> u64 {
+    if r.pos >= r.data.len() { return 0u64 }
+    let v = r.data[r.pos].to_u64()
+    r.pos += 1u64
+    v
+}
+
+pub fn BinReader.i8(mut r: BinReader) -> i64 {
+    let b = r.u8()
+    if b >= 128u64 { b.to_i64() - 256i64 } else { b.to_i64() }
+}
+
+pub fn BinReader.u16(mut r: BinReader) -> u64 {
+    if !r.has(2u64) { return 0u64 }
+    let b0 = r.data[r.pos].to_u64()
+    let b1 = r.data[r.pos + 1u64].to_u64()
+    r.pos += 2u64
+    b0 | (b1 << 8u64)
+}
+
+pub fn BinReader.u32(mut r: BinReader) -> u64 {
+    if !r.has(4u64) { return 0u64 }
+    let b0 = r.data[r.pos].to_u64()
+    let b1 = r.data[r.pos + 1u64].to_u64()
+    let b2 = r.data[r.pos + 2u64].to_u64()
+    let b3 = r.data[r.pos + 3u64].to_u64()
+    r.pos += 4u64
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+}
+
+pub fn BinReader.f32(mut r: BinReader) -> f64 {
+    f32_bits_to_f64(r.u32())
+}
+
+pub fn BinReader.str8(mut r: BinReader) -> str {
+    let len = r.u8()
+    if len == 0u64 || !r.has(len) { return "" }
+    let b = std.bytes.Bytes.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        b.push_byte(r.data[r.pos + i])
+        i += 1u64
+    }
+    r.pos += len
+    b.to_str() ?? ""
+}
+
+// ---------------------------------------------------------------------------
+// Enum index helpers (matching src/wire.ts)
+// ---------------------------------------------------------------------------
+
+priv fn preview_slot_code(s: str) -> u64 {
+    if s == "teamA" { 1u64 } else if s == "teamB" { 2u64 } else if s == "central" { 3u64 } else { 0u64 }
+}
+
+priv fn preview_slot_name(code: u64) -> str {
+    match code {
+        0u64 => "teamA",
+        1u64 => "teamB",
+        _ => "central",
+    }
+}
+
+priv fn ui_page_name(code: u64) -> str {
+    match code {
+        1u64 => "settings",
+        2u64 => "weapons",
+        3u64 => "structures",
+        _ => "lobby",
+    }
+}
+
+priv fn view_id_code(v: str) -> u64 {
+    if v == "menu" { return 0u64 }
+    if v == "lobby" { return 1u64 }
+    if v == "settings" { return 2u64 }
+    if v == "weapons" { return 3u64 }
+    if v == "structures" { return 4u64 }
+    if v == "yourturn" { return 5u64 }
+    if v == "trigger" { return 6u64 }
+    if v == "waiting" { return 7u64 }
+    if v == "mateturn" { return 8u64 }
+    if v == "enemyturn" { return 9u64 }
+    if v == "spectator" { return 10u64 }
+    if v == "roundended" { return 11u64 }
+    if v == "gameended" { return 12u64 }
+    1u64
+}
+
+priv fn wire_layout_kind_name(code: u64) -> str {
+    match code {
+        1u64 => "neutral",
+        2u64 => "special",
+        _ => "team",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lobby binary encoder (OP_LOBBY)
+// ---------------------------------------------------------------------------
+
+pub fn Game.lobby_bin(g: Game) -> std.bytes.Bytes {
+    let w = bin_buf_new(256u64)
+    w.u8(OP_LOBBY.to_u64())
+    w.u8(g.phase)
+    w.u8(g.mode)
+    let canStart = g.phase == PHASE_LOBBY && g.humans_for_team(0u64).len() >= 1u64 && g.humans_for_team(1u64).len() >= 1u64 && g.unassigned_humans() == 0u64
+    let flags: u64 = 0u64
+    if g.mirror { flags |= 1u64 }
+    if g.tutorialMode { flags |= 2u64 }
+    if canStart { flags |= 4u64 }
+    if g.paused { flags |= 8u64 }
+    if g.passPlay { flags |= 16u64 }
+    // bit 5 (32) = bloodMode (host-owned, patched in JS RoomBridge)
+    w.u8(flags)
+    w.u8(preview_slot_code(g.previewSlot))
+    w.u16(g.scoreA)
+    w.u16(g.scoreB)
+    w.str8(g.room)
+    w.str8(g.masterId)
+    w.str8(g.layoutTeamA)
+    w.str8(g.layoutTeamB)
+    w.str8(g.layoutCentral)
+    w.str8(g.publicOrigin)
+    w.str8(g.lanOrigin)
+    w.str8("/play?room=${g.room}")
+    let pool = g.base_pool()
+    let wc = if pool.len() > 255u64 { 255u64 } else { pool.len() }
+    w.u8(wc)
+    for i in 0..wc {
+        w.str8(weapon_def(pool[i]).id)
+    }
+    let pc: u64 = 0u64
+    for i in 0..g.players.len() {
+        if g.players[i].connected && pc < 255u64 { pc += 1u64 }
+    }
+    w.u8(pc)
+    let emitted: u64 = 0u64
+    for i in 0..g.players.len() {
+        let p = g.players[i]
+        if !p.connected || emitted >= 255u64 { continue }
+        emitted += 1u64
+        w.str8(p.id)
+        w.str8(p.name)
+        w.i8(p.team)
+        w.u8(if p.isAI { 1u64 } else { 0u64 })
+        w.str8(p.color)
+    }
+    w.b
+}
+
+// ---------------------------------------------------------------------------
+// Controller view binary encoder (OP_VIEW)
+// ---------------------------------------------------------------------------
+
+pub fn Game.controller_view_bin(g: Game, playerId: str) -> std.bytes.Bytes {
+    let pi = g.find_player_any(playerId)
+    let pid = if pi >= 0 { g.players[pi.to_u64()].id.clone() } else { "" }
+    let pname = if pi >= 0 { g.players[pi.to_u64()].name.clone() } else { "" }
+    let pteam: i64 = if pi >= 0 { g.players[pi.to_u64()].team } else { -1i64 }
+    let pprog: u64 = if pi >= 0 { g.players[pi.to_u64()].progression } else { 0u64 }
+    let viewId = g.controller_view_id(playerId)
+    let wid = ""
+    let wname = ""
+    let wdesc = ""
+    if g.phase == PHASE_PLAYING || g.phase == PHASE_ROUND_END || g.phase == PHASE_MATCH_END {
+        let wd = weapon_def(g.activeWeapon)
+        wid = wd.id.clone()
+        wname = wd.name.clone()
+        wdesc = wd.desc.clone()
+    }
+    let timerInt = if g.phase == PHASE_PLAYING && g.timer > 0.0 { g.timer.floor().to_i64() } else { 0i64 }
+    let tutTitle = if g.tutorialMode { g.tutorialTitle.clone() } else { "" }
+    let tutText = if g.tutorialMode { g.tutorialText.clone() } else { "" }
+    let flags: u64 = 0u64
+    if g.can_kamikaze_for(pid) { flags |= 1u64 }
+    if g.paused { flags |= 2u64 }
+
+    let w = bin_buf_new(128u64)
+    w.u8(OP_VIEW.to_u64())
+    w.u8(view_id_code(viewId))
+    w.i8(pteam)
+    w.u8(flags)
+    w.i16(timerInt)
+    w.u16(g.scoreA)
+    w.u16(g.scoreB)
+    w.u16(pprog)
+    w.str8(pname)
+    w.str8(wid)
+    w.str8(wname)
+    w.str16(wdesc)
+    w.str8(g.winnerText)
+    w.str8(tutTitle)
+    w.str16(tutText)
+    w.b
+}
+
+// ---------------------------------------------------------------------------
+// Compact metadata + drained sounds binary encoder (OP_META)
+// ---------------------------------------------------------------------------
+
+pub fn Game.meta_bin(mut g: Game) -> std.bytes.Bytes {
+    let sndRows = std.mem.take(mut g.sounds)
+    let playing = g.phase == PHASE_PLAYING
+    let phaseCode = frame_phase_code(g)
+    let activeChar = g.teams[g.activeTeam].chars[g.activeChar]
+    let activeCharId = if g.phase == PHASE_LOBBY { "" } else { character_def(activeChar.charIndex).id.clone() }
+    let wd = weapon_def(g.activeWeapon)
+    let wid = if g.phase == PHASE_LOBBY { "" } else { wd.id.clone() }
+    let wname = if g.phase == PHASE_LOBBY { "" } else { wd.name.clone() }
+    let canK = playing && g.subphase == SUB_AIM && activeChar.alive && !activeChar.kamikazeUsed
+    let mask24: u64 = 16777215u64
+    let flags: u64 = 0u64
+    if g.sides_flipped() { flags |= 1u64 }
+    if g.paused { flags |= 2u64 }
+    if g.passPlay { flags |= 4u64 }
+    if canK { flags |= 8u64 }
+
+    let w = bin_buf_new(320u64)
+    w.u8(OP_META.to_u64())
+    w.u32(g.metaRev & mask24)
+    w.u32(g.lobbyRev & mask24)
+    w.u8(phaseCode)
+    w.u8(g.mode)
+    w.u8(flags)
+    w.i8(if g.phase == PHASE_LOBBY { -1i64 } else { g.activeTeam.to_i64() })
+    w.u16(g.round)
+    w.u16(g.scoreA)
+    w.u16(g.scoreB)
+    w.u8(series_target(g.mode))
+    w.str8(g.room)
+    w.str8(g.activePlayerName)
+    w.str8(activeCharId)
+    w.str8(wid)
+    w.str8(wname)
+    if g.tutorialMode && g.tutorialBannerTimer > 0.0 {
+        w.str8(g.tutorialTitle)
+        w.str16(g.tutorialText)
+    } else {
+        w.str8("")
+        w.str16("")
+    }
+    w.str8(g.bannerTitle)
+    w.str8(g.bannerSub)
+    w.str8(g.bannerKind)
+    w.u8(2u64)
+    for t in 0..2u64 {
+        let lay = if t < g.teamLayouts.len() { g.teamLayouts[t].clone() } else { "" }
+        w.u8(t)
+        w.str8(g.team_player_name(t))
+        w.str8(lay)
+        w.u8(g.count_alive(t))
+        w.u8(6u64)
+        for k in 0..6u64 {
+            let c = g.teams[t].chars[k]
+            w.str8(character_def(c.charIndex).id)
+            let cf: u64 = 0u64
+            if c.alive { cf |= 1u64 }
+            if playing && t == g.activeTeam && k == g.activeChar { cf |= 2u64 }
+            w.u8(cf)
+        }
+    }
+    let sc = if sndRows.len() > 255u64 { 255u64 } else { sndRows.len() }
+    w.u8(sc)
+    for i in 0..sc {
+        let s = sndRows[i]
+        w.str8(s.id)
+        w.f32(s.gain)
+        w.f32(s.rate)
+    }
+    w.b
+}
+
+// ---------------------------------------------------------------------------
+// Binary client message handler (replaces Game.on_message JSON parsing)
+// ---------------------------------------------------------------------------
+
+pub fn Game.on_msg_bin(mut g: Game, playerId: str, data: Vec<u8>) -> bool {
+    if data.len() == 0u64 { return false }
+    let r = bin_reader_new(data)
+    let op = r.u8().to_u8()
+
+    if op == OP_AIM {
+        if r.data.len() < 10u64 { return false }
+        let flags = r.u8()
+        let degree = r.f32()
+        let distance = r.f32()
+        let touch = (flags & 1u64) != 0u64
+        let cancelled = (flags & 2u64) != 0u64
+        return g.handle_aim(playerId, distance, degree, cancelled, touch)
+    }
+    if op == OP_TRIGGER {
+        let pid = playerId.clone()
+        if g.passPlay && playerId == "__screen__" { pid = g.activePlayerId.clone() }
+        if g.phase == PHASE_PLAYING && g.activePlayerId == pid && pid != "" {
+            return g.trigger_active()
+        }
+        return false
+    }
+    if op == OP_KAMIKAZE {
+        let kid = playerId.clone()
+        if g.passPlay && playerId == "__screen__" { kid = g.activePlayerId.clone() }
+        if g.can_kamikaze_for(kid) {
+            return g.kamikaze()
+        }
+        return false
+    }
+    if op == OP_START_PASS {
+        if playerId == "__screen__" {
+            g.start_pass()
+            return true
+        }
+        return false
+    }
+    if op == OP_START_GAME {
+        if g.is_master(playerId) {
+            g.start_game(playerId)
+            return true
+        }
+        return false
+    }
+    if op == OP_PAUSE {
+        let paused = r.u8() != 0u64
+        if g.is_master(playerId) || playerId == "__screen__" {
+            g.set_paused(paused)
+            return true
+        }
+        return false
+    }
+    if op == OP_NEXT_ROUND {
+        if g.is_master(playerId) || playerId == "__screen__" {
+            g.next_round()
+            return true
+        }
+        return false
+    }
+    if op == OP_RETURN_LOBBY {
+        if g.is_master(playerId) || playerId == "__screen__" {
+            g.quit_match()
+            return true
+        }
+        return false
+    }
+    if op == OP_JOIN_TEAM {
+        let team = r.i8()
+        g.join_team(playerId, team)
+        return true
+    }
+    if op == OP_RENAME {
+        let nm = r.str8()
+        g.rename_player(playerId, nm)
+        return true
+    }
+    if op == OP_CONFIG {
+        if !g.is_master(playerId) { return false }
+        if r.data.len() < 3u64 { return false }
+        let flags = r.u8()
+        let modeCode = r.u8()
+        if (flags & 1u64) != 0u64 {
+            g.set_mode(mode_name(modeCode))
+        }
+        if (flags & 2u64) != 0u64 {
+            g.set_mirror((flags & 4u64) != 0u64)
+        }
+        if (flags & 8u64) != 0u64 {
+            g.set_tutorial_mode((flags & 16u64) != 0u64)
+        }
+        return true
+    }
+    if op == OP_SET_WEAPONS {
+        if !g.is_master(playerId) { return false }
+        let count = r.u8()
+        let ids: Vec<str> = []
+        for _ in 0..count {
+            let s = r.str8()
+            if s != "" { ids.push(s) }
+        }
+        g.set_allowed_weapons(ids)
+        return true
+    }
+    if op == OP_SET_LAYOUTS {
+        if !g.is_master(playerId) { return false }
+        let flags = r.u8()
+        let a = g.layoutTeamA.clone()
+        let bL = g.layoutTeamB.clone()
+        let ce = g.layoutCentral.clone()
+        if (flags & 1u64) != 0u64 {
+            let s = r.str8()
+            if s != "" { a = s }
+        }
+        if (flags & 2u64) != 0u64 {
+            let s = r.str8()
+            if s != "" { bL = s }
+        }
+        if (flags & 4u64) != 0u64 {
+            let s = r.str8()
+            if s != "" { ce = s }
+        }
+        g.set_layouts_selection(a, bL, ce)
+        return true
+    }
+    if op == OP_PREVIEW_LAYOUT {
+        if !g.is_master(playerId) { return false }
+        if r.data.len() < 3u64 { return false }
+        let slot = preview_slot_name(r.u8())
+        let dirCode = r.u8()
+        let dir: i64 = if dirCode == 1u64 || dirCode == 2u64 { -1i64 } else { 1i64 }
+        return g.preview_layout_cycle(slot, dir)
+    }
+    if op == OP_UI_PAGE {
+        let page = ui_page_name(r.u8())
+        g.set_ui_page(playerId, page)
+        return true
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Binary configure & layouts.bin decoders
+// ---------------------------------------------------------------------------
+
+pub fn parse_configure_bin(data: Vec<u8>) -> Option<(str, str, str)> {
+    if data.len() < 3u64 { return Option.None }
+    let r = bin_reader_new(data)
+    let room = r.str8()
+    let publicOrigin = r.str8()
+    let lanOrigin = r.str8()
+    Option.Some((room, publicOrigin, lanOrigin))
+}
+
+pub fn parse_layouts_bin(data: Vec<u8>) -> Option<Vec<Layout>> {
+    if data.len() < 12u64 { return Option.None }
+    // Magic "HOAL" = 0x48, 0x4f, 0x41, 0x4c
+    if data[0] != 0x48u8 || data[1] != 0x4fu8 || data[2] != 0x41u8 || data[3] != 0x4cu8 {
+        return Option.None
+    }
+    let r = bin_reader_new(data)
+    r.pos = 4u64
+    let version = r.u16()
+    if version != 1u64 { return Option.None }
+    let count = r.u16()
+    let _ = r.u32() // reserved
+
+    let out: Vec<Layout> = []
+    for _ in 0..count {
+        let l = Layout {}
+        l.id = r.str8()
+        l.name = r.str8()
+        l.kind = wire_layout_kind_name(r.u8())
+        l.blockCount = r.u16()
+        let flags = r.u8()
+        let numBlocks = r.u16()
+        for _ in 0..numBlocks {
+            if !r.has(24u64) { return Option.None }
+            let mat = r.u8()
+            let bflags = r.u8()
+            let collideGroup = r.u16()
+            let x = r.f32()
+            let y = r.f32()
+            let w = r.f32()
+            let h = r.f32()
+            let angle = r.f32()
+            l.blocks.push(LayoutBlock {
+                mat,
+                x,
+                y,
+                w,
+                h,
+                angle,
+                fixed: (bflags & 1u64) != 0u64,
+                collideGroup,
+            })
+        }
+        let numSpawns = r.u8()
+        for _ in 0..numSpawns {
+            if !r.has(9u64) { return Option.None }
+            let sx = r.f32()
+            let sy = r.f32()
+            let numChars = r.u8()
+            let chars: Vec<str> = []
+            for _ in 0..numChars {
+                chars.push(r.str8())
+            }
+            l.spawnPoints.push(LayoutSpawn { x: sx, y: sy, chars })
+        }
+        let numShields = r.u8()
+        for _ in 0..numShields {
+            if !r.has(12u64) { return Option.None }
+            let ax = r.f32()
+            let ay = r.f32()
+            let aa = r.f32()
+            l.shieldAnchors.push(LayoutAnchor { x: ax, y: ay, angle: aa })
+        }
+        if (flags & 1u64) != 0u64 {
+            if !r.has(16u64) { return Option.None }
+            l.hasTrampoline = true
+            l.trampAx = r.f32()
+            l.trampAy = r.f32()
+            l.trampBx = r.f32()
+            l.trampBy = r.f32()
+        }
+        let numCrates = r.u8()
+        for _ in 0..numCrates {
+            if !r.has(9u64) { return Option.None }
+            let cx = r.f32()
+            let cy = r.f32()
+            let numLoot = r.u8()
+            let loot: Vec<str> = []
+            for _ in 0..numLoot {
+                loot.push(r.str8())
+            }
+            l.crateSpawns.push(LayoutCrate { x: cx, y: cy, loot })
+        }
+        if (flags & 2u64) != 0u64 {
+            if !r.has(12u64) { return Option.None }
+            l.hasRig = true
+            l.rigMinX = r.f32()
+            l.rigMaxX = r.f32()
+            l.rigRailY = r.f32()
+        }
+        out.push(l)
+    }
+    Option.Some(out)
+}

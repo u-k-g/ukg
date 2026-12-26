@@ -9,16 +9,16 @@
     "build:printer": "pnpm --filter @ukg/stake-printer build",
     "build:uniden": "pnpm --filter @ukg/uniden-r build",
     "build:jadens": "bun run --cwd apps/jadens-printer build",
-    "check": "tsrs --noEmit -p tsconfig.json && pnpm --filter @ukg/stake-printer check && pnpm --filter @ukg/uniden-r check && pnpm --filter @ukg/hoa check",
+    "check": "tsrs --noEmit -p tsconfig.json && pnpm --filter @ukg/stake-printer check && pnpm --filter @ukg/uniden-r check && bun run --cwd apps/hoa check",
     "lint": "oxlint --no-ignore --deny-warnings alchemy.run.ts scripts/*.cjs apps/stake-printer/*.cjs apps/stake-printer/sw.js apps/stake-printer/src apps/stake-printer/vite.config.ts apps/uniden-r/*.cjs apps/uniden-r/src apps/uniden-r/worker apps/uniden-r/vite.config.ts apps/jadens-printer/build.ts apps/jadens-printer/sw.js apps/jadens-printer/vite.config.ts apps/jadens-printer/src apps/jadens-printer/tests apps/hoa/scripts apps/hoa/tests apps/hoa/worker apps/hoa/vite.config.ts apps/hoa/src/*.ts apps/hoa/src/render",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "dev": "pnpm build && node scripts/serve.cjs",
-    "test": "pnpm --filter @ukg/stake-printer test && pnpm --filter @ukg/uniden-r test && pnpm --filter @ukg/hoa test",
+    "test": "pnpm --filter @ukg/stake-printer test && pnpm --filter @ukg/uniden-r test && bun run --cwd apps/hoa test",
     "deploy": "alchemy deploy --stage prod",
     "destroy": "alchemy destroy --stage prod",
-    "build:hoa": "pnpm --filter @ukg/hoa build",
-    "test:hoa:e2e": "pnpm --filter @ukg/hoa test:e2e"
+    "build:hoa": "bun run --cwd apps/hoa build",
+    "test:hoa:e2e": "bun run --cwd apps/hoa test:e2e"
   },
   "devDependencies": {
     "@types/node": "24.10.0",

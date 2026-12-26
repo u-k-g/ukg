@@ -1,7 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RoomBridge } from "../src/room-bridge";
-import type { GameCoreConfig, GameCoreEngine } from "../src/wasm-core";
+import {
+  BODY_STRIDE,
+  FRAME_FLAG_HAS_SOUND_EVENTS,
+  FRAME_HEADER_FLOATS,
+  FRAME_H_BODY_COUNT,
+  FRAME_H_FLAGS,
+  FRAME_H_LOBBY_REV,
+  FRAME_H_META_REV,
+  FRAME_H_PHASE_CODE,
+  FRAME_H_TIMER,
+  FRAME_H_VERSION,
+  FRAME_PHASE_AIM,
+  type GameCoreConfig,
+  type GameCoreEngine,
+} from "../src/wasm-core";
+import { liveFrameToSnapshot, type LiveFrame } from "../src/frame-state";
 
 interface MockPlayer {
   id: string;
@@ -1049,4 +1064,121 @@ test("lobby is emitted on change and diffed across frames", () => {
   assert.equal(player?.team, 1);
   h.bridge.tickFrame(0.016);
   assert.equal(h.localOfType("lobby").length, afterTeam);
+});
+
+test("binaryFrames path skips snapshotJson, metaJson, and lobbyJson when revs are unchanged", () => {
+  const core = new MockGameCore();
+  let metaRev = 1;
+  let lobbyRev = 1;
+  let frameBinCalls = 0;
+  let metaJsonCalls = 0;
+  let hasSounds = false;
+  const binBuf = new Float32Array(FRAME_HEADER_FLOATS + BODY_STRIDE);
+  const binCore: GameCoreEngine = Object.assign(core, {
+    frameBin(): Float32Array {
+      frameBinCalls++;
+      binBuf.fill(0);
+      binBuf[FRAME_H_VERSION] = 1;
+      binBuf[FRAME_H_META_REV] = metaRev;
+      binBuf[FRAME_H_LOBBY_REV] = lobbyRev;
+      binBuf[FRAME_H_BODY_COUNT] = 1;
+      binBuf[FRAME_H_TIMER] = 19.5;
+      binBuf[FRAME_H_PHASE_CODE] = FRAME_PHASE_AIM;
+      binBuf[FRAME_H_FLAGS] = hasSounds ? FRAME_FLAG_HAS_SOUND_EVENTS : 0;
+      // 1 body row
+      binBuf[FRAME_HEADER_FLOATS] = 42;
+      binBuf[FRAME_HEADER_FLOATS + 1] = -10;
+      binBuf[FRAME_HEADER_FLOATS + 2] = -38;
+      binBuf[FRAME_HEADER_FLOATS + 4] = 4;
+      binBuf[FRAME_HEADER_FLOATS + 5] = 2;
+      binBuf[FRAME_HEADER_FLOATS + 8] = 1;
+      binBuf[FRAME_HEADER_FLOATS + 10] = 0;
+      return binBuf;
+    },
+    metaJson(): string {
+      metaJsonCalls++;
+      const sounds = hasSounds ? [["boom", 1, 1]] : [];
+      hasSounds = false;
+      return JSON.stringify({
+        t: "meta",
+        metaRev,
+        lobbyRev,
+        phase: "aim",
+        room: "BIN1",
+        round: 1,
+        mode: "bo5",
+        scoreA: 0,
+        scoreB: 0,
+        seriesTarget: 3,
+        activeTeam: 0,
+        activePlayerName: "White",
+        activeCharId: "betty",
+        weaponId: "flamingo",
+        weaponName: "Flamingo Fling",
+        sidesFlipped: false,
+        paused: false,
+        passPlay: true,
+        tutorialTitle: "",
+        tutorialText: "",
+        canKamikaze: true,
+        banner: { title: "", sub: "", kind: "none" },
+        teams: [],
+        sounds,
+      });
+    },
+  });
+
+  const frames: LiveFrame[] = [];
+  const bridge = new RoomBridge({
+    core: binCore,
+    opts: { room: "BIN1", publicOrigin: "https://hoa.test", binaryFrames: true, maxSteps: 2 },
+    callbacks: {
+      onToClient: () => {},
+      onToAllClients: () => {},
+      onLocalScreen: () => {},
+      onBinaryFrame: (f) => frames.push(f),
+    },
+  });
+
+  // Frame 1: reads frameBin + initial metaJson + initial lobbyJson; never snapshotJson.
+  bridge.tickFrame(0.02);
+  assert.equal(core.snapshotCalls, 0);
+  assert.equal(frameBinCalls, 1);
+  assert.equal(metaJsonCalls, 1);
+  assert.equal(core.lobbyCalls, 1);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0]!.bodyCount, 1);
+  assert.equal(frames[0]!.weaponId, "flamingo");
+
+  // Next 10 frames with unchanged revs: ZERO metaJson, ZERO lobbyJson, ZERO snapshotJson!
+  for (let i = 0; i < 10; i++) bridge.tickFrame(0.02);
+  assert.equal(core.snapshotCalls, 0);
+  assert.equal(frameBinCalls, 11);
+  assert.equal(metaJsonCalls, 1, "steady frames parse zero metaJson");
+  assert.equal(core.lobbyCalls, 1, "steady frames call zero lobbyJson");
+
+  // Sound event flag triggers metaJson once without bumping metaRev.
+  hasSounds = true;
+  bridge.tickFrame(0.02);
+  assert.equal(metaJsonCalls, 2);
+  assert.equal(frames.at(-1)!.sounds?.length, 1);
+
+  // Next frame has no sounds -> metaJson skipped again.
+  bridge.tickFrame(0.02);
+  assert.equal(metaJsonCalls, 2);
+
+  // Meta and lobby rev bumps trigger exactly one update each.
+  metaRev = 2;
+  lobbyRev = 2;
+  bridge.tickFrame(0.02);
+  assert.equal(metaJsonCalls, 3);
+  assert.equal(core.lobbyCalls, 2);
+
+  // On-demand SnapshotMsg synthesis matches binary contents.
+  const snap = liveFrameToSnapshot(bridge.getLiveFrame());
+  assert.ok(snap);
+  assert.equal(snap.phase, "aim");
+  assert.equal(snap.weaponId, "flamingo");
+  assert.equal(snap.bodies?.length, 1);
+  assert.equal(snap.bodies?.[0]?.[0], 42);
 });

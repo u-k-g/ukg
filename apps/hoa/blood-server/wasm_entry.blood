@@ -1,15 +1,46 @@
 namespace hoa
 
-/// Tiny wasm32 smoke entry: runs a deterministic match slice and serializes a snapshot.
+/// Tiny wasm32 smoke entry: runs a deterministic match slice and exercises binary ABI.
 pub fn wasm_entry() -> u8 {
     let g = game_new(7u64)
+    let cw = bin_buf_new(32u64)
+    cw.str8("TEST")
+    cw.str8("https://hoa.ukg.one")
+    cw.str8("https://hoa.ukg.one")
+    let cb: Vec<u8> = []
+    for i in 0..cw.b.len() { cb.push(cw.b.byte(i)) }
+    let _ = parse_configure_bin(cb)
+    let _ = parse_layouts_bin([])
+    let _ = f32_bits_to_f64(f64_to_f32_bits(45.0))
+    let r = bin_reader_new([0u8])
+    let _ = r.u8()
+    let _ = r.i8()
+    let _ = r.u16()
+    let _ = r.u32()
+    let _ = r.f32()
+    let _ = r.str8()
+    let _ = r.has(1u64)
+    let w = bin_buf_new(16u64)
+    w.u8(1u64)
+    w.i8(-1i64)
+    w.u16(1u64)
+    w.i16(-1i64)
+    w.u32(1u64)
+    w.f32(1.0)
+    w.str8("a")
+    w.str16("b")
     g.add_player("p0", "White")
     g.add_player("p1", "Red")
     g.join_team("p0", 0)
     g.join_team("p1", 1)
-    g.start_game("p0")
+    let _ = g.on_msg_bin("p0", [OP_START_GAME])
     for _ in 0..60 { g.tick() }
+    g.fill_frame_f32()
+    let lb = g.lobby_bin()
+    let vb = g.controller_view_bin("p0")
+    let mb = g.meta_bin()
+    let m = g.meta_json()
     let s = g.snapshot_json()
     let v = g.controller_view_json("p0")
-    if s.len() + v.len() > 100u64 { 0u8 } else { 1u8 }
+    if g.frameBuf.len() >= 32u64 && lb.len() > 10u64 && vb.len() > 10u64 && mb.len() > 18u64 && m.len() > 20u64 && s.len() + v.len() > 100u64 { 0u8 } else { 1u8 }
 }

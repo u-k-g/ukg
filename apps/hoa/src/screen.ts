@@ -1,8 +1,10 @@
-// THE HOA big screen: Canvas2D renderer, local controls, audio SFX, overlays.
+// THE HOA big screen: WebGL2 instanced world renderer (with Canvas2D fallback),
+// dirty-flagged 2D HUD overlay, zero-copy binary WASM frame loop, audio SFX, overlays.
 
 import {
   CHAR_IDS,
   CHARACTERS,
+  MAX_TURN_TIME,
   layoutName,
   type ClientMsg,
   type LobbyMsg,
@@ -16,6 +18,14 @@ import { AudioEngine, type AudioState } from "./audio";
 import { fixtureScreenMessages, fixtureSnapshot, fixtureTick } from "./fixtures";
 import { BLOOD_COLORS, BLOOD_FONTS, applyForcedBlood, bloodRemapTeamText } from "./blood-core";
 import {
+  createLiveFrame,
+  createReusableHudSnapshot,
+  liveFrameToSnapshot,
+  packSnapshotToLiveFrame,
+  type LiveFrame,
+} from "./frame-state";
+import { BULLET_STRIDE, CHAR_STRIDE, FX_STRIDE } from "./wasm-core";
+import {
   clamp,
   clearTextMeasureCache,
   fillCircle,
@@ -28,12 +38,18 @@ import {
 import {
   activeGhostTeam,
   clearWorldCaches,
+  drawBodiesBin,
   drawScenery,
   drawGround,
   drawBodies,
   type BloodRipple,
 } from "./render/world";
-import { drawCharacter, drawLauncher } from "./render/characters";
+import {
+  clearCharacterCaches,
+  drawCharacterCached,
+  drawGravestone,
+  drawLauncher,
+} from "./render/characters";
 import {
   drawBullet,
   BULLET_COLORS,
@@ -41,13 +57,21 @@ import {
   bulletVisualRadius,
 } from "./render/bullets";
 import { FxSystem } from "./render/fx";
-import { drawHud, drawAimAndTraj, drawWorldPrompts, type LocalDrag } from "./render/hud";
+import {
+  clearHudCaches,
+  drawHud,
+  drawAimAndTrajBin,
+  drawWorldPrompts,
+  type LocalDrag,
+} from "./render/hud";
+import { hudTopInset } from "./render/hud-layout";
 import {
   createWeaponCalloutState,
   stepWeaponCallout,
   type WeaponCalloutFrame,
 } from "./render/weapon-callout";
 import { applyGlitchSlices, paintAllBloodDrops } from "./render/blood";
+import { WebGLWorldRenderer, type BulletRenderItem } from "./render/webgl-world";
 import { drawQrToCanvas } from "./qr";
 import { AimThrottle, angleDelta, computeAim } from "./aim-core";
 import {
@@ -108,8 +132,30 @@ function joinUrl(origin: string, path: string): string {
   return `${o}${p.startsWith("/") ? p : `/${p}`}`;
 }
 
-const canvas = document.getElementById("stage") as HTMLCanvasElement;
-const ctx = canvas.getContext("2d", { alpha: false })!;
+let canvas = document.getElementById("stage") as HTMLCanvasElement;
+const hudCanvas = document.getElementById("hud-stage") as HTMLCanvasElement;
+const hudCtx = hudCanvas.getContext("2d")!;
+
+function getRendererOverride(): "2d" | "webgl2" | null {
+  try {
+    const p = new URLSearchParams(location.search).get("renderer")?.trim().toLowerCase();
+    if (p === "2d") return "2d";
+    if (p === "webgl2") return "webgl2";
+  } catch {
+    // ignore malformed query strings
+  }
+  return null;
+}
+
+const rendererOverride = getRendererOverride();
+let glRenderer: WebGLWorldRenderer | null =
+  rendererOverride === "2d" ? null : WebGLWorldRenderer.tryCreate(canvas);
+let ctx2d: CanvasRenderingContext2D | null = glRenderer
+  ? null
+  : canvas.getContext("2d", { alpha: false });
+let rendererMode: "webgl2" | "2d" = glRenderer ? "webgl2" : "2d";
+let glLostSinceMs = 0;
+
 const lobbyOverlay = document.getElementById("lobby-overlay") as HTMLDivElement;
 const endOverlay = document.getElementById("end-overlay") as HTMLDivElement;
 const connPill = document.getElementById("conn-pill") as HTMLDivElement;
@@ -138,13 +184,17 @@ interface PreviewUiState {
   id: string;
   random: boolean;
   layout: PreviewLayout | null;
+  bodyRows: number[][] | null;
   error: string | null;
 }
 let previewUi: PreviewUiState | null = null;
 let previewSeq = 0;
 
 let lobby: LobbyMsg | null = null;
-let snap: SnapshotMsg | null = null;
+let liveFrame: LiveFrame | null = null;
+const fixtureFrame = createLiveFrame();
+const hudSnapHelper = createReusableHudSnapshot();
+let hudSnap: SnapshotMsg | null = null;
 let screenId = "";
 let time = 0;
 let lastFrameTs = performance.now();
@@ -162,6 +212,11 @@ let debugCam = { x: 0, y: -14, zoom: 1 };
 let debugCamMode = "global";
 let debugScale = 1;
 let debugPip = false;
+let lastHudKey = "";
+let hudHasContent = false;
+let hudRedraws = 0;
+let hudSkips = 0;
+let fontLoadRev = 0;
 const weaponCalloutState = createWeaponCalloutState();
 let lastWeaponCallout: WeaponCalloutFrame = {
   visible: false,
@@ -169,7 +224,7 @@ let lastWeaponCallout: WeaponCalloutFrame = {
   elapsed: 0,
   weaponName: "",
 };
-let bulletRecords: BulletRec[] = [];
+let bulletRecords: BulletRenderItem[] = [];
 let fixtureTickIndex = 0;
 
 // Blood Mode state (purely visual skin).
@@ -190,19 +245,20 @@ let lastPhaseKey = "";
 let deadCharKeys = new Set<string>();
 let bloodRipples: Array<{ wx: number; wy: number; r0: number; life: number; maxLife: number }> = [];
 
-interface BulletRec {
-  kind: number;
-  fromX: number;
-  fromY: number;
-  toX: number;
-  toY: number;
-  fromAngle: number;
-  toAngle: number;
-  scale: number;
-  boosted: boolean;
-  start: number;
-  interpMs: number;
-  trail: Array<{ x: number; y: number }>;
+function getScreenDebug() {
+  return {
+    cam: { ...debugCam },
+    mode: debugCamMode,
+    scale: debugScale,
+    groundY: debugGroundY,
+    horizonY: debugHorizonY,
+    pip: debugPip,
+    renderer: rendererMode,
+    renderStats: glRenderer ? glRenderer.getStats() : null,
+    hudRedraws,
+    hudSkips,
+    weaponCallout: { ...lastWeaponCallout },
+  };
 }
 
 // ---------- Networking ----------
@@ -231,6 +287,11 @@ const hostSession = fixtureName
   ? null
   : new HostSession({
       onMessage: handleServerMessage,
+      onBinaryFrame: applyBinaryFrame,
+      onLayoutsBin: (bytes) => {
+        previewLoader.loadFromBin(bytes);
+      },
+      externalRaf: true,
       onStatus: handleStatus,
       onReplaced: handleReplaced,
     });
@@ -252,18 +313,10 @@ if (hostSession && typeof window !== "undefined") {
     room: () => hostSession.getRoomCode(),
     bridge: () => hostSession.getBridge(),
     core: () => hostSession.getCore(),
-    snap: () => snap,
+    snap: () => (liveFrame ? liveFrameToSnapshot(liveFrame) : null),
     lobby: () => lobby,
     send: (msg: Record<string, unknown>) => hostSession.sendLocal(msg),
-    screenDebug: () => ({
-      cam: { ...debugCam },
-      mode: debugCamMode,
-      scale: debugScale,
-      groundY: debugGroundY,
-      horizonY: debugHorizonY,
-      pip: debugPip,
-      weaponCallout: { ...lastWeaponCallout },
-    }),
+    screenDebug: getScreenDebug,
     takeOver: () => hostSession.takeOver(),
     isReplaced: () => hostSession.isReplaced(),
     session: hostSession,
@@ -347,6 +400,7 @@ function syncLobbyPreview(): void {
     id: requested,
     random: requested === "random",
     layout: null,
+    bodyRows: null,
     error: null,
   };
   previewUi = base;
@@ -359,6 +413,7 @@ function syncLobbyPreview(): void {
         id: res.id,
         random: res.random,
         layout: res.layout,
+        bodyRows: layoutToBodyRows(res.layout),
         error: null,
       };
     })
@@ -435,21 +490,24 @@ function startFixtureLoop(): void {
   }, 250);
 }
 
-// ---------- Snapshot handling ----------
+// ---------- Binary frame & snapshot handling ----------
 
-function applySnapshot(msg: SnapshotMsg): void {
-  snap = msg;
-  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, snap, 0);
+function applyBinaryFrame(frame: LiveFrame): void {
+  liveFrame = frame;
+  hudSnap = hudSnapHelper.sync(frame);
+  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, hudSnap, 0);
   fx.blood = bloodMode;
   const now = performance.now();
-  const events = msg.fx ?? [];
-  for (const row of events) {
-    if (!Array.isArray(row) || row.length < 4) continue;
-    const kind = Math.round(num(row[0], 0));
-    const wx = num(row[1], 0);
-    const wy = num(row[2], 0);
-    const radius = num(row[3], 1);
-    const extra = num(row[4], 0);
+  const buf = frame.buf;
+
+  // Drain FX directly from dense Float32Array slice (zero intermediate arrays).
+  for (let i = 0; i < frame.fxCount; i++) {
+    const o = frame.fxOff + i * FX_STRIDE;
+    const kind = Math.round(buf[o]!);
+    const wx = buf[o + 1]!;
+    const wy = buf[o + 2]!;
+    const radius = buf[o + 3]!;
+    const extra = buf[o + 4]!;
     fx.spawn(kind, wx, wy, radius, extra);
     if (bloodMode && kind === 1) {
       if (radius >= 6.5) triggerGlitch(1);
@@ -459,54 +517,78 @@ function applySnapshot(msg: SnapshotMsg): void {
       }
     }
   }
+
   // Round transitions get a brief glitch slice too.
-  const phaseKey = `${msg.phase}:${msg.round ?? 1}`;
+  const phaseKey = `${frame.phaseCode}:${frame.round}`;
   if (phaseKey !== lastPhaseKey) {
     lastPhaseKey = phaseKey;
-    if (msg.phase === "countdown" || msg.phase === "roundEnd") triggerGlitch(0.85);
+    if (frame.phase === "countdown" || frame.phase === "roundEnd") triggerGlitch(0.85);
   }
+
   // Detect neighbors that just died -> ink splat droplets + puddle decal.
-  if (bloodMode) {
-    const nextDead = new Set<string>();
-    for (const row of msg.chars ?? []) {
-      if (!Array.isArray(row) || row.length < 8) continue;
-      if (Math.round(num(row[5], 0)) !== 4) continue;
-      const ci = clamp(Math.round(num(row[0], 0)), 0, 8);
-      const ch = CHARACTERS[ci]!;
-      const wx = num(row[1], 0);
-      const wy = num(row[2], 0) - ch.height / 2;
-      const key = `${ci}:${Math.round(wx * 10)}:${Math.round(wy * 10)}`;
-      nextDead.add(key);
-      if (!deadCharKeys.has(key)) fx.spawnBloodSplat(wx, wy, 1.7);
+  if (bloodMode && frame.charCount > 0) {
+    let anyDead = false;
+    for (let i = 0; i < frame.charCount; i++) {
+      if (Math.round(buf[frame.charsOff + i * CHAR_STRIDE + 5]!) === 4) {
+        anyDead = true;
+        break;
+      }
     }
-    deadCharKeys = nextDead;
+    if (anyDead || deadCharKeys.size > 0) {
+      const nextDead = new Set<string>();
+      for (let i = 0; i < frame.charCount; i++) {
+        const o = frame.charsOff + i * CHAR_STRIDE;
+        if (Math.round(buf[o + 5]!) !== 4) continue;
+        const ci = clamp(Math.round(buf[o]!), 0, 8);
+        const ch = CHARACTERS[ci]!;
+        const wx = buf[o + 1]!;
+        const wy = buf[o + 2]! - ch.height / 2;
+        const key = `${ci}:${Math.round(wx * 10)}:${Math.round(wy * 10)}`;
+        nextDead.add(key);
+        if (!deadCharKeys.has(key)) fx.spawnBloodSplat(wx, wy, 1.7);
+      }
+      deadCharKeys = nextDead;
+    }
   }
-  if (Array.isArray(msg.sounds) && msg.sounds.length > 0) {
-    audio.playSoundArray(msg.sounds);
+
+  if (frame.sounds && frame.sounds.length > 0) {
+    audio.playSoundArray(frame.sounds);
+    frame.sounds = null;
   }
-  updateBullets(msg.bullets ?? [], now);
+
+  updateBulletsBin(buf, frame.bulletsOff, frame.bulletCount, now);
+  updateOverlays();
 }
 
-function updateBullets(rows: ReadonlyArray<readonly unknown[]>, now: number): void {
+function applySnapshot(msg: SnapshotMsg): void {
+  packSnapshotToLiveFrame(msg, fixtureFrame);
+  applyBinaryFrame(fixtureFrame);
+}
+
+function updateBulletsBin(buf: Float32Array, off: number, count: number, now: number): void {
+  if (count === 0) {
+    if (bulletRecords.length > 0) bulletRecords = [];
+    return;
+  }
   const old = bulletRecords;
   const used = new Set<number>();
-  const next: BulletRec[] = [];
+  const next: BulletRenderItem[] = [];
   const interpMs = fixtureName ? 240 : 60;
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length < 6) continue;
-    const kind = clamp(Math.round(num(row[0], 0)), 0, 14);
-    const x = num(row[1], 0);
-    const y = num(row[2], 0);
-    const angle = num(row[3], 0);
-    const scale = Math.max(0.1, num(row[4], 1));
-    const boosted = num(row[5], 0) !== 0;
+  for (let bi = 0; bi < count; bi++) {
+    const o = off + bi * BULLET_STRIDE;
+    const kind = clamp(Math.round(buf[o]!), 0, 14);
+    const x = buf[o + 1]!;
+    const y = buf[o + 2]!;
+    const angle = buf[o + 3]!;
+    const scale = Math.max(0.1, buf[o + 4]!);
+    const boosted = buf[o + 5]! !== 0;
     let bestIdx = -1;
     let bestDist = 42;
     for (let i = 0; i < old.length; i++) {
       if (used.has(i)) continue;
-      const o = old[i]!;
-      if (o.kind !== kind) continue;
-      const d = Math.hypot(o.toX - x, o.toY - y);
+      const prev = old[i]!;
+      if (prev.kind !== kind) continue;
+      const d = Math.hypot(prev.toX - x, prev.toY - y);
       if (d < bestDist) {
         bestDist = d;
         bestIdx = i;
@@ -514,20 +596,20 @@ function updateBullets(rows: ReadonlyArray<readonly unknown[]>, now: number): vo
     }
     if (bestIdx >= 0) {
       used.add(bestIdx);
-      const o = old[bestIdx]!;
+      const prev = old[bestIdx]!;
       next.push({
         kind,
-        fromX: o.toX,
-        fromY: o.toY,
+        fromX: prev.toX,
+        fromY: prev.toY,
         toX: x,
         toY: y,
-        fromAngle: o.toAngle,
+        fromAngle: prev.toAngle,
         toAngle: angle,
         scale,
         boosted,
         start: now,
         interpMs,
-        trail: [...o.trail, { x, y }].slice(-7),
+        trail: [...prev.trail, { x, y }].slice(-7),
       });
     } else {
       next.push({
@@ -558,7 +640,7 @@ function deriveWinner(kind: "roundEnd" | "matchEnd", scoreA: number, scoreB: num
 }
 
 function isPausedNow(): boolean {
-  return Boolean(snap ? snap.paused : lobby?.paused);
+  return Boolean(liveFrame?.hasData ? liveFrame.paused : lobby?.paused);
 }
 
 function gameInProgress(): boolean {
@@ -566,15 +648,17 @@ function gameInProgress(): boolean {
     if (lobby.phase === "lobby" || lobby.phase === "matchEnd") return false;
     if (lobby.phase === "roundEnd") return false;
   }
-  if (snap && (snap.phase === "roundEnd" || snap.phase === "matchEnd")) return false;
-  return Boolean(snap || (lobby && lobby.phase === "playing"));
+  if (liveFrame?.hasData && (liveFrame.phase === "roundEnd" || liveFrame.phase === "matchEnd")) {
+    return false;
+  }
+  return Boolean((liveFrame && liveFrame.hasData) || (lobby && lobby.phase === "playing"));
 }
 
 function updatePauseUi(): void {
   const inGame = gameInProgress();
   const paused = isPausedNow();
   if (pauseBtn) {
-    const hidePause = !(!fixtureName && Boolean(snap) && inGame && !paused);
+    const hidePause = !(!fixtureName && Boolean(liveFrame?.hasData) && inGame && !paused);
     if (prevPauseBtnHidden !== hidePause) {
       prevPauseBtnHidden = hidePause;
       pauseBtn.classList.toggle("hidden", hidePause);
@@ -598,7 +682,9 @@ function updatePauseUi(): void {
 function updateOverlays(): void {
   const inGame = lobby
     ? lobby.phase !== "lobby" && lobby.phase !== "matchEnd"
-    : Boolean(snap && snap.phase !== "roundEnd" && snap.phase !== "matchEnd");
+    : Boolean(
+        liveFrame?.hasData && liveFrame.phase !== "roundEnd" && liveFrame.phase !== "matchEnd",
+      );
   if (prevInGame !== inGame) {
     prevInGame = inGame;
     document.body.classList.toggle("in-game", inGame);
@@ -616,9 +702,12 @@ function updateOverlays(): void {
     } else if (lobby.phase === "matchEnd") {
       mode = "end";
       endKind = "matchEnd";
-    } else if (snap && (snap.phase === "roundEnd" || snap.phase === "matchEnd")) {
+    } else if (
+      liveFrame?.hasData &&
+      (liveFrame.phase === "roundEnd" || liveFrame.phase === "matchEnd")
+    ) {
       mode = "end";
-      endKind = snap.phase === "matchEnd" ? "matchEnd" : "roundEnd";
+      endKind = liveFrame.phase === "matchEnd" ? "matchEnd" : "roundEnd";
     }
   }
   if (menuOpen && mode !== "lobby") closeMenu();
@@ -633,25 +722,7 @@ function updateOverlays(): void {
     endOverlay.classList.toggle("hidden", hideEnd);
   }
   if (mode === "lobby" && lobby) {
-    const key = JSON.stringify([
-      lobby.phase,
-      lobby.room,
-      lobby.mode,
-      lobby.mirror,
-      lobby.tutorial,
-      lobby.masterId,
-      lobby.players,
-      lobby.weapons,
-      lobby.layouts,
-      lobby.previewSlot,
-      lobby.canStart,
-      lobby.publicOrigin,
-      lobby.lanOrigin,
-      lobby.joinPath,
-      lobby.bloodMode,
-      lobby.passPlay,
-      screenId,
-    ]);
+    const key = `${lobby.phase}|${lobby.room}|${lobby.mode}|${lobby.mirror ? 1 : 0}|${lobby.tutorial ? 1 : 0}|${lobby.masterId}|${lobby.previewSlot ?? ""}|${lobby.canStart ? 1 : 0}|${lobby.publicOrigin}|${lobby.lanOrigin}|${lobby.joinPath}|${lobby.bloodMode ? 1 : 0}|${lobby.passPlay ? 1 : 0}|${screenId}|${lobby.layouts.teamA},${lobby.layouts.teamB},${lobby.layouts.central}|${lobby.weapons.join(",")}|${lobby.players.map((p) => `${p.id}:${p.name}:${p.team}:${p.ai ? 1 : 0}`).join(",")}`;
     if (key !== lobbyOverlayKey) {
       lobbyOverlayKey = key;
       renderLobbyOverlay(lobby);
@@ -660,13 +731,16 @@ function updateOverlays(): void {
     lobbyOverlayKey = "";
   }
   if (mode === "end" && lobby) {
-    const snapIsEnd = snap && (snap.phase === "roundEnd" || snap.phase === "matchEnd");
-    const scoreA = snapIsEnd ? num(snap?.scoreA, lobby.scoreA) : lobby.scoreA;
-    const scoreB = snapIsEnd ? num(snap?.scoreB, lobby.scoreB) : lobby.scoreB;
-    const winner = (snap?.banner && snap.banner.title) || deriveWinner(endKind, scoreA, scoreB);
-    const roundNo = num(snap?.round, 1);
+    const snapIsEnd = Boolean(
+      liveFrame?.hasData && (liveFrame.phase === "roundEnd" || liveFrame.phase === "matchEnd"),
+    );
+    const scoreA = snapIsEnd && liveFrame ? liveFrame.scoreA : lobby.scoreA;
+    const scoreB = snapIsEnd && liveFrame ? liveFrame.scoreB : lobby.scoreB;
+    const winner =
+      (liveFrame?.banner && liveFrame.banner.title) || deriveWinner(endKind, scoreA, scoreB);
+    const roundNo = liveFrame?.hasData ? liveFrame.round : 1;
     const blood = Boolean(lobby.bloodMode);
-    const key = JSON.stringify([endKind, scoreA, scoreB, winner, roundNo, blood]);
+    const key = `${endKind}|${scoreA}|${scoreB}|${winner}|${roundNo}|${blood ? 1 : 0}`;
     if (key !== endOverlayKey) {
       endOverlayKey = key;
       renderEndOverlay(endKind, scoreA, scoreB, winner, roundNo);
@@ -976,19 +1050,19 @@ function canvasPoint(ev: PointerEvent): { x: number; y: number } {
 
 function canLocalControl(): boolean {
   return Boolean(
-    snap &&
-    !snap.paused &&
+    liveFrame?.hasData &&
+    !liveFrame.paused &&
     !(lobby && lobby.phase === "lobby") &&
     (hostSession ? hostSession.canLocalAim() : false),
   );
 }
 
 function canLocalAim(): boolean {
-  return Boolean(snap && snap.phase === "aim" && canLocalControl());
+  return Boolean(liveFrame?.hasData && liveFrame.phase === "aim" && canLocalControl());
 }
 
 function canLocalTrigger(): boolean {
-  return Boolean(snap?.triggerHint && canLocalControl());
+  return Boolean(liveFrame?.hasData && liveFrame.triggerHint && canLocalControl());
 }
 
 function addTapRipple(ev: PointerEvent): void {
@@ -997,7 +1071,7 @@ function addTapRipple(ev: PointerEvent): void {
   if (tapRipples.length > 6) tapRipples.shift();
 }
 
-canvas.addEventListener("pointerdown", (ev) => {
+function onStagePointerDown(ev: PointerEvent): void {
   if (ev.pointerType === "mouse" && ev.button !== 0) return;
   if (canLocalTrigger()) {
     ev.preventDefault();
@@ -1017,9 +1091,9 @@ canvas.addEventListener("pointerdown", (ev) => {
   }
   localDrag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, cancelled: true };
   screenAimThrottle.pointerDown(p.x, p.y, true);
-});
+}
 
-canvas.addEventListener("pointermove", (ev) => {
+function onStagePointerMove(ev: PointerEvent): void {
   if (activePointerId !== ev.pointerId || !localDrag) return;
   ev.preventDefault();
   const p = canvasPoint(ev);
@@ -1028,7 +1102,7 @@ canvas.addEventListener("pointermove", (ev) => {
   localDrag.y1 = p.y;
   localDrag.cancelled = aim.cancelled;
   screenAimThrottle.pointerMove(p.x, p.y, true);
-});
+}
 
 function finishLocalAim(ev: PointerEvent, cancelled: boolean): void {
   if (activePointerId !== ev.pointerId) return;
@@ -1044,10 +1118,47 @@ function finishLocalAim(ev: PointerEvent, cancelled: boolean): void {
   }
 }
 
-canvas.addEventListener("pointerup", (ev) => finishLocalAim(ev, false));
-canvas.addEventListener("pointercancel", (ev) => finishLocalAim(ev, true));
-canvas.addEventListener("lostpointercapture", (ev) => finishLocalAim(ev, true));
-canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+function onStagePointerUp(ev: PointerEvent): void {
+  finishLocalAim(ev, false);
+}
+
+function onStagePointerCancel(ev: PointerEvent): void {
+  finishLocalAim(ev, true);
+}
+
+function onStageContextMenu(ev: Event): void {
+  ev.preventDefault();
+}
+
+function bindStageListeners(el: HTMLCanvasElement): void {
+  el.addEventListener("pointerdown", onStagePointerDown);
+  el.addEventListener("pointermove", onStagePointerMove);
+  el.addEventListener("pointerup", onStagePointerUp);
+  el.addEventListener("pointercancel", onStagePointerCancel);
+  el.addEventListener("lostpointercapture", onStagePointerCancel);
+  el.addEventListener("contextmenu", onStageContextMenu);
+}
+
+bindStageListeners(canvas);
+
+function fallbackTo2d(): void {
+  if (rendererMode === "2d") return;
+  if (glRenderer) {
+    glRenderer.dispose();
+    glRenderer = null;
+  }
+  const replacement = document.createElement("canvas");
+  replacement.id = "stage";
+  replacement.width = canvas.width;
+  replacement.height = canvas.height;
+  canvas.replaceWith(replacement);
+  canvas = replacement;
+  bindStageListeners(canvas);
+  ctx2d = canvas.getContext("2d", { alpha: false });
+  rendererMode = "2d";
+  cachedCanvasRect = canvas.getBoundingClientRect();
+  lastHudKey = "";
+}
 
 window.addEventListener("keydown", (ev) => {
   if (ev.repeat) return;
@@ -1057,7 +1168,7 @@ window.addEventListener("keydown", (ev) => {
       closeMenu();
       return;
     }
-    if (!fixtureName && snap && gameInProgress()) {
+    if (!fixtureName && liveFrame?.hasData && gameInProgress()) {
       ev.preventDefault();
       sendPause(!isPausedNow());
     }
@@ -1072,7 +1183,12 @@ window.addEventListener("keydown", (ev) => {
   }
   const k = ev.key.toLowerCase();
   if (k === "k") {
-    if (snap && snap.phase === "aim" && snap.canKamikaze && !snap.paused) {
+    if (
+      liveFrame?.hasData &&
+      liveFrame.phase === "aim" &&
+      liveFrame.canKamikaze &&
+      !liveFrame.paused
+    ) {
       net.send({ t: "kamikaze" });
     }
   } else if (k === "m") {
@@ -1080,8 +1196,17 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
+function refreshCanvasRect(): void {
+  try {
+    cachedCanvasRect = canvas.getBoundingClientRect();
+  } catch {
+    cachedCanvasRect = null;
+  }
+}
+
 function onViewportResize(): void {
-  invalidateCanvasRect();
+  refreshCanvasRect();
+  lastHudKey = "";
   updateAudioUi(audio.getState(), audio.isMuted());
 }
 
@@ -1091,71 +1216,28 @@ window.addEventListener("scroll", invalidateCanvasRect, { passive: true });
 
 // ---------- Canvas rendering ----------
 
-function drawGravestone(
-  cx: Ctx2D,
-  x: number,
-  y: number,
-  s: number,
-  time: number,
-  blood = false,
-): void {
-  cx.save();
-  cx.translate(x, y);
-  cx.scale(s, s);
-  if (blood) {
-    fillEllipse(cx, 0, 0, 0.75, 0.14, "rgba(0,0,0,0.5)");
-    fillRoundRect(cx, -0.55, -1.25, 1.1, 1.28, 0.36, "#1a1417");
-    fillRoundRect(cx, -0.55, -1.25, 1.1, 0.34, 0.34, "#2b1c21");
-    cx.strokeStyle = BLOOD_COLORS.red;
-    cx.lineWidth = 0.07;
-    cx.strokeRect(-0.55, -1.25, 1.1, 1.28);
-    fillRoundRect(cx, -0.25, -0.98, 0.5, 0.14, 0.05, "#ff4057");
-    fillRoundRect(cx, -0.07, -1.16, 0.14, 0.5, 0.05, "#ff4057");
-    cx.fillStyle = "#ff4057";
-    cx.font = '700 0.21px "HoaMono", monospace';
-    cx.textAlign = "center";
-    cx.fillText("RIP", 0, -0.16);
-    cx.restore();
-    void time;
-    return;
-  }
-  fillEllipse(cx, 0, 0, 0.75, 0.14, "rgba(20,30,25,0.18)");
-  fillRoundRect(cx, -0.55, -1.25, 1.1, 1.28, 0.36, "#8a949e");
-  fillRoundRect(cx, -0.55, -1.25, 1.1, 0.34, 0.34, "#a8b2bc");
-  fillRoundRect(cx, -0.25, -0.98, 0.5, 0.14, 0.05, "#5c6670");
-  fillRoundRect(cx, -0.07, -1.16, 0.14, 0.5, 0.05, "#5c6670");
-  cx.fillStyle = "#5c6670";
-  cx.font = "700 0.2px sans-serif";
-  cx.textAlign = "center";
-  cx.fillText("RIP", 0, -0.16);
-  cx.restore();
-  void time;
-}
-
-type Ctx2D = CanvasRenderingContext2D;
-
 const CHAR_VISUAL_SCALE = 1.45;
 
-function drawSceneCharacters(
+function drawSceneCharactersBin(
   cx: CanvasRenderingContext2D,
   t: ViewTransform,
-  s: SnapshotMsg,
+  f: LiveFrame,
   nowTime: number,
 ): void {
-  const rows = s.chars ?? [];
-  const activeTeam = Number(s.activeTeam ?? 0);
-  const aimAngle = s.activeAim?.visible ? Number(s.activeAim.angle) : 0;
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length < 8) continue;
-    const ci = clamp(Math.round(num(row[0], 0)), 0, 8);
+  const buf = f.buf;
+  const activeTeam = f.activeTeam;
+  const aimAngle = f.aimVisible ? f.aimAngle : 0;
+  for (let i = 0; i < f.charCount; i++) {
+    const o = f.charsOff + i * CHAR_STRIDE;
+    const ci = clamp(Math.round(buf[o]!), 0, 8);
     const ch = CHARACTERS[ci]!;
-    const wx = num(row[1], 0);
-    const wy = num(row[2], 0);
-    const angle = num(row[3], 0);
-    const facing = num(row[4], 1) >= 0 ? 1 : -1;
-    const stateIdx = clamp(Math.round(num(row[5], 0)), 0, 9);
-    const team = num(row[6], 0);
-    const active = num(row[7], 0) !== 0 || (team === activeTeam && s.activeCharId === ch.id);
+    const wx = buf[o + 1]!;
+    const wy = buf[o + 2]!;
+    const angle = buf[o + 3]!;
+    const facing = buf[o + 4]! >= 0 ? 1 : -1;
+    const stateIdx = clamp(Math.round(buf[o + 5]!), 0, 9);
+    const team = Math.round(buf[o + 6]!);
+    const active = buf[o + 7]! !== 0 || (team === activeTeam && f.activeCharId === ch.id);
     const px = t.sx(wx);
     const scale = t.scale;
     const footWorldY = wy - ch.height / 2;
@@ -1166,7 +1248,6 @@ function drawSceneCharacters(
     }
     const hDraw = ch.height * CHAR_VISUAL_SCALE;
     const centerY = t.sy(footWorldY + hDraw / 2);
-    // Ground shadow.
     fillEllipse(
       cx,
       px,
@@ -1176,7 +1257,7 @@ function drawSceneCharacters(
       bloodMode ? "rgba(0,0,0,0.5)" : "rgba(20,30,25,0.2)",
     );
     const lookAngle = active ? aimAngle : facing > 0 ? 0 : 180;
-    drawCharacter(cx, ci, {
+    drawCharacterCached(cx, ci, {
       x: px,
       y: centerY,
       heightWorld: hDraw,
@@ -1193,44 +1274,37 @@ function drawSceneCharacters(
   }
 }
 
-function drawSceneLaunchers(
+function drawSceneLaunchersBin(
   cx: CanvasRenderingContext2D,
   t: ViewTransform,
-  s: SnapshotMsg,
+  f: LiveFrame,
   nowTime: number,
 ): void {
-  const aim = s.activeAim;
-  if (!aim || !aim.visible) return;
-  const angle = num(aim.angle, 0);
+  if (!f.aimVisible) return;
+  const angle = f.aimAngle;
   const rad = (angle * Math.PI) / 180;
-  const activeTeam = Number(s.activeTeam ?? 0);
-  let weaponId = String(s.weaponId ?? "");
-  let anchor: { x: number; y: number } | null = null;
-  for (const row of s.chars ?? []) {
-    if (!Array.isArray(row) || row.length < 8) continue;
-    const ci = clamp(Math.round(num(row[0], 0)), 0, 8);
-    const team = num(row[6], 0);
-    const active = num(row[7], 0) !== 0 || (team === activeTeam && s.activeCharId === CHAR_IDS[ci]);
+  const activeTeam = f.activeTeam;
+  let weaponId = f.weaponId;
+  let ax = f.aimX - Math.cos(rad) * 0.4;
+  let ay = f.aimY - Math.sin(rad) * 0.3;
+  const buf = f.buf;
+  for (let i = 0; i < f.charCount; i++) {
+    const o = f.charsOff + i * CHAR_STRIDE;
+    const ci = clamp(Math.round(buf[o]!), 0, 8);
+    const team = Math.round(buf[o + 6]!);
+    const active = buf[o + 7]! !== 0 || (team === activeTeam && f.activeCharId === CHAR_IDS[ci]);
     if (!active) continue;
     const ch = CHARACTERS[ci]!;
-    const facing = num(row[4], 1) >= 0 ? 1 : -1;
+    const facing = buf[o + 4]! >= 0 ? 1 : -1;
     if (!weaponId) weaponId = ch.defaultWeapon;
-    const footWorldY = num(row[2], 0) - ch.height / 2;
+    const footWorldY = buf[o + 2]! - ch.height / 2;
     const hDraw = ch.height * CHAR_VISUAL_SCALE;
-    anchor = {
-      x: num(row[1], 0) + Math.cos(rad) * 0.55 + facing * 0.06,
-      y: footWorldY + hDraw * 0.62 + Math.sin(rad) * 0.35,
-    };
+    ax = buf[o + 1]! + Math.cos(rad) * 0.55 + facing * 0.06;
+    ay = footWorldY + hDraw * 0.62 + Math.sin(rad) * 0.35;
     break;
   }
-  if (!anchor) {
-    if (!weaponId) weaponId = "flamingo";
-    anchor = {
-      x: num(aim.x, 0) - Math.cos(rad) * 0.4,
-      y: num(aim.y, 0) - Math.sin(rad) * 0.3,
-    };
-  }
-  drawLauncher(cx, weaponId, t.sx(anchor.x), t.sy(anchor.y), angle, t.scale, nowTime, bloodMode);
+  if (!weaponId) weaponId = "flamingo";
+  drawLauncher(cx, weaponId, t.sx(ax), t.sy(ay), angle, t.scale, nowTime, bloodMode);
 }
 
 function drawSceneBullets(
@@ -1464,31 +1538,144 @@ function drawPreviewBanner(
   ctx.restore();
 }
 
-function resizeCanvas(): { cssW: number; cssH: number } {
+function resizeCanvas(): { cssW: number; cssH: number; dpr: number } {
   const cssW = Math.max(1, window.innerWidth);
   const cssH = Math.max(1, window.innerHeight);
   const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
   const pw = Math.round(cssW * dpr);
   const ph = Math.round(cssH * dpr);
+  let resized = false;
   if (canvas.width !== pw || canvas.height !== ph) {
     canvas.width = pw;
     canvas.height = ph;
-    cachedCanvasRect = null;
+    resized = true;
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { cssW, cssH };
+  if (hudCanvas.width !== pw || hudCanvas.height !== ph) {
+    hudCanvas.width = pw;
+    hudCanvas.height = ph;
+    resized = true;
+  }
+  if (resized) {
+    refreshCanvasRect();
+    lastHudKey = "";
+  }
+  if (ctx2d) ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { cssW, cssH, dpr };
+}
+
+function computeBulletPromptsKey(
+  f: LiveFrame,
+  tWorld: ViewTransform,
+  cssW: number,
+  cssH: number,
+): string {
+  if (f.bulletCount === 0) return "";
+  const topEdge = hudTopInset(cssW, cssH) + 8;
+  const buf = f.buf;
+  let out = "";
+  for (let i = 0; i < f.bulletCount; i++) {
+    const o = f.bulletsOff + i * BULLET_STRIDE;
+    const sx = tWorld.sx(buf[o + 1]!);
+    const sy = tWorld.sy(buf[o + 2]!);
+    const counter = Math.round(buf[o + 6]!);
+    if (counter > 0 || sy < topEdge - 4) {
+      out += `${Math.round(sx)},${Math.round(sy)},${counter};`;
+    }
+  }
+  return out;
+}
+
+function renderHudLayer(
+  cssW: number,
+  cssH: number,
+  dpr: number,
+  blood: boolean,
+  previewActive: boolean,
+  lobbyOnly: boolean,
+  tWorld: ViewTransform,
+): void {
+  if (previewActive) {
+    const pv = previewUi;
+    const key = `pv|${cssW}|${cssH}|${dpr}|${blood ? 1 : 0}|${fontLoadRev}|${pv?.key ?? ""}|${pv?.id ?? ""}|${pv?.layout?.name ?? ""}|${pv?.error ?? ""}|${pv?.random ? 1 : 0}`;
+    if (key === lastHudKey) {
+      hudSkips++;
+      return;
+    }
+    lastHudKey = key;
+    hudRedraws++;
+    hudHasContent = true;
+    hudCtx.clearRect(0, 0, cssW, cssH);
+    drawPreviewBanner(hudCtx, cssW, cssH, pv, blood);
+    return;
+  }
+
+  const f = liveFrame;
+  if (!f || !f.hasData || lobbyOnly || !hudSnap) {
+    if (hudHasContent) {
+      hudCtx.clearRect(0, 0, cssW, cssH);
+      hudHasContent = false;
+      lastHudKey = "";
+    } else {
+      hudSkips++;
+    }
+    return;
+  }
+
+  const timer = clamp(f.timer, 0, MAX_TURN_TIME);
+  const timerInt = Math.max(0, Math.ceil(timer - 0.001));
+  const barMaxPx = Math.max(cssW * 0.42, Math.min(cssW * 0.56, 560));
+  const timerBarPx = Math.round((timer / MAX_TURN_TIME) * barMaxPx);
+  const countdownQ = f.phase === "countdown" && f.countdown > 0 ? Math.round(f.countdown * 30) : 0;
+  const calloutQ = Math.round(lastWeaponCallout.alpha * 100);
+  const aimAngleQ = f.camPip && f.aimVisible ? Math.round(f.aimAngle * 2) : -9999;
+  const trigPulseQ = f.triggerHint ? Math.floor(time * 20) : 0;
+  const tapKey = f.hasTapPrompt
+    ? `${Math.round(tWorld.sx(f.tapPromptX))},${Math.round(tWorld.sy(f.tapPromptY))},${f.tapPromptCount},${Math.floor(time * 24)}`
+    : "";
+  const hazKey = f.hasHazardTurns
+    ? `${Math.round(tWorld.sx(f.hazardX))},${Math.round(tWorld.sy(f.hazardY))},${f.hazardTurns}`
+    : "";
+  const bulKey = computeBulletPromptsKey(f, tWorld, cssW, cssH);
+  const dragging = Boolean(localDrag);
+
+  const key =
+    `gm|${cssW}|${cssH}|${dpr}|${blood ? 1 : 0}|${fontLoadRev}` +
+    `|${f.phaseCode}|${f.round}|${f.scoreA}|${f.scoreB}|${f.activeTeam}` +
+    `|${f.sidesFlipped ? 1 : 0}|${f.paused ? 1 : 0}|${f.metaRev}|${f.teamStateMask}` +
+    `|${timerInt}|${timerBarPx}|${countdownQ}|${calloutQ}` +
+    `|${dragging ? 1 : 0}|${f.aimVisible ? 1 : 0}|${f.camPip ? 1 : 0}|${aimAngleQ}` +
+    `|${f.triggerHint ? 1 : 0}|${trigPulseQ}|${tapKey}|${hazKey}|${bulKey}`;
+
+  if (key === lastHudKey) {
+    hudSkips++;
+    return;
+  }
+  lastHudKey = key;
+  hudRedraws++;
+  hudHasContent = true;
+  hudCtx.clearRect(0, 0, cssW, cssH);
+  drawWorldPrompts(hudCtx, tWorld, hudSnap, time, blood, cssW, cssH);
+  drawHud(hudCtx, cssW, cssH, hudSnap, time, blood, lastWeaponCallout.alpha, dragging);
 }
 
 function renderFrame(nowMs: number, dt: number): void {
-  const { cssW, cssH } = resizeCanvas();
+  if (glRenderer && glRenderer.isLost()) {
+    if (glLostSinceMs === 0) glLostSinceMs = nowMs;
+    else if (nowMs - glLostSinceMs > 600) fallbackTo2d();
+  } else {
+    glLostSinceMs = 0;
+  }
+
+  const { cssW, cssH, dpr } = resizeCanvas();
   const fit = computeGlobalFit(cssW, cssH);
   const previewActive = Boolean(lobby && lobby.phase === "lobby" && lobby.previewSlot);
   const lobbyOnly = Boolean(lobby && lobby.phase === "lobby" && !previewActive);
-  const camMode = previewActive ? "global" : String(snap?.cam?.mode ?? "global");
-  const serverCam = snap?.cam;
-  const targetX = serverCam ? num(serverCam.x, 0) : 0;
-  const targetY = serverCam ? num(serverCam.y, -14) : -14;
-  const targetZoom = serverCam ? clampCameraZoom(num(serverCam.zoom, 1)) : 1;
+  const f = liveFrame && liveFrame.hasData ? liveFrame : null;
+  const camMode = previewActive ? "global" : f ? f.camMode : "global";
+  const targetX = f ? f.camX : 0;
+  const targetY = f ? f.camY : -14;
+  const targetZoom = f ? clampCameraZoom(f.camZoom) : 1;
   if (!camInit) {
     const initCenter = frameCameraTarget(targetX, targetY, targetZoom, camMode, cssW, cssH);
     cam = { x: initCenter.x, y: initCenter.y, zoom: targetZoom };
@@ -1520,10 +1707,10 @@ function renderFrame(nowMs: number, dt: number): void {
   debugCam = { x: cam.x, y: cam.y, zoom: cam.zoom };
   debugCamMode = camMode;
   debugScale = t.scale;
-  debugPip = Boolean(snap?.cam?.pip);
+  debugPip = Boolean(f?.camPip);
 
   // Server-decayed shake in world units, applied around the camera center.
-  const shakeAmp = serverCam ? clamp(num(serverCam.shake, 0), 0, 2) : 0;
+  const shakeAmp = f ? clamp(f.camShake, 0, 2) : 0;
   const shakeScale = blood && reducedMotion ? 0 : 1;
   const shakeX = Math.sin(time * 68) * shakeAmp * shakeScale * t.scale;
   const shakeY = Math.cos(time * 55) * shakeAmp * shakeScale * t.scale;
@@ -1531,7 +1718,7 @@ function renderFrame(nowMs: number, dt: number): void {
   t.oy += shakeY;
 
   const horizonY = t.sy(GROUND_Y);
-  const flipped = Boolean(snap?.sidesFlipped);
+  const flipped = Boolean(f?.sidesFlipped);
   const tWorld = flipped ? mirrorSceneTransform(t, cssW) : t;
   let ripples: BloodRipple[] | undefined;
   if (blood && bloodRipples.length > 0) {
@@ -1546,61 +1733,144 @@ function renderFrame(nowMs: number, dt: number): void {
       };
     });
   }
-  drawScenery(ctx, cssW, cssH, horizonY, flipped, time, blood, ripples, {
+  const sceneryView = {
     zoom: cam.zoom,
     camX: cam.x,
     baseScale: fit.scale,
     refHorizonY: fit.groundScreenY,
     shakeX,
-  });
-  drawGround(ctx, tWorld, cssW, cssH, time, blood);
-  if (previewActive) {
-    const pv = previewUi;
-    if (pv?.layout) {
-      const pb = previewLayoutBounds(pv.layout);
-      const pt = makePreviewTransform(cssW, cssH, pb, t.sy(GROUND_Y));
-      const rows = layoutToBodyRows(pv.layout);
-      drawBodies(ctx, rows, pt, cssW, cssH, time, blood);
-      drawPreviewSpawns(ctx, pv.layout, pt, pv.slot, blood);
+  };
+  const ghostTeam = f ? activeGhostTeam(f) : null;
+  const pv = previewActive ? previewUi : null;
+  const pt = pv?.layout
+    ? makePreviewTransform(cssW, cssH, previewLayoutBounds(pv.layout), horizonY)
+    : null;
+
+  if (glRenderer && !glRenderer.isLost()) {
+    const glitchStrength =
+      blood && glitchTimer > 0 && !reducedMotion ? clamp(glitchTimer / 0.2, 0, 1) : 0;
+    glRenderer.renderWorld({
+      cssW,
+      cssH,
+      dpr,
+      time,
+      nowMs,
+      blood,
+      flipped,
+      horizonY,
+      sceneryView,
+      tWorld,
+      tUnflipped: t,
+      frame: f,
+      lobbyOnly,
+      previewActive,
+      previewLayout: pv?.layout ?? null,
+      previewSlot: pv?.slot ?? null,
+      previewTransform: pt,
+      previewBodyRows: pv?.bodyRows ?? null,
+      ghostTeam,
+      bullets: bulletRecords,
+      fx,
+      bloodRipples: ripples,
+      tapRipples,
+      glitchStrength,
+      glitchSeed: glitchSeed + Math.floor(time * 30),
+    });
+  } else if (ctx2d) {
+    const ctx = ctx2d;
+    drawScenery(ctx, cssW, cssH, horizonY, flipped, time, blood, ripples, sceneryView);
+    drawGround(ctx, tWorld, cssW, cssH, time, blood);
+    if (previewActive) {
+      if (pv?.layout && pt) {
+        const rows = pv.bodyRows ?? layoutToBodyRows(pv.layout);
+        drawBodies(ctx, rows, pt, cssW, cssH, time, blood);
+        drawPreviewSpawns(ctx, pv.layout, pt, pv.slot, blood);
+      }
+    } else if (f && !lobbyOnly) {
+      drawBodiesBin(
+        ctx,
+        f.buf,
+        f.bodiesOff,
+        f.bodyCount,
+        tWorld,
+        cssW,
+        cssH,
+        time,
+        blood,
+        ghostTeam,
+      );
+      drawSceneCharactersBin(ctx, tWorld, f, time);
+      drawSceneLaunchersBin(ctx, tWorld, f, time);
+      drawAimAndTrajBin(ctx, tWorld, f, time, localDrag, blood, cssW);
+      drawSceneBullets(ctx, tWorld, nowMs, time);
+      fx.draw(ctx, tWorld);
+    } else {
+      fx.draw(ctx, t);
     }
-    drawPreviewBanner(ctx, cssW, cssH, pv, blood);
-  } else if (snap && !lobbyOnly) {
-    drawBodies(ctx, snap.bodies ?? [], tWorld, cssW, cssH, time, blood, activeGhostTeam(snap));
-    drawSceneCharacters(ctx, tWorld, snap, time);
-    drawSceneLaunchers(ctx, tWorld, snap, time);
-    drawAimAndTraj(ctx, tWorld, snap, time, localDrag, blood, cssW);
-    drawSceneBullets(ctx, tWorld, nowMs, time);
-    fx.draw(ctx, tWorld);
-    drawWorldPrompts(ctx, tWorld, snap, time, blood, cssW, cssH);
-    drawHud(ctx, cssW, cssH, snap, time, blood, lastWeaponCallout.alpha, Boolean(localDrag));
-  } else {
-    fx.draw(ctx, t);
-  }
-  if (tapRipples.length > 0) {
-    ctx.save();
-    for (const rip of tapRipples) {
-      const k = 1 - Math.max(0, rip.life) / rip.maxLife;
-      ctx.beginPath();
-      ctx.arc(rip.x, rip.y, 14 + k * 46, 0, Math.PI * 2);
-      ctx.strokeStyle = blood
-        ? `rgba(255,64,87,${(1 - k) * 0.85})`
-        : `rgba(255,204,1,${(1 - k) * 0.9})`;
-      ctx.lineWidth = 4;
-      ctx.stroke();
+    if (tapRipples.length > 0) {
+      ctx.save();
+      for (const rip of tapRipples) {
+        const k = 1 - Math.max(0, rip.life) / rip.maxLife;
+        ctx.beginPath();
+        ctx.arc(rip.x, rip.y, 14 + k * 46, 0, Math.PI * 2);
+        ctx.strokeStyle = blood
+          ? `rgba(255,64,87,${(1 - k) * 0.85})`
+          : `rgba(255,204,1,${(1 - k) * 0.9})`;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+      ctx.restore();
     }
-    ctx.restore();
+    // Brief horizontal slice glitch on big explosions / round transitions.
+    if (blood && glitchTimer > 0 && !reducedMotion) {
+      const strength = clamp(glitchTimer / 0.2, 0, 1);
+      applyGlitchSlices(ctx, canvas, strength, glitchSeed + Math.floor(time * 30));
+    }
   }
-  // Brief horizontal slice glitch on big explosions / round transitions.
-  if (blood && glitchTimer > 0 && !reducedMotion) {
-    const strength = clamp(glitchTimer / 0.2, 0, 1);
-    applyGlitchSlices(ctx, canvas, strength, glitchSeed + Math.floor(time * 30));
+
+  renderHudLayer(cssW, cssH, dpr, blood, previewActive, lobbyOnly, tWorld);
+}
+
+// Synchronous composite capture helper for E2E pixel verification (works with
+// both WebGL2 preserveDrawingBuffer:false and Canvas 2D + #hud-stage overlay).
+let captureCanvas: HTMLCanvasElement | null = null;
+let captureCtx: CanvasRenderingContext2D | null = null;
+
+function captureCompositeImageData(): ImageData {
+  // Ensure WebGL2 drawing buffer is freshly drawn in this same turn.
+  renderFrame(performance.now(), 0);
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!captureCanvas) {
+    captureCanvas = document.createElement("canvas");
+    captureCtx = captureCanvas.getContext("2d", { willReadFrequently: true });
   }
+  if (captureCanvas.width !== w || captureCanvas.height !== h) {
+    captureCanvas.width = w;
+    captureCanvas.height = h;
+    captureCtx = captureCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  const cg = captureCtx!;
+  cg.setTransform(1, 0, 0, 1, 0, 0);
+  cg.clearRect(0, 0, w, h);
+  cg.drawImage(canvas, 0, 0, w, h);
+  if (hudCanvas.width > 0 && hudCanvas.height > 0) {
+    cg.drawImage(hudCanvas, 0, 0, w, h);
+  }
+  return cg.getImageData(0, 0, w, h);
+}
+
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__hoaCaptureComposite = captureCompositeImageData;
+  (window as unknown as Record<string, unknown>).__hoaScreenDebug = getScreenDebug;
 }
 
 function frame(nowMs: number): void {
   const rawDt = Math.max(0.001, (nowMs - lastFrameTs) / 1000);
   const dt = Math.min(0.05, rawDt);
   lastFrameTs = nowMs;
+  // Unified single-rAF: advance WASM simulation + binary frame right before render.
+  if (hostSession) hostSession.stepFrame(nowMs);
   time += dt;
   fx.update(dt);
   if (localDrag !== null && !canLocalAim()) {
@@ -1608,7 +1878,7 @@ function frame(nowMs: number): void {
     localDrag = null;
     activePointerId = null;
   }
-  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, snap, Math.min(0.5, rawDt));
+  lastWeaponCallout = stepWeaponCallout(weaponCalloutState, hudSnap, Math.min(0.5, rawDt));
   if (glitchTimer > 0) glitchTimer = Math.max(0, glitchTimer - dt);
   if (bloodRipples.length > 0) {
     for (let i = bloodRipples.length - 1; i >= 0; i--) {
@@ -1634,7 +1904,7 @@ function frame(nowMs: number): void {
     lastNetStatusMs = nowMs;
     updateNetStatus();
   }
-  renderFrame(performance.now(), dt);
+  renderFrame(nowMs, dt);
   window.requestAnimationFrame(frame);
 }
 
@@ -1649,6 +1919,11 @@ if (typeof document !== "undefined" && "fonts" in document) {
     void document.fonts.ready.then(() => {
       clearTextMeasureCache();
       clearWorldCaches();
+      clearCharacterCaches();
+      clearHudCaches();
+      glRenderer?.clearCaches();
+      fontLoadRev++;
+      lastHudKey = "";
       try {
         paintAllBloodDrops(lobbyOverlay);
       } catch {
@@ -1659,9 +1934,12 @@ if (typeof document !== "undefined" && "fonts" in document) {
     // ignore font loading failures
   }
 }
+resizeCanvas();
+refreshCanvasRect();
 syncBloodMode();
 updateAudioUi(audio.getState(), audio.isMuted());
 net.start();
 lastFrameTs = performance.now();
 window.requestAnimationFrame(frame);
 void fillPoly;
+void num;

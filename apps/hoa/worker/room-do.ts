@@ -1,8 +1,29 @@
-// Durable Object room relay for THE HOA.
+// Durable Object binary room relay for THE HOA.
 //
-// One HoaRoom instance per room code relays small JSON envelopes between the
+// One HoaRoom instance per room code relays compact binary frames between the
 // big-screen host socket and phone controller sockets using the WebSocket
-// Hibernation API (ctx.acceptWebSocket). No game logic lives here.
+// Hibernation API (ctx.acceptWebSocket). Inspects only header bytes and
+// forwards raw payload slices with zero JSON parsing or stringifying.
+
+import {
+  OP_HOST_OFFLINE,
+  OP_PEER_JOIN,
+  OP_PEER_LEAVE,
+  OP_PING,
+  OP_PONG,
+  OP_REHELLO,
+  OP_RELAY_ALL,
+  OP_RELAY_FROM,
+  OP_RELAY_TO,
+  OP_REPLACED,
+  OP_WAITING_HOST,
+  PING_PACKET_BYTES,
+  encodeDoInit,
+  encodeOp1Copy,
+  encodePeerEvent,
+  encodeRelayFrom,
+  toBytes,
+} from "../src/wire";
 
 export type RoomRole = "screen" | "controller";
 
@@ -16,7 +37,7 @@ export interface SocketMeta {
 
 export interface WebSocketLike {
   readyState: number;
-  send(data: string): void;
+  send(data: ArrayBuffer | Uint8Array): void;
   close(code?: number, reason?: string): void;
   serializeAttachment(value: unknown): void;
   deserializeAttachment(): unknown;
@@ -42,14 +63,14 @@ const ROOM_RE = /^[A-Za-z0-9]{4,12}$/;
 const RATE_WINDOW_MS = 2000;
 const RATE_LIMIT = 250;
 
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
+const utf8Dec = new TextDecoder();
+const FRAME_REPLACED = encodeOp1Copy(OP_REPLACED);
+const FRAME_REHELLO = encodeOp1Copy(OP_REHELLO);
+const FRAME_WAITING_HOST = encodeOp1Copy(OP_WAITING_HOST);
+const FRAME_HOST_OFFLINE = encodeOp1Copy(OP_HOST_OFFLINE);
+const SCRATCH_PONG = new Uint8Array(PING_PACKET_BYTES);
 
-function safeSend(ws: WebSocketLike, data: string): void {
+function safeSend(ws: WebSocketLike, data: Uint8Array): void {
   try {
     if (ws.readyState === WS_OPEN) ws.send(data);
   } catch {
@@ -111,7 +132,10 @@ export class HoaRoom {
     const url = new URL(request.url);
     const rawRoom = url.searchParams.get("room") ?? "HOME";
     if (!ROOM_RE.test(rawRoom)) {
-      return jsonResponse(400, { error: "Invalid room" });
+      return new Response('{"error":"Invalid room"}', {
+        status: 400,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
     }
     const room = rawRoom.toUpperCase();
     const role: RoomRole = url.searchParams.get("role") === "screen" ? "screen" : "controller";
@@ -139,7 +163,7 @@ export class HoaRoom {
         if (other.role === "screen" && other.id !== meta.id) {
           // Tell the old screen it was replaced before closing with an
           // application code so it does not auto-reconnect and fight forever.
-          safeSend(sock, '{"t":"__replaced"}');
+          safeSend(sock, FRAME_REPLACED);
           safeClose(sock, 4001, "replaced");
         } else if (other.role === "controller" && sock.readyState === WS_OPEN) {
           controllers.push({ id: other.id, sock });
@@ -147,14 +171,13 @@ export class HoaRoom {
       }
       safeSend(
         server,
-        JSON.stringify({
-          t: "__init",
-          controllers: controllers.map((c) => c.id),
+        encodeDoInit(
           room,
-        }),
+          controllers.map((c) => c.id),
+        ),
       );
       for (const controller of controllers) {
-        safeSend(controller.sock, '{"t":"__rehello"}');
+        safeSend(controller.sock, FRAME_REHELLO);
       }
     } else {
       const screens: WebSocketLike[] = [];
@@ -165,10 +188,10 @@ export class HoaRoom {
         }
       }
       if (screens.length > 0) {
-        const payload = JSON.stringify({ t: "__peer_join", id: meta.id });
+        const payload = encodePeerEvent(OP_PEER_JOIN, meta.id);
         for (const screen of screens) safeSend(screen, payload);
       } else {
-        safeSend(server, '{"t":"__waiting_host"}');
+        safeSend(server, FRAME_WAITING_HOST);
       }
     }
 
@@ -176,15 +199,9 @@ export class HoaRoom {
   }
 
   webSocketMessage(ws: WebSocketLike, message: unknown): void {
-    if (typeof message !== "string") return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(message);
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    const msg = parsed as Record<string, unknown>;
+    if (!(message instanceof ArrayBuffer) && !ArrayBuffer.isView(message)) return;
+    const bytes = toBytes(message as ArrayBuffer | ArrayBufferView);
+    if (bytes.byteLength < 1) return;
 
     const meta = this.getMeta(ws);
     if (!meta) return;
@@ -205,14 +222,17 @@ export class HoaRoom {
       return;
     }
 
+    const op = bytes[0]!;
     if (meta.role === "controller") {
-      if (msg.t === "ping") {
-        safeSend(ws, JSON.stringify({ t: "pong", ts: msg.ts }));
+      if (op === OP_PING && bytes.byteLength >= PING_PACKET_BYTES) {
+        // Echo timestamp bytes verbatim with OP_PONG (zero decode/encode).
+        SCRATCH_PONG[0] = OP_PONG;
+        SCRATCH_PONG.set(bytes.subarray(1, PING_PACKET_BYTES), 1);
+        safeSend(ws, SCRATCH_PONG);
         return;
       }
-      // Message was already validated as a JSON object; splice it directly into
-      // the __from envelope instead of re-stringifying msg.
-      const payload = `{"t":"__from","id":${JSON.stringify(meta.id)},"data":${message}}`;
+      // Splice raw binary payload directly into OP_RELAY_FROM envelope.
+      const payload = encodeRelayFrom(meta.id, bytes);
       for (const sock of this.ctx.getWebSockets()) {
         const other = this.getMeta(sock);
         if (other && other.role === "screen" && sock.readyState === WS_OPEN) {
@@ -222,18 +242,31 @@ export class HoaRoom {
       return;
     }
 
-    if (msg.t !== "__to" || typeof msg.to !== "string") return;
-    if (!msg.data || typeof msg.data !== "object") return;
-    const data = JSON.stringify(msg.data);
-    const targetAll = msg.to === "*";
-    for (const sock of this.ctx.getWebSockets()) {
-      const other = this.getMeta(sock);
-      if (!other || other.role !== "controller" || sock.readyState !== WS_OPEN) continue;
-      if (targetAll) {
-        safeSend(sock, data);
-      } else if (other.id === msg.to) {
-        safeSend(sock, data);
-        break;
+    // Host -> controllers: relay raw binary slice with zero decoding.
+    if (op === OP_RELAY_ALL) {
+      const inner = bytes.subarray(1);
+      if (inner.byteLength === 0) return;
+      for (const sock of this.ctx.getWebSockets()) {
+        const other = this.getMeta(sock);
+        if (other && other.role === "controller" && sock.readyState === WS_OPEN) {
+          safeSend(sock, inner);
+        }
+      }
+      return;
+    }
+    if (op === OP_RELAY_TO && bytes.byteLength >= 2) {
+      const idLen = bytes[1]!;
+      if (bytes.byteLength < 2 + idLen) return;
+      const targetId = utf8Dec.decode(bytes.subarray(2, 2 + idLen));
+      const inner = bytes.subarray(2 + idLen);
+      if (inner.byteLength === 0) return;
+      for (const sock of this.ctx.getWebSockets()) {
+        const other = this.getMeta(sock);
+        if (!other || other.role !== "controller" || sock.readyState !== WS_OPEN) continue;
+        if (other.id === targetId) {
+          safeSend(sock, inner);
+          break;
+        }
       }
     }
   }
@@ -255,7 +288,7 @@ export class HoaRoom {
     this.closedIds.add(meta.id);
 
     if (meta.role === "controller") {
-      const payload = JSON.stringify({ t: "__peer_leave", id: meta.id });
+      const payload = encodePeerEvent(OP_PEER_LEAVE, meta.id);
       for (const sock of this.ctx.getWebSockets()) {
         const other = this.getMeta(sock);
         if (other && other.role === "screen" && sock.readyState === WS_OPEN) {
@@ -270,12 +303,14 @@ export class HoaRoom {
       return other?.role === "screen" && other.id !== meta.id && sock.readyState === WS_OPEN;
     });
     if (otherScreenOpen) return;
-    const payload = '{"t":"__host_offline"}';
     for (const sock of this.ctx.getWebSockets()) {
       const other = this.getMeta(sock);
       if (other && other.role === "controller" && sock.readyState === WS_OPEN) {
-        safeSend(sock, payload);
+        safeSend(sock, FRAME_HOST_OFFLINE);
       }
     }
   }
 }
+
+// Re-export opcode so callers/tests have a single reference if needed.
+export { OP_RELAY_FROM };
