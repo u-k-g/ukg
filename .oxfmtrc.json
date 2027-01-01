@@ -29,6 +29,7 @@
     "apps/uniden-r/target/**",
     "apps/uniden-r/worker/gen/**",
     "apps/uniden-r/bridge/dist/**",
-    "apps/uniden-r/.blood/**"
+    "apps/uniden-r/.blood/**",
+    "apps/hoa/**"
   ]
 }
