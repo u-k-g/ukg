@@ -1,0 +1,358 @@
+namespace uniden.fw
+
+// Firmware parse error codes, matching parse_firmware_slice in uniden-core Rust.
+pub const FW_ERR_TOO_SHORT: i32 = -1
+pub const FW_ERR_SOUND_HEADER: i32 = -2
+pub const FW_ERR_LEGACY_OVERRUN: i32 = -3
+pub const FW_ERR_LEGACY_MAGIC: i32 = -4
+pub const FW_ERR_TLV: i32 = -5
+pub const FW_ERR_NO_ENTRIES: i32 = -6
+
+@derive(Eq)
+pub struct FirmwareBlock {
+    pub offset: u32
+    pub length: u32
+    pub kind: u32
+    pub label: str
+    pub model_id: u32
+    pub version: u32
+    pub extra: u32
+}
+
+/// Neutral labels from wasm.ts FW_KIND_LABEL; unknown kinds are "Block N".
+pub fn kind_label(kind: u32) -> str {
+    match kind {
+        1u32 => "UI Firmware",
+        2u32 => "DSP Firmware",
+        3u32 => "GPS Firmware",
+        4u32 => "Sound DB",
+        5u32 => "GPS DB (Legacy)",
+        6u32 => "GPS DB (AES)",
+        7u32 => "BLE Firmware",
+        8u32 => "UI Firmware (ST)",
+        9u32 => "DSP Firmware (ST)",
+        10u32 => "GPS Firmware (ST)",
+        11u32 => "Sound DB (ST)",
+        12u32 => "Sound DB (SU)",
+        13u32 => "UI Firmware (N2)",
+        14u32 => "DSP Firmware (N2)",
+        15u32 => "GPS Firmware (N2)",
+        16u32 => "DSP Firmware (N3)",
+        17u32 => "GPS Firmware (N3)",
+        18u32 => "GPS Extended (NMGF)",
+        _ => "Block ${kind}",
+    }
+}
+
+priv fn align_up(len: u64, align: u64) -> u64 {
+    if len == 0u64 {
+        0u64
+    } else {
+        ((len + align - 1u64) / align) * align
+    }
+}
+
+priv fn extract_sound_db_version(data: [u8], end: u64) -> u32 {
+    if end < 12u64 {
+        return 0u32
+    }
+    let tail = Vec.with_capacity<u8>(12u64)
+    tail.push_bytes(data[end - 12u64..end])
+    old_model_decode_slice(0xE1u8, mut tail, 0, 12u64)
+    read_u16_le(tail, 0u64).to_u32() & 0x3FFu32
+}
+
+priv fn tag_kind_at(data: [u8], off: u64) -> u32 {
+    if ascii_at(data, off, "GPSD") { return KIND_GPSDB_LEGACY }
+    if ascii_at(data, off, "GASD") { return KIND_GPSDB_AES }
+    if ascii_at(data, off, "BLES") { return KIND_BLE }
+    if ascii_at(data, off, "STUI") { return KIND_ST_UI }
+    if ascii_at(data, off, "STDS") { return KIND_ST_DSP }
+    if ascii_at(data, off, "STGP") { return KIND_ST_GPS }
+    if ascii_at(data, off, "STSD") { return KIND_ST_SOUND }
+    if ascii_at(data, off, "SUSD") { return KIND_SU_SOUND }
+    if ascii_at(data, off, "N2UI") { return KIND_N2_UI }
+    if ascii_at(data, off, "N2DS") { return KIND_N2_DSP }
+    if ascii_at(data, off, "N2GP") { return KIND_N2_GPS }
+    if ascii_at(data, off, "N3DS") { return KIND_N3_DSP }
+    if ascii_at(data, off, "N3GP") { return KIND_N3_GPS }
+    if ascii_at(data, off, "NMGF") { return KIND_NMGF }
+    0u32
+}
+
+priv fn tag_magic(kind: u32) -> str {
+    if kind == KIND_GPSDB_LEGACY { return "DRSWGDB" }
+    if kind == KIND_GPSDB_AES { return "DRSWGAE" }
+    if kind == KIND_BLE { return "DRSWBLE" }
+    if kind == KIND_ST_UI { return "DRSWSTU" }
+    if kind == KIND_ST_DSP { return "DRSWSTD" }
+    if kind == KIND_ST_GPS { return "DRSWSTG" }
+    if kind == KIND_ST_SOUND { return "DRSWSTS" }
+    if kind == KIND_SU_SOUND { return "DRSWSUS" }
+    if kind == KIND_N2_UI { return "DRSWN2U" }
+    if kind == KIND_N2_DSP { return "DRSWN2D" }
+    if kind == KIND_N2_GPS { return "DRSWN2G" }
+    if kind == KIND_N3_DSP { return "DRSWN3D" }
+    if kind == KIND_N3_GPS { return "DRSWN3G" }
+    if kind == KIND_NMGF { return "DRSWNMG" }
+    ""
+}
+
+priv fn tag_align(kind: u32) -> u64 {
+    if kind == KIND_BLE || kind == KIND_ST_SOUND || kind == KIND_SU_SOUND {
+        1024u64
+    } else if kind == KIND_ST_UI
+        || kind == KIND_ST_DSP
+        || kind == KIND_ST_GPS
+        || kind == KIND_N2_UI
+        || kind == KIND_N2_DSP
+        || kind == KIND_N2_GPS
+        || kind == KIND_N3_DSP
+        || kind == KIND_N3_GPS
+    {
+        512u64
+    } else {
+        1u64
+    }
+}
+
+/// Parses a Uniden firmware/IPDB .bin container. Error codes match Rust:
+/// -1 too short, -2 sound header overrun, -3 legacy overrun, -4 legacy magic,
+/// -5 malformed/overrun TLV, -6 no entries parsed.
+pub fn parse_firmware_bin(data: [u8]) -> Result<Vec<FirmwareBlock>, i32> {
+    let n = data.len()
+    if n < 12u64 {
+        return .Err(FW_ERR_TOO_SHORT)
+    }
+
+    // 1. Standalone GPS DB footer: last 12 bytes are POI u32, YYYYMMDD u32, tag.
+    let footer_off = n - 4u64
+    let standalone_kind = if ascii_at(data, footer_off, "LRDB")
+        || ascii_at(data, footer_off, "DFDB")
+        || ascii_at(data, footer_off, "IRDB")
+    {
+        KIND_GPSDB_LEGACY
+    } else if ascii_at(data, footer_off, "AEUS")
+        || ascii_at(data, footer_off, "AENZ")
+        || ascii_at(data, footer_off, "AEIL")
+        || ascii_at(data, footer_off, "AEEU")
+    {
+        KIND_GPSDB_AES
+    } else {
+        0u32
+    }
+
+    if standalone_kind != 0u32 {
+        let tail = n - 12u64
+        let poi = read_u32_le(data, tail)
+        let ver = read_u32_le(data, tail + 4u64)
+        let model_id = if ascii_at(data, footer_off, "AEEU") {
+            0xECu32
+        } else if ascii_at(data, footer_off, "AEIL") || ascii_at(data, footer_off, "IRDB") {
+            0xEDu32
+        } else if ascii_at(data, footer_off, "AEUS") || ascii_at(data, footer_off, "LRDB") {
+            0xEEu32
+        } else if ascii_at(data, footer_off, "AENZ") || ascii_at(data, footer_off, "DFDB") {
+            0xEFu32
+        } else {
+            0u32
+        }
+        let entries = Vec.with_capacity<FirmwareBlock>(1u64)
+        entries.push(FirmwareBlock {
+            offset: 0u32,
+            length: (n - 12u64).to_u32(),
+            kind: standalone_kind,
+            label: kind_label(standalone_kind),
+            model_id: model_id,
+            version: ver,
+            extra: poi,
+        })
+        return .Ok(entries)
+    }
+
+    // 2. Combined firmware container: 12-byte legacy header.
+    let ui_len = read_u24_le(data, 0u64).to_u64()
+    let has_sound_hdr = data[3u64]
+    let dsp_len = read_u32_le(data, 4u64).to_u64()
+    let gps_len = read_u32_le(data, 8u64).to_u64()
+
+    let pos = 12u64
+    let sound_len = 0u64
+    if has_sound_hdr == 1u8 {
+        if pos + 12u64 > n {
+            return .Err(FW_ERR_SOUND_HEADER)
+        }
+        sound_len = read_u32_le(data, pos + 8u64).to_u64()
+        pos += 12u64
+    }
+
+    let entries = Vec.with_capacity<FirmwareBlock>(8u64)
+
+    // Legacy UI/DSP/GPS blocks: 512-byte padded + 2B packed version + 7B magic.
+    // Legacy SoundDB: 1024-byte aligned + 7B "DRSWSDB" with version in prior 12B tail.
+    let raw_lens = [ui_len, dsp_len, gps_len, sound_len]
+    let kinds = [KIND_UI_LEGACY, KIND_DSP_LEGACY, KIND_GPS_LEGACY, KIND_SOUND_LEGACY]
+    let aligns = [512u64, 512u64, 512u64, 1024u64]
+    let has_vers = [true, true, true, false]
+
+    for bi in 0..4u64 {
+        let raw_len = raw_lens[bi]
+        if raw_len == 0u64 {
+            continue
+        }
+        let kind = kinds[bi]
+        let align = aligns[bi]
+        let has_ver = has_vers[bi]
+        let magic = if bi == 0u64 {
+            "DRSWMAI"
+        } else if bi == 1u64 {
+            "DRSWDSP"
+        } else if bi == 2u64 {
+            "DRSWSUB"
+        } else {
+            "DRSWSDB"
+        }
+        let padded_len = align_up(raw_len, align)
+        let trailer_len = if has_ver { 9u64 } else { 7u64 }
+        if pos + padded_len + trailer_len > n {
+            return .Err(FW_ERR_LEGACY_OVERRUN)
+        }
+        let trailer = pos + padded_len
+        let magic_off = if has_ver { trailer + 2u64 } else { trailer }
+        if !ascii_at(data, magic_off, magic) {
+            return .Err(FW_ERR_LEGACY_MAGIC)
+        }
+        let model_id = 0u32
+        let version = 0u32
+        if has_ver {
+            let packed = read_u16_le(data, trailer).to_u32()
+            model_id = (packed >> 10u32) & 0x3Fu32
+            version = packed & 0x3FFu32
+        } else {
+            version = extract_sound_db_version(data, trailer)
+        }
+        entries.push(FirmwareBlock {
+            offset: pos.to_u32(),
+            length: padded_len.to_u32(),
+            kind: kind,
+            label: kind_label(kind),
+            model_id: model_id,
+            version: version,
+            extra: 0u32,
+        })
+        pos = trailer + trailer_len
+    }
+
+    // 3. Extended TLV blocks until EOF or an unknown tag.
+    while pos + 12u64 <= n {
+        let base_kind = tag_kind_at(data, pos)
+        if base_kind == 0u32 {
+            break
+        }
+        let magic = tag_magic(base_kind)
+        let align = tag_align(base_kind)
+        let hdr_or_meta = read_u32_le(data, pos + 4u64)
+        let raw_len = read_u32_le(data, pos + 8u64).to_u64()
+        pos += 12u64
+
+        // NMGF is a 12-byte metadata trailer with no payload bytes.
+        if base_kind == KIND_NMGF {
+            continue
+        }
+
+        let padded_len = align_up(raw_len, align)
+        if pos + padded_len + 7u64 > n {
+            return .Err(FW_ERR_TLV)
+        }
+        let end = pos + padded_len
+        let has_ver_u16 = false
+        let trailer_len = 7u64
+        if end + 9u64 <= n && ascii_at(data, end + 2u64, magic) {
+            has_ver_u16 = true
+            trailer_len = 9u64
+        } else if ascii_at(data, end, magic) {
+            has_ver_u16 = false
+            trailer_len = 7u64
+        } else {
+            return .Err(FW_ERR_TLV)
+        }
+
+        if base_kind == KIND_GPSDB_LEGACY || base_kind == KIND_GPSDB_AES {
+            let kind = base_kind
+            let payload_len = padded_len
+            let ver = 0u32
+            let poi = hdr_or_meta
+            let model_id = 0u32
+            if padded_len >= 12u64 {
+                let foot = end - 12u64
+                let ftag_off = foot + 8u64
+                poi = read_u32_le(data, foot)
+                ver = read_u32_le(data, foot + 4u64)
+                payload_len = padded_len - 12u64
+                if ascii_at(data, ftag_off, "AEUS") {
+                    kind = KIND_GPSDB_AES
+                    model_id = 0xEEu32
+                } else if ascii_at(data, ftag_off, "AENZ") {
+                    kind = KIND_GPSDB_AES
+                    model_id = 0xEFu32
+                } else if ascii_at(data, ftag_off, "AEIL") {
+                    kind = KIND_GPSDB_AES
+                    model_id = 0xEDu32
+                } else if ascii_at(data, ftag_off, "AEEU") {
+                    kind = KIND_GPSDB_AES
+                    model_id = 0xECu32
+                } else if ascii_at(data, ftag_off, "LRDB")
+                    || ascii_at(data, ftag_off, "DFDB")
+                    || ascii_at(data, ftag_off, "IRDB")
+                {
+                    kind = KIND_GPSDB_LEGACY
+                }
+            }
+            entries.push(FirmwareBlock {
+                offset: pos.to_u32(),
+                length: payload_len.to_u32(),
+                kind: kind,
+                label: kind_label(kind),
+                model_id: model_id,
+                version: ver,
+                extra: poi,
+            })
+            pos = end + trailer_len
+            continue
+        }
+
+        let model_id = 0u32
+        let version = 0u32
+        if has_ver_u16 {
+            let packed = read_u16_le(data, end).to_u32()
+            model_id = (packed >> 10u32) & 0x3Fu32
+            version = packed & 0x3FFu32
+        } else if base_kind == KIND_ST_SOUND || base_kind == KIND_SU_SOUND {
+            model_id = 0u32
+            version = extract_sound_db_version(data, end)
+        } else {
+            let v = if padded_len >= 2u64 {
+                read_u16_le(data, end - 2u64).to_u32() & 0x3FFu32
+            } else {
+                0u32
+            }
+            model_id = 0u32
+            version = v
+        }
+        entries.push(FirmwareBlock {
+            offset: pos.to_u32(),
+            length: padded_len.to_u32(),
+            kind: base_kind,
+            label: kind_label(base_kind),
+            model_id: model_id,
+            version: version,
+            extra: hdr_or_meta,
+        })
+        pos = end + trailer_len
+    }
+
+    if entries.is_empty() {
+        return .Err(FW_ERR_NO_ENTRIES)
+    }
+    .Ok(entries)
+}

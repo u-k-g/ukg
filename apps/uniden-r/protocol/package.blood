@@ -1,0 +1,11 @@
+/// Detector protocol state machines (pure Blood, transport-agnostic).
+Package {
+    name: "uniden.protocol"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "uniden.core" }
+        Dep { name: "uniden.fw" }
+    ]
+}

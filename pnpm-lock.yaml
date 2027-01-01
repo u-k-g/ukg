@@ -40,22 +40,6 @@ importers:
         specifier: 2.11.14
         version: 2.11.14(solid-js@1.9.17)(supports-color@10.2.2)(vite@8.3.5(@types/node@24.10.0)(esbuild@0.28.2)(yaml@2.9.1))
 
-  apps/uniden-r:
-    dependencies:
-      solid-js:
-        specifier: 1.9.17
-        version: 1.9.17
-    devDependencies:
-      '@types/w3c-web-usb':
-        specifier: 1.0.14
-        version: 1.0.14
-      vite:
-        specifier: 8.3.5
-        version: 8.3.5(@types/node@24.10.0)(esbuild@0.28.2)(yaml@2.9.1)
-      vite-plugin-solid:
-        specifier: 2.11.14
-        version: 2.11.14(solid-js@1.9.17)(supports-color@10.2.2)(vite@8.3.5(@types/node@24.10.0)(esbuild@0.28.2)(yaml@2.9.1))
-
 packages:
 
   '@aws-sdk/core@3.978.5':

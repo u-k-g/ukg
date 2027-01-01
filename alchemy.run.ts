@@ -81,8 +81,8 @@ console.log(`Deployed uBlock Origin filters: ${uboFilters.url}`);
 
 const unidenR = await Website("uniden-r", {
   name: "ukg-uniden-r",
-  build: "node apps/uniden-r/build.cjs",
-  entrypoint: "./apps/uniden-r/worker/index.ts",
+  build: "bun run --cwd apps/uniden-r build",
+  entrypoint: "./apps/uniden-r/worker/entry.ts",
   assets: {
     directory: "./apps/uniden-r/dist",
     html_handling: "auto-trailing-slash",

@@ -1,0 +1,142 @@
+/// Device and browser-bridge boundary for the Uniden R Series app.
+///
+/// Everything that touches WebUSB, Web Serial, browser timezone detection, or
+/// the detector protocol lives here. The protocol state machine is still being
+/// ported to `uniden.protocol`; the clear TODO wrappers at the bottom of this
+/// file are the single place to replace when it is available.
+namespace uniden.app
+
+@derive(Copy, Eq, Show)
+pub enum ConnectMode {
+    WebUsb
+    WebSerial
+}
+
+pub fn ConnectMode.bridge_kind(m: ConnectMode) -> u8 {
+    match m {
+        .WebUsb => 0u8,
+        .WebSerial => 1u8,
+    }
+}
+
+pub fn ConnectMode.as_str(m: ConnectMode) -> str {
+    match m {
+        .WebUsb => "webusb",
+        .WebSerial => "webserial",
+    }
+}
+
+pub fn ConnectMode.display_name(m: ConnectMode) -> str {
+    match m {
+        .WebUsb => "WebUSB",
+        .WebSerial => "Web Serial",
+    }
+}
+
+@derive(Eq, Show)
+pub struct ProbeInfo {
+    pub has_web_usb: bool
+    pub has_web_serial: bool
+}
+
+@derive(Eq, Show)
+pub struct BrowserTimezone {
+    pub gmt: i32
+    pub dst_on: bool
+    pub label: str
+}
+
+@derive(Eq, Show)
+pub struct DeviceInfo {
+    pub model_id: u32 = 0u32
+    pub model_name: str = ""
+    pub fw_slug: str = ""
+    pub supports_bt: bool = false
+    pub supports_wifi: bool = false
+    pub old_gps_db_key: u32 = 0u32
+    pub version_ui: i32 = 0i32
+    pub version_dsp: Option<i32> = .None
+    pub version_gps: Option<i32> = .None
+    pub version_sound: Option<i32> = .None
+    pub voice_ic: Option<str> = .None
+    pub version_gps_db: Option<i32> = .None
+    pub version_ble: Option<i32> = .None
+}
+
+@derive(Eq, Show)
+pub struct FlashProgressInfo {
+    pub stage: str
+    pub current_block: u32
+    pub total_blocks: u32
+    pub percent: u32
+}
+
+@derive(Eq, Show)
+pub struct PickInfo {
+    pub is_usb_c: bool
+    pub label: str
+}
+
+pub const BRIDGE_REPLY_PICK: str = "device-pick"
+pub const BRIDGE_REPLY_PROBE: str = "device-probe"
+pub const BRIDGE_REPLY_TIMEZONE: str = "device-timezone"
+
+// ── Bridge calls implemented by bridge/bridge.ts ─────────────────────────────
+
+/// `Subs.bridge_reply` receives host events on the scoped key form
+/// `"<len>:<key>"` (the framework expects that prefix even at root scope),
+/// while the host bridge echoes the reply key verbatim. Encode it here once.
+pub fn bridge_reply_wire_key(key: str) -> str {
+    "${key.len()}:${key}"
+}
+
+pub fn request_probe<M>(mut c: web.Cmds<M>, reply_key: str) {
+    let payload: Vec<u8> = []
+    c.bridge_call("device.probe", bridge_reply_wire_key(reply_key), move payload)
+}
+
+pub fn decode_probe(data: [u8]) -> Result<ProbeInfo, str> {
+    if data.len() < 2u64 {
+        return .Err("Invalid device.probe reply".clone())
+    }
+    .Ok(ProbeInfo {
+        has_web_usb: data[0u64] != 0u8,
+        has_web_serial: data[1u64] != 0u8,
+    })
+}
+
+pub fn request_timezone<M>(mut c: web.Cmds<M>, reply_key: str) {
+    let payload: Vec<u8> = []
+    c.bridge_call("intl.timezone", bridge_reply_wire_key(reply_key), move payload)
+}
+
+pub fn decode_timezone(data: [u8]) -> Result<BrowserTimezone, str> {
+    if data.len() < 2u64 {
+        return .Err("Invalid intl.timezone reply".clone())
+    }
+    let raw = data[0u64].to_i32()
+    let gmt = if raw >= 128i32 { raw - 256i32 } else { raw }
+    let dst_on = data[1u64] != 0u8
+    let label = std.text.from_utf8_lossy(data[2u64..data.len()])
+    .Ok(BrowserTimezone { gmt, dst_on, label })
+}
+
+pub fn request_pick<M>(mut c: web.Cmds<M>, mode: ConnectMode, reply_key: str) {
+    let payload: Vec<u8> = [mode.bridge_kind()]
+    c.bridge_call("device.pick", bridge_reply_wire_key(reply_key), move payload)
+}
+
+pub fn decode_pick(data: [u8]) -> Result<PickInfo, str> {
+    if data.is_empty() {
+        return .Err("Invalid device.pick reply".clone())
+    }
+    .Ok(PickInfo {
+        is_usb_c: data[0u64] != 0u8,
+        label: std.text.from_utf8_lossy(data[1u64..data.len()]),
+    })
+}
+
+pub fn close_device<M>(mut c: web.Cmds<M>) {
+    let payload: Vec<u8> = []
+    c.bridge_fire("device.close", move payload)
+}

@@ -1,0 +1,594 @@
+/// Async device operation driver: connects the pure uniden.protocol state
+/// machines to the browser bridge and timers through the island message loop.
+namespace uniden.app
+
+@derive(Eq, Show)
+pub enum ProtoPhase {
+    Idle
+    ConnectEnter { label: str, mode: ConnectMode }
+    ConnectReadInfo
+    ConnectReadSettings
+    FlashBlock { block_index: u64 }
+    FlashRefreshInfo
+    LoadSettings
+    SaveSettings { nv: Vec<u8> }
+    ReadWifi
+    SaveWifi
+}
+
+fn le_u32(v: u32) -> Vec<u8> {
+    [
+        (v & 0xffu32).to_u8(),
+        ((v >> 8u32) & 0xffu32).to_u8(),
+        ((v >> 16u32) & 0xffu32).to_u8(),
+        ((v >> 24u32) & 0xffu32).to_u8(),
+    ]
+}
+
+fn le_u32_pair(a: u32, b: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push((a & 0xffu32).to_u8())
+    out.push(((a >> 8u32) & 0xffu32).to_u8())
+    out.push(((a >> 16u32) & 0xffu32).to_u8())
+    out.push(((a >> 24u32) & 0xffu32).to_u8())
+    out.push((b & 0xffu32).to_u8())
+    out.push(((b >> 8u32) & 0xffu32).to_u8())
+    out.push(((b >> 16u32) & 0xffu32).to_u8())
+    out.push(((b >> 24u32) & 0xffu32).to_u8())
+    out
+}
+
+pub fn proto_to_app_info(p: uniden.protocol.DeviceInfo) -> DeviceInfo {
+    let voice: Option<str> = match p.voice_ic {
+        .None => .None,
+        .Some(v) => .Some(match v {
+            .Nu => "Nu".clone(),
+            .La1 => "La1".clone(),
+            .La2 => "La2".clone(),
+        }),
+    }
+    DeviceInfo {
+        model_id: p.model_id,
+        model_name: p.model_name.clone(),
+        fw_slug: p.fw_slug.clone(),
+        supports_bt: p.supports_bt,
+        supports_wifi: p.supports_wifi,
+        old_gps_db_key: p.old_gps_db_key,
+        version_ui: p.version_ui.to_i32(),
+        version_dsp: match p.version_dsp { .Some(v) => .Some(v.to_i32()), .None => .None },
+        version_gps: match p.version_gps { .Some(v) => .Some(v.to_i32()), .None => .None },
+        version_sound: match p.version_sound { .Some(v) => .Some(v.to_i32()), .None => .None },
+        voice_ic: voice,
+        version_gps_db: match p.version_gps_db { .Some(v) => .Some(v.to_i32()), .None => .None },
+        version_ble: match p.version_ble { .Some(v) => .Some(v.to_i32()), .None => .None },
+    }
+}
+
+fn app_to_proto_info(a: DeviceInfo) -> uniden.protocol.DeviceInfo {
+    let voice: Option<uniden.protocol.VoiceIc> = match a.voice_ic {
+        .None => .None,
+        .Some(v) => .Some(if v == "La1" {
+            uniden.protocol.VoiceIc.La1
+        } else if v == "La2" {
+            uniden.protocol.VoiceIc.La2
+        } else {
+            uniden.protocol.VoiceIc.Nu
+        }),
+    }
+    uniden.protocol.DeviceInfo {
+        model_id: a.model_id,
+        model_name: a.model_name.clone(),
+        fw_slug: a.fw_slug.clone(),
+        supports_bt: a.supports_bt,
+        supports_wifi: a.supports_wifi,
+        old_gps_db_key: a.old_gps_db_key,
+        version_ui: a.version_ui.to_u32(),
+        version_dsp: match a.version_dsp { .Some(v) => .Some(v.to_u32()), .None => .None },
+        version_gps: match a.version_gps { .Some(v) => .Some(v.to_u32()), .None => .None },
+        version_sound: match a.version_sound { .Some(v) => .Some(v.to_u32()), .None => .None },
+        voice_ic: voice,
+        version_gps_db: match a.version_gps_db { .Some(v) => .Some(v.to_u32()), .None => .None },
+        version_ble: match a.version_ble { .Some(v) => .Some(v.to_u32()), .None => .None },
+    }
+}
+
+fn apply_effects(mut s: State, move effects: Vec<uniden.protocol.Effect>) {
+    for e in move effects {
+        match e {
+            .Log(text) => log_message(mut s, text),
+            .DeviceInfo(info) => {
+                s.device_info = .Some(proto_to_app_info(info))
+                sync_current_pacing(mut s)
+            }
+            .FlashProgress(p) => {
+                s.flash_progress = .Some(FlashProgressInfo {
+                    stage: p.stage.clone(),
+                    current_block: p.current_block,
+                    total_blocks: p.total_blocks,
+                    percent: p.percent,
+                })
+            }
+            .Status(text) => s.status_msg = text,
+        }
+    }
+}
+
+fn dispatch_action(mut s: State, mut c: web.Cmds<Msg>, move action: uniden.protocol.Action) {
+    s.proto_req_seq += 1u64
+    let raw_key = "proto-${s.proto_req_seq}"
+    match action {
+        .Sleep { ms } => {
+            s.proto_wait_kind = 2u8
+            s.proto_wait_key = "proto-sleep".clone()
+            s.proto_wait_gen = s.proto_req_seq
+            s.proto_sleep_ms = ms
+        }
+        .Open { baud } => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            c.bridge_call("device.open", bridge_reply_wire_key(raw_key), le_u32(baud))
+        }
+        .SetBaud { baud } => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            c.bridge_call("device.set_baud", bridge_reply_wire_key(raw_key), le_u32(baud))
+        }
+        .Write { bytes } => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            c.bridge_call("device.write", bridge_reply_wire_key(raw_key), move bytes)
+        }
+        .ReadExact { len, timeout_ms } => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            c.bridge_call("device.read_exact", bridge_reply_wire_key(raw_key), le_u32_pair(len, timeout_ms))
+        }
+        .Flush => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            let empty: Vec<u8> = []
+            c.bridge_call("device.flush", bridge_reply_wire_key(raw_key), move empty)
+        }
+        .Drain => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            let empty: Vec<u8> = []
+            c.bridge_call("device.drain", bridge_reply_wire_key(raw_key), move empty)
+        }
+        .Close => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            let empty: Vec<u8> = []
+            c.bridge_call("device.close", bridge_reply_wire_key(raw_key), move empty)
+        }
+    }
+}
+
+fn finish_connect_after_settings(mut s: State, mut c: web.Cmds<Msg>) {
+    let info = match s.device_info {
+        .Some(d) => d,
+        .None => {
+            s.busy = false
+            return
+        }
+    }
+    let upper = std.text.ascii_upper_str(info.fw_slug)
+    if !upper.is_empty() && is_download_slug(upper) {
+        s.fw_slug = upper.clone()
+        c.storage_set(MODEL_STORAGE_KEY, upper)
+        s.status_msg = "Connected to Uniden ${info.model_name}. Fetching latest ${upper} release..."
+        launch_fetch_meta(mut s, mut c, upper, .Connect)
+    } else {
+        s.status_msg = "Connected to Uniden ${info.model_name}."
+        s.busy = false
+        s.pending = .None
+    }
+}
+
+fn apply_connected_info_step(mut s: State, mut c: web.Cmds<Msg>, info: DeviceInfo) -> Option<uniden.protocol.Step> {
+    s.device_info = .Some(info.clone())
+    sync_current_pacing(mut s)
+    if !info.supports_wifi && s.main_tab is .Wifi {
+        s.main_tab = .Update
+    }
+    let matched = uniden.schema_for_device(info.model_id, info.version_ui)
+    let unsupported_now = unsupported_message(matched, info.model_name)
+    match matched {
+        .Ok(sc) => {
+            s.settings_unsupported = .None
+            let matched_name = sc.name.clone()
+            log_message(mut s, "Matched schema ${matched_name} (${sc.nv_len}B).")
+            s.schema_name = sc.name.clone()
+            s.schema = sc
+            s.presets = uniden.presets_for_schema(s.schema_name)
+            let defaults = uniden.create_default_values(s.schema)
+            s.settings_values = apply_loaded_timezone(s, s.schema, defaults)
+            let step = uniden.protocol.start_read_user_settings(s.proto_protocol)
+            .Some(step)
+        }
+        .OldFirmware(_) => {
+            s.settings_unsupported = .Some(unsupported_now.clone())
+            log_message(mut s, unsupported_now)
+            finish_connect_after_settings(mut s, mut c)
+            .None
+        }
+        .UnknownModel => {
+            s.settings_unsupported = .Some(unsupported_now.clone())
+            log_message(mut s, unsupported_now)
+            finish_connect_after_settings(mut s, mut c)
+            .None
+        }
+    }
+}
+
+fn next_selected_block(s: State, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.fw_blocks.len() {
+        if i < s.selected_blocks.len() && s.selected_blocks[i] {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn make_flash_step(mut s: State, idx: u64) -> Option<uniden.protocol.Step> {
+    let blk = s.fw_blocks[idx].clone()
+    let label = blk.label.clone()
+    log_message(mut s, "Flashing ${label} (${group_thousands(blk.length.to_u64())} bytes)...")
+    let full_bin = match s.fw_bin_bytes {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    let info = match s.device_info {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    let step = uniden.protocol.start_flash_firmware_block(
+        s.proto_protocol,
+        full_bin.view_of(),
+        blk,
+        app_to_proto_info(info),
+    )
+    .Some(step)
+}
+
+fn handle_phase_result(
+    mut s: State,
+    mut c: web.Cmds<Msg>,
+    move phase: ProtoPhase,
+    res: Result<uniden.protocol.OpResult, str>,
+) -> Option<(ProtoPhase, uniden.protocol.Step)> {
+    match phase {
+        .ConnectEnter { label, mode } => {
+            match res {
+                .Err(msg) => {
+                    close_device(mut c)
+                    s.device_active = false
+                    if mode is .WebUsb && s.has_web_serial && msg.contains("could not claim interface") {
+                        s.connect_mode = .WebSerial
+                        c.storage_set(MODE_STORAGE_KEY, "webserial")
+                        fail_action(mut s, "OS serial driver owns this port. Switched Connect to Web Serial. Click Connect again.")
+                    } else {
+                        fail_action(mut s, msg)
+                    }
+                    .None
+                }
+                .Ok(_) => {
+                    c.storage_set(MODE_STORAGE_KEY, mode.as_str())
+                    s.connected_label = .Some(label)
+                    s.status_msg = "Reading detector versions...".clone()
+                    let step = uniden.protocol.start_read_device_info(s.proto_protocol)
+                    .Some((.ConnectReadInfo, step))
+                }
+            }
+        }
+        .ConnectReadInfo => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .DeviceInfo(proto_info) => {
+                            let info = proto_to_app_info(proto_info)
+                            match apply_connected_info_step(mut s, mut c, info) {
+                                .Some(step) => .Some((.ConnectReadSettings, step)),
+                                .None => .None,
+                            }
+                        }
+                        _ => {
+                            fail_action(mut s, "Unexpected protocol result".clone())
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .ConnectReadSettings => {
+            match res {
+                .Err(msg) => {
+                    log_message(mut s, "Could not auto-read user settings: ${msg}")
+                    finish_connect_after_settings(mut s, mut c)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .UserSettings(nv) => {
+                            let nv_len = nv.len()
+                            let decoded = uniden.decode_nv_to_settings(s.schema, nv.view_of())
+                            s.orig_nv_bytes = .Some(nv.clone())
+                            s.device_settings_values = .Some(decoded.clone())
+                            s.settings_values = apply_loaded_timezone(s, s.schema, decoded)
+                            s.selected_preset_id = "".clone()
+                            log_message(mut s, "Loaded ${nv_len} bytes of user settings.")
+                            finish_connect_after_settings(mut s, mut c)
+                            .None
+                        }
+                        _ => {
+                            finish_connect_after_settings(mut s, mut c)
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .LoadSettings => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .UserSettings(nv) => {
+                            let nv_len = nv.len()
+                            let decoded = uniden.decode_nv_to_settings(s.schema, nv.view_of())
+                            s.orig_nv_bytes = .Some(nv.clone())
+                            s.device_settings_values = .Some(decoded.clone())
+                            s.settings_values = decoded
+                            s.selected_preset_id = "".clone()
+                            s.status_msg = "Loaded ${nv_len} NV bytes from ${hero_model_name(s)}."
+                            s.busy = false
+                            .None
+                        }
+                        _ => {
+                            fail_action(mut s, "Unexpected protocol result".clone())
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .SaveSettings { nv } => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .WriteUserSettings => {
+                            let nv_len = nv.len()
+                            let written = uniden.decode_nv_to_settings(s.schema, nv.view_of())
+                            s.orig_nv_bytes = .Some(nv.clone())
+                            s.device_settings_values = .Some(written.clone())
+                            s.settings_values = written
+                            s.status_msg = "Wrote ${nv_len} NV bytes to ${hero_model_name(s)}."
+                            s.busy = false
+                            .None
+                        }
+                        _ => {
+                            fail_action(mut s, "Unexpected protocol result".clone())
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .ReadWifi => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .WifiInfo(info) => {
+                            s.wifi_current = info.clone()
+                            s.status_msg = "Read Wi-Fi info from detector.".clone()
+                            s.busy = false
+                            .None
+                        }
+                        _ => {
+                            fail_action(mut s, "Unexpected protocol result".clone())
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .SaveWifi => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(_) => {
+                    s.status_msg = "Saved Wi-Fi credentials to detector.".clone()
+                    s.busy = false
+                    .None
+                }
+            }
+        }
+        .FlashBlock { block_index } => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(_) => {
+                    if block_index < s.fw_blocks.len() {
+                        let label = s.fw_blocks[block_index].label.clone()
+                        log_message(mut s, "Finished ${label}.")
+                    }
+                    match next_selected_block(s, block_index + 1u64) {
+                        .Some(idx) => {
+                            match make_flash_step(mut s, idx) {
+                                .Some(step) => .Some((.FlashBlock { block_index: idx }, step)),
+                                .None => {
+                                    fail_action(mut s, "Firmware image is no longer loaded.".clone())
+                                    .None
+                                }
+                            }
+                        }
+                        .None => {
+                            s.flash_progress = .None
+                            s.status_msg = "Update complete. Re-reading versions...".clone()
+                            let step = uniden.protocol.start_read_device_info(s.proto_protocol)
+                            .Some((.FlashRefreshInfo, step))
+                        }
+                    }
+                }
+            }
+        }
+        .FlashRefreshInfo => {
+            match res {
+                .Err(msg) => {
+                    fail_action(mut s, msg)
+                    .None
+                }
+                .Ok(r) => {
+                    match r {
+                        .DeviceInfo(proto_info) => {
+                            let refreshed = proto_to_app_info(proto_info)
+                            s.device_info = .Some(refreshed.clone())
+                            sync_current_pacing(mut s)
+                            s.status_msg = "Update complete on Uniden ${refreshed.model_name}."
+                            s.busy = false
+                            .None
+                        }
+                        _ => {
+                            fail_action(mut s, "Unexpected protocol result".clone())
+                            .None
+                        }
+                    }
+                }
+            }
+        }
+        .Idle => .None,
+    }
+}
+
+pub fn drive_step(mut s: State, mut c: web.Cmds<Msg>, move phase: ProtoPhase, move step: uniden.protocol.Step) {
+    s.proto_phase = move phase
+    let uniden.protocol.Step { state, action, effects, result, protocol } = step
+    apply_effects(mut s, move effects)
+    s.proto_protocol = protocol
+    match action {
+        .Some(act) => {
+            s.proto_op = state
+            dispatch_action(mut s, mut c, move act)
+        }
+        .None => {
+            s.proto_op = .None
+            s.proto_wait_kind = 0u8
+            match result {
+                .Some(res) => {
+                    let phase = std.mem.replace(mut s.proto_phase, .Idle)
+                    match handle_phase_result(mut s, mut c, move phase, res) {
+                        .Some((next_phase, next_step)) => drive_step(mut s, mut c, move next_phase, move next_step),
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+pub fn start_connect_picked(mut s: State, mut c: web.Cmds<Msg>, label: str, mode: ConnectMode, is_usb_c: bool) {
+    s.proto_protocol = uniden.protocol.ProtocolState.new(is_usb_c, false)
+    let step = uniden.protocol.start_enter_download_mode(s.proto_protocol, 4000u32)
+    log_message(mut s, "Selected ${label}, waiting for detector handshake...")
+    drive_step(mut s, mut c, .ConnectEnter { label: label.clone(), mode }, move step)
+}
+
+pub fn start_load_settings_op(mut s: State, mut c: web.Cmds<Msg>) {
+    let step = uniden.protocol.start_read_user_settings(s.proto_protocol)
+    drive_step(mut s, mut c, .LoadSettings, move step)
+}
+
+pub fn start_save_settings_op(mut s: State, mut c: web.Cmds<Msg>, move nv: Vec<u8>) {
+    let step = uniden.protocol.start_write_user_settings(s.proto_protocol, nv.view_of())
+    drive_step(mut s, mut c, .SaveSettings { nv }, move step)
+}
+
+pub fn start_read_wifi_op(mut s: State, mut c: web.Cmds<Msg>) {
+    let step = uniden.protocol.start_read_wifi_info(s.proto_protocol)
+    drive_step(mut s, mut c, .ReadWifi, move step)
+}
+
+pub fn start_save_wifi_op(mut s: State, mut c: web.Cmds<Msg>, ssid: str, password: str) {
+    let step = uniden.protocol.start_write_wifi_info(s.proto_protocol, ssid, password)
+    drive_step(mut s, mut c, .SaveWifi, move step)
+}
+
+pub fn start_flash_selected_op(mut s: State, mut c: web.Cmds<Msg>) {
+    match next_selected_block(s, 0u64) {
+        .None => fail_action(mut s, "Select at least one firmware block to flash.".clone()),
+        .Some(idx) => {
+            match make_flash_step(mut s, idx) {
+                .Some(step) => drive_step(mut s, mut c, .FlashBlock { block_index: idx }, move step),
+                .None => fail_action(mut s, "Firmware image is no longer loaded.".clone()),
+            }
+        }
+    }
+}
+
+pub fn proto_reply(mut s: State, mut c: web.Cmds<Msg>, reply: web.BridgeReply) {
+    if s.proto_wait_kind != 1u8 { return }
+    s.proto_wait_kind = 0u8
+    let res: Result<Vec<u8>, str> = match reply {
+        .Ok { data } => .Ok(data.clone()),
+        .Err { message } => .Err(message.clone()),
+    }
+    resume_active(mut s, mut c, move res)
+}
+
+pub fn proto_timer(mut s: State, mut c: web.Cmds<Msg>, gen: u64) {
+    if s.proto_wait_kind != 2u8 || s.proto_wait_gen != gen { return }
+    s.proto_wait_kind = 0u8
+    let empty: Vec<u8> = []
+    resume_active(mut s, mut c, .Ok(move empty))
+}
+
+fn resume_active(mut s: State, mut c: web.Cmds<Msg>, move res: Result<Vec<u8>, str>) {
+    let op = std.mem.replace(mut s.proto_op, .None)
+    match op {
+        .Some(op_state) => {
+            let step = uniden.protocol.resume(move op_state, move res)
+            let phase = std.mem.replace(mut s.proto_phase, .Idle)
+            drive_step(mut s, mut c, move phase, move step)
+        }
+        .None => (),
+    }
+}
+
+pub fn reset_protocol_state(mut s: State) {
+    s.proto_protocol = uniden.protocol.ProtocolState.new(false, false)
+    s.proto_phase = .Idle
+    s.proto_op = .None
+    s.proto_wait_kind = 0u8
+    s.proto_wait_key = "".clone()
+    s.proto_wait_gen = 0u64
+    s.proto_sleep_ms = 0u32
+}

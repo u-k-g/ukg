@@ -1,0 +1,143 @@
+namespace uniden.fw
+
+@derive(Eq)
+pub struct ZipEntry {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+@derive(Eq)
+pub enum ZipError {
+    MissingEocd
+    InvalidCentralDirectory
+    InvalidLocalHeader
+    UnsupportedMethod { method: u16 }
+    NoBinFile
+    InflateFailed
+}
+
+/// User-facing messages matching src/zip.ts error text.
+pub fn zip_error_message(e: ZipError) -> str {
+    match e {
+        ZipError.MissingEocd => "Invalid ZIP archive (missing EOCD)",
+        ZipError.InvalidCentralDirectory => "Invalid ZIP central directory entry",
+        ZipError.InvalidLocalHeader => "Invalid ZIP local file header",
+        ZipError.UnsupportedMethod(m) => {
+            let s = "Unsupported ZIP compression method "
+            s.push_u64(m.to_u64())
+            s
+        },
+        ZipError.NoBinFile => "No .bin file found inside ZIP archive",
+        ZipError.InflateFailed => "Invalid ZIP deflate stream",
+    }
+}
+
+pub fn ZipError.message(e: ZipError) -> str {
+    zip_error_message(e)
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn ends_with_bin_ci(name: [u8]) -> bool {
+    let n = name.len()
+    if n < 4u64 {
+        return false
+    }
+    let c0 = ascii_lower(name[n - 4u64])
+    let c1 = ascii_lower(name[n - 3u64])
+    let c2 = ascii_lower(name[n - 2u64])
+    let c3 = ascii_lower(name[n - 1u64])
+    c0 == '.' && c1 == 'b' && c2 == 'i' && c3 == 'n'
+}
+
+/// Extracts the first .bin entry from a ZIP archive, skipping __MACOSX/ paths.
+/// Supports stored (method 0) and deflate-raw (method 8) entries.
+pub fn extract_bin_from_zip(data: [u8]) -> Result<ZipEntry, ZipError> {
+    let n = data.len()
+    if n < 22u64 {
+        return .Err(ZipError.MissingEocd)
+    }
+
+    // Locate End of Central Directory (0x06054b50) scanning backward.
+    let min_i = if n > 65557u64 { n - 65557u64 } else { 0u64 }
+    let i = n - 22u64
+    let eocd: i64 = -1i64
+    while true {
+        if read_u32_le(data, i) == 0x06054b50u32 {
+            eocd = i.to_i64()
+            break
+        }
+        if i == min_i {
+            break
+        }
+        i -= 1u64
+    }
+    if eocd < 0i64 {
+        return .Err(ZipError.MissingEocd)
+    }
+    let eocd_off = eocd.to_u64()
+    let entry_count = read_u16_le(data, eocd_off + 10u64).to_u64()
+    let cd_offset = read_u32_le(data, eocd_off + 16u64).to_u64()
+    let idx = 0u64
+    while idx < entry_count {
+        if cd_offset > n || n - cd_offset < 46u64 {
+            return .Err(ZipError.InvalidCentralDirectory)
+        }
+        if read_u32_le(data, cd_offset) != 0x02014b50u32 {
+            return .Err(ZipError.InvalidCentralDirectory)
+        }
+        let method = read_u16_le(data, cd_offset + 10u64)
+        let comp_size = read_u32_le(data, cd_offset + 20u64).to_u64()
+        let name_len = read_u16_le(data, cd_offset + 28u64).to_u64()
+        let extra_len = read_u16_le(data, cd_offset + 30u64).to_u64()
+        let comment_len = read_u16_le(data, cd_offset + 32u64).to_u64()
+        let local_off = read_u32_le(data, cd_offset + 42u64).to_u64()
+        let name_start = cd_offset + 46u64
+        if name_start > n || name_len > n - name_start {
+            return .Err(ZipError.InvalidCentralDirectory)
+        }
+        let after_name = name_start + name_len
+        if extra_len > n - after_name || comment_len > n - after_name - extra_len {
+            return .Err(ZipError.InvalidCentralDirectory)
+        }
+        let name_bytes = data[name_start..after_name]
+        let name = std.text.from_utf8_lossy(name_bytes)
+        let next_cd = after_name + extra_len + comment_len
+        cd_offset = next_cd
+        idx += 1u64
+
+        if !ends_with_bin_ci(name_bytes) || ascii_at(name_bytes, 0u64, "__MACOSX/") {
+            continue
+        }
+
+        if local_off > n || n - local_off < 30u64 {
+            return .Err(ZipError.InvalidLocalHeader)
+        }
+        if read_u32_le(data, local_off) != 0x04034b50u32 {
+            return .Err(ZipError.InvalidLocalHeader)
+        }
+        let local_name_len = read_u16_le(data, local_off + 26u64).to_u64()
+        let local_extra_len = read_u16_le(data, local_off + 28u64).to_u64()
+        let data_start = local_off + 30u64 + local_name_len + local_extra_len
+        if data_start > n || comp_size > n - data_start {
+            return .Err(ZipError.InvalidLocalHeader)
+        }
+        let data_end = data_start + comp_size
+        let compressed = data[data_start..data_end]
+
+        if method == 0u16 {
+            return .Ok(ZipEntry { name: name, data: std.slice.to_vec(compressed) })
+        }
+        if method == 8u16 {
+            let inflated = try { std.compress.deflate.inflate_raw(compressed, std.u64.MAX)? } catch {
+                _ => return .Err(ZipError.InflateFailed)
+            }
+            return .Ok(ZipEntry { name: name, data: inflated })
+        }
+        return .Err(ZipError.UnsupportedMethod(method))
+    }
+
+    .Err(ZipError.NoBinFile)
+}

@@ -1,17 +1,15 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "resolveJsonModule": true,
-    "types": ["vite/client", "w3c-web-usb"]
+    "types": ["node"]
   },
-  "include": ["src", "worker", "vite.config.ts"]
+  "include": ["scripts/**/*.ts", "worker/**/*.ts", "worker/**/*.d.ts"],
+  "exclude": ["scripts/gen-schemas.ts", "node_modules", "vendor", "worker/gen", "bridge/dist"]
 }

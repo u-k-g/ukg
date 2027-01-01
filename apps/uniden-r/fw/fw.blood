@@ -1,0 +1,258 @@
+namespace uniden.fw
+
+// ---------------------------------------------------------------------------
+// Firmware block kind IDs (match uniden-core Rust / wasm.ts FW_KIND)
+// ---------------------------------------------------------------------------
+
+pub const KIND_UI_LEGACY: u32 = 1u32
+pub const KIND_DSP_LEGACY: u32 = 2u32
+pub const KIND_GPS_LEGACY: u32 = 3u32
+pub const KIND_SOUND_LEGACY: u32 = 4u32
+pub const KIND_GPSDB_LEGACY: u32 = 5u32
+pub const KIND_GPSDB_AES: u32 = 6u32
+pub const KIND_BLE: u32 = 7u32
+pub const KIND_ST_UI: u32 = 8u32
+pub const KIND_ST_DSP: u32 = 9u32
+pub const KIND_ST_GPS: u32 = 10u32
+pub const KIND_ST_SOUND: u32 = 11u32
+pub const KIND_SU_SOUND: u32 = 12u32
+pub const KIND_N2_UI: u32 = 13u32
+pub const KIND_N2_DSP: u32 = 14u32
+pub const KIND_N2_GPS: u32 = 15u32
+pub const KIND_N3_DSP: u32 = 16u32
+pub const KIND_N3_GPS: u32 = 17u32
+pub const KIND_NMGF: u32 = 18u32
+
+// Short aliases without the KIND_ prefix.
+pub const UI_LEGACY: u32 = KIND_UI_LEGACY
+pub const DSP_LEGACY: u32 = KIND_DSP_LEGACY
+pub const GPS_LEGACY: u32 = KIND_GPS_LEGACY
+pub const SOUND_LEGACY: u32 = KIND_SOUND_LEGACY
+pub const GPSDB_LEGACY: u32 = KIND_GPSDB_LEGACY
+pub const GPSDB_AES: u32 = KIND_GPSDB_AES
+pub const BLE: u32 = KIND_BLE
+pub const ST_UI: u32 = KIND_ST_UI
+pub const ST_DSP: u32 = KIND_ST_DSP
+pub const ST_GPS: u32 = KIND_ST_GPS
+pub const ST_SOUND: u32 = KIND_ST_SOUND
+pub const SU_SOUND: u32 = KIND_SU_SOUND
+pub const N2_UI: u32 = KIND_N2_UI
+pub const N2_DSP: u32 = KIND_N2_DSP
+pub const N2_GPS: u32 = KIND_N2_GPS
+pub const N3_DSP: u32 = KIND_N3_DSP
+pub const N3_GPS: u32 = KIND_N3_GPS
+pub const NMGF: u32 = KIND_NMGF
+
+// ---------------------------------------------------------------------------
+// Checksums
+// ---------------------------------------------------------------------------
+
+/// XOR fold of every byte; the empty input yields 0.
+pub fn xor_checksum(bytes: [u8]) -> u8 {
+    checksum_bytes(bytes)
+}
+
+/// Rust name for the same XOR checksum.
+pub fn checksum_bytes(data: [u8]) -> u8 {
+    let acc = 0u8
+    for b in data {
+        acc = acc ^ b
+    }
+    acc
+}
+
+// ---------------------------------------------------------------------------
+// Old-model decoder (legacy 4-byte 2-bit-dibit transpose + key subtraction)
+// ---------------------------------------------------------------------------
+
+/// Decodes buf[offset..offset+len] and writes the decoded bytes to buf[0..len].
+/// Leaves the buffer untouched when len < 4 or the source range is out of bounds.
+/// Trailing bytes of a non-multiple-of-4 length are not decoded, matching Rust.
+pub fn old_model_decode_slice(key: u8, mut buf: [u8], offset: u64, len: u64) {
+    let total = buf.len()
+    if len < 4u64 || offset > total || len > total - offset {
+        return
+    }
+    let i = 0u64
+    while i + 4u64 <= len {
+        let b0 = buf[offset + i]
+        let b1 = buf[offset + i + 1u64]
+        let b2 = buf[offset + i + 2u64]
+        let b3 = buf[offset + i + 3u64]
+        for k in 0..4u64 {
+            let s = (k * 2u64).to_u8()
+            let t = ((b0 >> s) & 3u8)
+                | (((b1 >> s) & 3u8) << 2u8)
+                | (((b2 >> s) & 3u8) << 4u8)
+                | (((b3 >> s) & 3u8) << 6u8)
+            buf[i + k] = t.wrapping_sub(key)
+        }
+        i += 4u64
+    }
+}
+
+/// Copies data and applies the old-model decoder at offset 0 with the full length.
+pub fn old_model_decode(key: u8, data: [u8]) -> Vec<u8> {
+    let out = std.slice.to_vec(data)
+    let n = out.len()
+    old_model_decode_slice(key, mut out, 0, n)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Speed conversions (Rust f32 truncation + integer rounding semantics)
+// ---------------------------------------------------------------------------
+
+pub fn mph_to_kmph(mph: i32) -> i32 {
+    if mph == 0 {
+        return 0
+    }
+    let scaled = (mph.to_f32() * 1.609344f32).to_i32()
+    (scaled.wrapping_add(5) / 10).wrapping_mul(10)
+}
+
+pub fn kmph_to_mph(kmph: i32) -> i32 {
+    if kmph == 0 {
+        return 0
+    }
+    let scaled = (kmph.to_f32() * 0.621371f32).to_i32()
+    (scaled.wrapping_add(2) / 5).wrapping_mul(5)
+}
+
+// ---------------------------------------------------------------------------
+// K-block 32-bit LE word packing (R4/R4w/R7/R8/R8w)
+// ---------------------------------------------------------------------------
+
+pub fn pack_k_block(
+    mode: u32,
+    raw_strength: u32,
+    direction: u32,
+    min_freq: u32,
+    max_freq: u32,
+) -> u32 {
+    let mode_bits = if mode > 7u32 { 0u32 } else { (mode & 0x7u32) << 28u32 }
+    let dir_bits = if direction == 3u32 {
+        2u32 << 26u32
+    } else {
+        (direction & 0x3u32) << 26u32
+    }
+    let str_bits = (raw_strength & 0xFFu32) << 18u32
+    let min_off = if min_freq == 0x1FFu32 {
+        0x1FFu32
+    } else {
+        min_freq.wrapping_sub(23900u32) & 0x1FFu32
+    }
+    let max_off = if max_freq == 0x1FFu32 {
+        0x1FFu32
+    } else {
+        max_freq.wrapping_sub(23900u32) & 0x1FFu32
+    }
+    mode_bits | dir_bits | str_bits | (min_off << 9u32) | max_off
+}
+
+pub fn unpack_k_block_mode(word: u32) -> u32 {
+    (word >> 28u32) & 0x7u32
+}
+
+pub fn unpack_k_block_strength(word: u32) -> u32 {
+    (word >> 18u32) & 0xFFu32
+}
+
+pub fn unpack_k_block_dir(word: u32) -> u32 {
+    let d = (word >> 26u32) & 0x3u32
+    if d == 3u32 { 2u32 } else { d }
+}
+
+pub fn unpack_k_block_min_freq(word: u32) -> u32 {
+    let raw = (word >> 9u32) & 0x1FFu32
+    if raw == 0x1FFu32 { 23900u32 } else { 23900u32 + raw }
+}
+
+pub fn unpack_k_block_max_freq(word: u32) -> u32 {
+    let raw = word & 0x1FFu32
+    if raw == 0x1FFu32 { 23900u32 } else { 23900u32 + raw }
+}
+
+// ---------------------------------------------------------------------------
+// Ka-block 32-bit LE word packing (R4 v142 / R4w v127 / R8 v144 / R8w v142)
+// ---------------------------------------------------------------------------
+
+pub fn pack_ka_block(raw_strength: u32, min_freq: u32, max_freq: u32) -> u32 {
+    let min_off = if min_freq < 33399u32 {
+        0u32
+    } else if min_freq > 35701u32 {
+        35701u32 - 33399u32
+    } else {
+        min_freq - 33399u32
+    }
+    let max_off = if max_freq < 33399u32 {
+        0u32
+    } else if max_freq > 35701u32 {
+        35701u32 - 33399u32
+    } else {
+        max_freq - 33399u32
+    }
+    ((raw_strength & 0xFFu32) << 24u32)
+        | ((min_off & 0xFFFu32) << 12u32)
+        | (max_off & 0xFFFu32)
+}
+
+pub fn unpack_ka_block_strength(word: u32) -> u32 {
+    (word >> 24u32) & 0xFFu32
+}
+
+pub fn unpack_ka_block_min_freq(word: u32, is_block2: u32) -> u32 {
+    let raw = (word >> 12u32) & 0xFFFu32
+    if raw == 0xFFFu32 {
+        if is_block2 != 0u32 { 34999u32 } else { 33749u32 }
+    } else {
+        33399u32 + raw
+    }
+}
+
+pub fn unpack_ka_block_max_freq(word: u32, is_block2: u32) -> u32 {
+    let raw = word & 0xFFFu32
+    if raw == 0xFFFu32 {
+        if is_block2 != 0u32 { 35001u32 } else { 33751u32 }
+    } else {
+        33399u32 + raw
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private byte helpers shared by the package files
+// ---------------------------------------------------------------------------
+
+priv fn read_u16_le(data: [u8], off: u64) -> u16 {
+    (data[off].to_u32() | (data[off + 1u64].to_u32() << 8u32)).to_u16()
+}
+
+priv fn read_u24_le(data: [u8], off: u64) -> u32 {
+    data[off].to_u32()
+        | (data[off + 1u64].to_u32() << 8u32)
+        | (data[off + 2u64].to_u32() << 16u32)
+}
+
+priv fn read_u32_le(data: [u8], off: u64) -> u32 {
+    data[off].to_u32()
+        | (data[off + 1u64].to_u32() << 8u32)
+        | (data[off + 2u64].to_u32() << 16u32)
+        | (data[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn ascii_at(data: [u8], off: u64, pat: str) -> bool {
+    if off > data.len() {
+        return false
+    }
+    if pat.len() > data.len() - off {
+        return false
+    }
+    let i = 0u64
+    while i < pat.len() {
+        if data[off + i] != pat.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}

@@ -1,0 +1,289 @@
+namespace uniden
+
+fn width_mask(width: u32) -> u32 {
+    if width >= 32 {
+        0xFFFFFFFF
+    } else {
+        (1u32 << width) - 1u32
+    }
+}
+
+fn field_mask(f: Field) -> u32 {
+    let mask = width_mask(f.width)
+    mask << (f.shift & 31u32)
+}
+
+fn field_bits(f: Field, val: i32) -> i32 {
+    for m in f.map {
+        if m.from == val {
+            return m.to
+        }
+    }
+    val & width_mask(f.width).to_i32()
+}
+
+fn read_field(f: Field, nv: [u8]) -> i32 {
+    if f.byte.to_u64() < nv.len() {
+        let b = nv[f.byte.to_u64()].to_u32()
+        ((b & field_mask(f)) >> (f.shift & 31u32)).to_i32()
+    } else {
+        0
+    }
+}
+
+/// Options to show for a setting given the other current values.
+/// Uses metric_options when the schema's "Speed Unit" or "Unit" setting says km/h.
+pub fn get_active_options(schema: Schema, setting: Setting, values: [i32]) -> view Options from { setting } {
+    if setting.metric_options is .Some(metric) {
+        if is_metric(schema, values) {
+            return metric
+        }
+    }
+    setting.options
+}
+
+fn is_metric(schema: Schema, values: [i32]) -> bool {
+    let i: u64 = 0
+    while i < schema.settings.len() {
+        let s = schema.settings[i]
+        if s.name == "Speed Unit" || s.name == "Unit" {
+            if i >= values.len() {
+                return false
+            }
+            let cur = values[i]
+            let vs = s.options.values
+            let labs = s.options.labels
+            let j: u64 = 0
+            while j < vs.len() {
+                if vs[j] == cur {
+                    return std.text.lower(labs[j]).contains("km")
+                }
+                j += 1
+            }
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+/// Default values: the first option value of each setting (0 when it has none).
+pub fn create_default_values(schema: Schema) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for s in schema.settings {
+        if s.options.values.len() > 0 {
+            out.push(s.options.values[0])
+        } else {
+            out.push(0)
+        }
+    }
+    out
+}
+
+fn all_values(setting: Setting) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for v in setting.options.values {
+        let seen = false
+        for x in out {
+            if x == v {
+                seen = true
+            }
+        }
+        if !seen {
+            out.push(v)
+        }
+    }
+    if setting.metric_options is .Some(metric) {
+        for v in metric.values {
+            let seen = false
+            for x in out {
+                if x == v {
+                    seen = true
+                }
+            }
+            if !seen {
+                out.push(v)
+            }
+        }
+    }
+    out
+}
+
+fn decode_setting(setting: Setting, nv: [u8], fallback: i32) -> i32 {
+    if setting.offset is .Some(off) {
+        let accum: u32 = 0
+        let at: u32 = 0
+        for f in setting.fields {
+            let bits = read_field(f, nv).to_u32()
+            accum |= bits << (at & 31u32)
+            at += f.width
+        }
+        return off + accum.to_i32()
+    }
+    if setting.fields.len() == 1 && setting.fields[0].map.is_empty() {
+        return read_field(setting.fields[0], nv)
+    }
+
+    // Find the option whose encoding matches the stored bits. Mapped fields
+    // are flags that must match. Raw fields can hold a stale value the firmware
+    // ignores (Detection Mode keeps the City/Highway bit while Advanced), so
+    // they only break ties.
+    let raw: Vec<i32> = []
+    for f in setting.fields {
+        raw.push(read_field(f, nv))
+    }
+    let values = all_values(setting)
+    let flags_only: Option<i32> = .None
+    for val in values {
+        let flags_match = true
+        let all_match = true
+        let k: u64 = 0
+        while k < setting.fields.len() {
+            let f = setting.fields[k]
+            if field_bits(f, val) != raw[k] {
+                all_match = false
+                if !f.map.is_empty() {
+                    flags_match = false
+                }
+            }
+            k += 1
+        }
+        if all_match {
+            return val
+        }
+        if flags_match && flags_only.is_none() {
+            flags_only = .Some(val)
+        }
+    }
+    flags_only ?? fallback
+}
+
+fn k_level_row(schema: Schema, values: [i32]) -> Vec<i32> {
+    let dm: i64 = -1
+    let i: u64 = 0
+    while i < schema.settings.len() {
+        if dm < 0 && schema.settings[i].name == "Detection Mode" {
+            dm = i.to_i64()
+        }
+        i += 1
+    }
+    let use_other = false
+    if dm >= 0 {
+        let di = dm.to_u64()
+        if di >= values.len() {
+            use_other = true
+        } else {
+            use_other = values[di] != 0
+        }
+    }
+    let out: Vec<i32> = []
+    if schema.k_level_raw is .Some(table) {
+        if use_other {
+            for v in table.other {
+                out.push(v)
+            }
+        } else {
+            for v in table.city {
+                out.push(v)
+            }
+        }
+    }
+    out
+}
+
+// A K block is 4 bytes ending at the mode byte. Its raw strength is bits
+// 18..25 of the little-endian word: byte o-1 bits 2..7, byte o bits 0..1.
+fn read_k_raw(nv: [u8], mode_byte: u32) -> i32 {
+    let m = mode_byte.to_u64()
+    if m < 1 || m >= nv.len() {
+        return 0
+    }
+    ((nv[m - 1].to_u32() >> 2u32) | ((nv[m].to_u32() & 0x03u32) << 6u32)).to_i32()
+}
+
+fn write_k_raw(mut nv: Vec<u8>, mode_byte: u32, raw: i32) {
+    let m = mode_byte.to_u64()
+    if m < 1 || m >= nv.len() {
+        return
+    }
+    let raw_u = raw.to_u32()
+    let prev = (nv[m - 1].to_u32() & 0x03u32) | ((raw_u & 0x3Fu32) << 2u32)
+    let cur = (nv[m].to_u32() & 0xFCu32) | ((raw_u >> 6u32) & 0x03u32)
+    nv.items.set(m - 1, prev.to_u8())
+    nv.items.set(m, cur.to_u8())
+}
+
+/// Decode an NV settings block into one value per schema setting.
+pub fn decode_nv_to_settings(schema: Schema, nv: [u8]) -> Vec<i32> {
+    let defaults = create_default_values(schema)
+    let values: Vec<i32> = []
+    for i in 0..schema.settings.len() {
+        values.push(decode_setting(schema.settings[i], nv, defaults[i]))
+    }
+    if schema.k_level_raw.is_some() {
+        for i in 0..schema.settings.len() {
+            let s = schema.settings[i]
+            if s.k_level && read_field(s.fields[0], nv) == 0 {
+                let raw = read_k_raw(nv, s.fields[0].byte)
+                let table = k_level_row(schema, values)
+                let idx: i64 = -1
+                let j: u64 = 0
+                while j < table.len() {
+                    if idx < 0 && raw <= table[j] {
+                        idx = j.to_i64()
+                    }
+                    j += 1
+                }
+                let level_idx: i64 = if idx < 0 { table.len().to_i64() - 1 } else { idx }
+                values.items.set(i, K_LEVEL_MIN + level_idx.to_i32())
+            }
+        }
+    }
+    values
+}
+
+/// Encode one value per schema setting into an NV block, preserving bits from orig_nv.
+pub fn encode_settings_to_nv(schema: Schema, values: [i32], orig_nv: Option<[u8]>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..schema.nv_len {
+        out.push(0)
+    }
+    if orig_nv is .Some(orig) {
+        let n = if orig.len() < out.len() { orig.len() } else { out.len() }
+        let i: u64 = 0
+        while i < n {
+            out.items.set(i, orig[i])
+            i += 1
+        }
+    }
+
+    for si in 0..schema.settings.len() {
+        let s = schema.settings[si]
+        let val: i32 = if si < values.len() { values[si] } else { 0 }
+        let at: u32 = 0
+        for f in s.fields {
+            if f.byte.to_u64() < out.len() {
+                let v: i32 = if s.offset is .Some(off) { (val - off) >> (at & 31u32).to_i32() } else { val }
+                let b: i32 = if s.offset is .Some(_) {
+                    v & width_mask(f.width).to_i32()
+                } else {
+                    field_bits(f, v)
+                }
+                let mask = field_mask(f)
+                let shifted = (b.to_u32() << (f.shift & 31u32)) & mask
+                let old = out[f.byte.to_u64()].to_u32()
+                let next = (old & (0xFFFFFFFFu32 ^ mask)) | shifted
+                out.items.set(f.byte.to_u64(), next.to_u8())
+                at += f.width
+            }
+        }
+        if s.k_level && schema.k_level_raw.is_some() && val >= K_LEVEL_MIN {
+            let row = k_level_row(schema, values)
+            let ri = val - K_LEVEL_MIN
+            if ri >= 0 && ri.to_u64() < row.len() {
+                write_k_raw(mut out, s.fields[0].byte, row[ri.to_u64()])
+            }
+        }
+    }
+    out
+}

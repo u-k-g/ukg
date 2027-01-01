@@ -1,0 +1,396 @@
+namespace uniden
+
+fn ts_index(schema: Schema, name: str) -> u64 {
+    let i: u64 = 0
+    while i < schema.settings.len() {
+        if schema.settings[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    assert false
+    0
+}
+
+fn ts_schema_named(name: str) -> Schema {
+    match get_schema_by_name(name) {
+        .Some(schema) => schema,
+        .None => {
+            assert false
+            Schema { name: "", version: 0, nv_len: 0, k_level_raw: .None, settings: [] }
+        }
+    }
+}
+
+fn ts_opt_str_is(o: Option<str>, want: str) -> bool {
+    match o {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+fn ts_preset_named(id: str) -> SettingsPreset {
+    match get_preset_by_id(id) {
+        .Some(p) => p,
+        .None => {
+            assert false
+            SettingsPreset { id: "", label: "", description: "", schema_prefix: "", values: [] }
+        }
+    }
+}
+
+fn ts_has_meta(ms: Vec<ModelMeta>, id: u32, name: str, fw_slug: str, bt: bool, wifi: bool, schema_name: Option<str>) -> bool {
+    for m in ms {
+        if m.id == id && m.name == name && m.fw_slug == fw_slug && m.bt == bt && m.wifi == wifi && m.old_gps_db_key == 0 {
+            return match (m.schema_name, schema_name) {
+                (.Some(a), .Some(b)) => a == b,
+                (.None, .None) => true,
+                _ => false,
+            }
+        }
+    }
+    false
+}
+
+test "core: catalog tabs, download slugs, and latest schema names" {
+    let t = tabs()
+    assert t.len() == 5
+    assert t[0].id == "user" && t[0].label == "User Preference"
+    assert t[1].id == "band" && t[1].label == "Band Setting"
+    assert t[2].id == "gps" && t[2].label == "GPS"
+    assert t[3].id == "sound" && t[3].label == "Sound"
+    assert t[4].id == "display" && t[4].label == "Display"
+
+    let slugs = download_slugs()
+    assert slugs.len() == 7
+    let expected_slugs: Vec<str> = ["R1", "R3", "R4", "R4W", "R7", "R8", "R8W"]
+    let i: u64 = 0
+    while i < 7 {
+        assert slugs[i] == expected_slugs[i]
+        i += 1
+    }
+
+    assert ts_opt_str_is(latest_schema_name_for_slug("R1"), "R1_v160")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R3"), "R3_v161")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R4"), "R4_v142")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R4W"), "R4W_v127")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R7"), "R7_v151")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R8"), "R8_v144")
+    assert ts_opt_str_is(latest_schema_name_for_slug("R8W"), "R8W_v142")
+    assert latest_schema_name_for_slug("R4w").is_none()
+    assert latest_schema_name_for_slug("").is_none()
+}
+
+test "core: schema catalog order, dimensions, and lookups" {
+    let names = schema_names()
+    let expected_names: Vec<str> = [
+        "R1_v160", "R3_v161", "R4_v142", "R4NZ_v128", "R4W_v127",
+        "R7_v151", "R8_v144", "R8NZ_v126", "R8W_v142", "Unknown3_v100",
+    ]
+    let expected_versions: Vec<i32> = [160, 161, 142, 128, 127, 151, 144, 126, 142, 100]
+    let expected_nv_lens: Vec<u64> = [28, 28, 81, 33, 81, 257, 257, 257, 257, 257]
+    let expected_counts: Vec<u64> = [47, 69, 116, 94, 116, 120, 135, 101, 135, 119]
+    let expected_k_tables: Vec<bool> = [false, false, true, false, true, true, true, false, true, true]
+
+    assert names.len() == 10
+    let schemas = schemas()
+    assert schemas.len() == 10
+    let i: u64 = 0
+    while i < 10 {
+        assert names[i] == expected_names[i]
+        let s = schemas[i]
+        assert s.name == expected_names[i]
+        assert s.version == expected_versions[i]
+        assert s.nv_len == expected_nv_lens[i]
+        assert s.settings.len() == expected_counts[i]
+        assert s.k_level_raw.is_some() == expected_k_tables[i]
+        match get_schema_by_name(expected_names[i]) {
+            .Some(found) => assert found.name == expected_names[i],
+            .None => assert false,
+        }
+        i += 1
+    }
+    assert get_schema_by_name("R1_v159").is_none()
+    assert get_schema_by_name("r7_v151").is_none()
+    assert get_schema_by_name("").is_none()
+
+    // Frequency settings are compact data plus generated range labels.
+    let r4 = ts_schema_named("R4_v142")
+    let fi = ts_index(r4, "K Block1 Filter Minimum Frequency")
+    let freq = r4.settings[fi]
+    assert match freq.offset {
+        .Some(off) => off == 23900,
+        .None => false,
+    }
+    assert freq.options.values.len() == 351
+    assert freq.options.labels.len() == 351
+    assert freq.options.values[0] == 23900 && freq.options.values[350] == 24250
+    assert freq.options.labels[0] == "23900" && freq.options.labels[350] == "24250"
+
+    // Unicode en dash in setting names is preserved.
+    let r1 = ts_schema_named("R1_v160")
+    let seg = ts_index(r1, "Ka Seg1 33.399Ghz – 33.705Ghz")
+    assert r1.settings[seg].name == "Ka Seg1 33.399Ghz – 33.705Ghz"
+}
+
+test "core: model metadata table matches MODELS and lookups work" {
+    let ms = model_metas()
+    assert ms.len() == 26
+
+    assert ts_has_meta(ms, 0x01, "R1", "R1", false, false, .Some("R1_v160"))
+    assert ts_has_meta(ms, 0x03, "R3", "R3", false, false, .Some("R3_v161"))
+    assert ts_has_meta(ms, 0x04, "R3 NZ", "", false, false, .Some("R3_v161"))
+    assert ts_has_meta(ms, 0x05, "R3 NZ K", "", false, false, .Some("R3_v161"))
+    assert ts_has_meta(ms, 0x07, "R7", "R7", false, false, .Some("R7_v151"))
+    assert ts_has_meta(ms, 0x08, "R7 NZ", "", false, false, .Some("R7_v151"))
+    assert ts_has_meta(ms, 0x09, "R7 IL", "", false, false, .Some("R7_v151"))
+    assert ts_has_meta(ms, 0x0e, "R4", "R4", true, false, .Some("R4_v142"))
+    assert ts_has_meta(ms, 0x0f, "R4 NZ", "", true, false, .Some("R4NZ_v128"))
+    assert ts_has_meta(ms, 0x10, "R4 IL", "", true, false, .Some("R4_v142"))
+    assert ts_has_meta(ms, 0x11, "R4 EU", "", true, false, .Some("R4_v142"))
+    assert ts_has_meta(ms, 0x12, "R8", "R8", true, false, .Some("R8_v144"))
+    assert ts_has_meta(ms, 0x13, "R8 NZ", "", true, false, .Some("R8NZ_v126"))
+    assert ts_has_meta(ms, 0x14, "R8 IL", "", true, false, .Some("R8_v144"))
+    assert ts_has_meta(ms, 0x15, "R8 EU", "", true, false, .Some("R8_v144"))
+    assert ts_has_meta(ms, 0x18, "R4w", "R4W", true, true, .Some("R4W_v127"))
+    assert ts_has_meta(ms, 0x1c, "R8w", "R8w", true, true, .Some("R8W_v142"))
+    assert ts_has_meta(ms, 0x22, "Unknown1", "Unknown1", true, true, .None)
+    assert ts_has_meta(ms, 0x24, "Unknown3", "Unknown3", false, false, .Some("Unknown3_v100"))
+    assert ts_has_meta(ms, 0x26, "Unknown2", "Unknown2", true, true, .None)
+    assert ts_has_meta(ms, 0x40, "R3", "R3", false, false, .Some("R3_v161"))
+    assert ts_has_meta(ms, 0x41, "R3 NZ K", "", false, false, .Some("R3_v161"))
+    assert ts_has_meta(ms, 0xec, "DB EU", "", false, false, .None)
+    assert ts_has_meta(ms, 0xed, "DB IL", "", false, false, .None)
+    assert ts_has_meta(ms, 0xee, "DB US", "", false, false, .None)
+    assert ts_has_meta(ms, 0xef, "DB NZ", "", false, false, .None)
+
+    let r7 = model_meta(0x07)
+    assert r7.is_some()
+    let meta = match r7 {
+        .Some(m) => m,
+        .None => {
+            assert false
+            ModelMeta { id: 0, name: "", fw_slug: "", bt: false, wifi: false, old_gps_db_key: 0, schema_name: .None }
+        }
+    }
+    assert meta.id == 7 && meta.name == "R7" && meta.fw_slug == "R7"
+    assert !meta.bt && !meta.wifi && meta.old_gps_db_key == 0
+    assert ts_opt_str_is(meta.schema_name, "R7_v151")
+    assert model_meta(0x99).is_none()
+    assert get_model_meta(0x99).is_none()
+
+    let s = schema_model_meta(0x0f)
+    assert s.is_some()
+    assert s.unwrap_or(ts_schema_named("R1_v160")).name == "R4NZ_v128"
+    assert schema_model_meta(0x22).is_none()
+    assert schema_model_meta(0xec).is_none()
+    let from_meta = schema_for_meta(meta)
+    assert from_meta.is_some()
+    assert from_meta.unwrap_or(ts_schema_named("R1_v160")).name == "R7_v151"
+}
+
+test "core: schema_for_device reports unknown model, old firmware, and ok" {
+    match schema_for_device(0x99, 999) {
+        .UnknownModel => {},
+        _ => assert false,
+    }
+    match schema_for_device(0x22, 999) {
+        .UnknownModel => {},
+        _ => assert false,
+    }
+    match schema_for_device(0xec, 999) {
+        .UnknownModel => {},
+        _ => assert false,
+    }
+    match schema_for_device(0x07, 150) {
+        .OldFirmware(s) => {
+            assert s.name == "R7_v151"
+            assert s.version == 151
+        },
+        _ => assert false,
+    }
+    match schema_for_device(0x07, 151) {
+        .Ok(s) => assert s.name == "R7_v151",
+        _ => assert false,
+    }
+    match schema_for_device(0x07, 200) {
+        .Ok(s) => assert s.name == "R7_v151",
+        _ => assert false,
+    }
+    match schema_for_device(0x40, 161) {
+        .Ok(s) => assert s.name == "R3_v161",
+        _ => assert false,
+    }
+    match schema_for_device(0x18, 126) {
+        .OldFirmware(s) => assert s.name == "R4W_v127",
+        _ => assert false,
+    }
+    match schema_for_device(0x24, 100) {
+        .Ok(s) => assert s.name == "Unknown3_v100",
+        _ => assert false,
+    }
+}
+
+test "core: default values take the first option of every setting" {
+    let schemas = schemas()
+    let si: u64 = 0
+    while si < schemas.len() {
+        let schema = schemas[si]
+        let vals = create_default_values(schema)
+        assert vals.len() == schema.settings.len()
+        let i: u64 = 0
+        while i < schema.settings.len() {
+            let o = schema.settings[i].options
+            let expected = if o.values.len() > 0 { o.values[0] } else { 0 }
+            assert vals[i] == expected
+            i += 1
+        }
+        si += 1
+    }
+    let r4 = ts_schema_named("R4_v142")
+    let vals = create_default_values(r4)
+    assert vals[ts_index(r4, "K Block1 Filter Minimum Frequency")] == 23900
+    let r7 = ts_schema_named("R7_v151")
+    assert create_default_values(r7)[ts_index(r7, "Detection Mode")] == 0
+}
+
+test "core: get_active_options switches between imperial and metric options" {
+    let r7 = ts_schema_named("R7_v151")
+    let vals = create_default_values(r7)
+    let unit_idx = ts_index(r7, "Speed Unit")
+    let quiet = r7.settings[ts_index(r7, "Quiet Ride")]
+    assert get_active_options(r7, quiet, vals).values.len() == 19
+    assert get_active_options(r7, quiet, vals).labels[1] == "5mph"
+
+    vals.items.set(unit_idx, 0)
+    let metric = get_active_options(r7, quiet, vals)
+    assert metric.values.len() == 15
+    assert metric.values[1] == 10 && metric.labels[1] == "10km/h"
+
+    vals.items.set(unit_idx, 1)
+    let imperial = get_active_options(r7, quiet, vals)
+    assert imperial.values.len() == 19 && imperial.labels[1] == "5mph"
+
+    // R1 has no speed unit setting and no metric options.
+    let r1 = ts_schema_named("R1_v160")
+    let r1_vals = create_default_values(r1)
+    let s0 = r1.settings[0]
+    assert get_active_options(r1, s0, r1_vals).values.len() == s0.options.values.len()
+
+    // Synthetic schema exercises the "Unit" detection name and the km label test.
+    let unit_setting = Setting {
+        name: "Unit",
+        tab: "user",
+        description: "",
+        options: Options { values: [1, 0], labels: ["mph", "km/h"] },
+        unit: .None,
+        metric_options: .None,
+        fields: [],
+        offset: .None,
+        k_level: false,
+    }
+    let speed_setting = Setting {
+        name: "Quiet Ride",
+        tab: "user",
+        description: "",
+        options: Options { values: [0, 35], labels: ["Off", "35mph"] },
+        unit: .Some(Unit.Speed),
+        metric_options: .Some(Options { values: [0, 40], labels: ["Off", "40KM/H"] }),
+        fields: [],
+        offset: .None,
+        k_level: false,
+    }
+    let synth = Schema { name: "Synthetic", version: 1, nv_len: 1, k_level_raw: .None, settings: [unit_setting, speed_setting] }
+    let synth_vals: Vec<i32> = [1, 0]
+    assert get_active_options(synth, synth.settings[1], synth_vals).labels[1] == "35mph"
+    synth_vals.items.set(0, 0)
+    let metric = get_active_options(synth, synth.settings[1], synth_vals)
+    assert metric.labels[1] == "40KM/H" && metric.values[1] == 40
+    // A current value not listed in Unit's options is not metric.
+    synth_vals.items.set(0, 99)
+    assert get_active_options(synth, synth.settings[1], synth_vals).labels[1] == "35mph"
+}
+
+test "core: preset catalog order, filters, lookup, and Unicode keys" {
+    let presets = presets()
+    assert presets.len() == 3
+    assert presets[0].id == "r7-ukg"
+    assert presets[0].label == "ukg."
+    assert presets[0].description == "Vortex Recommended base with Vol 5, Voice Off, Ka Freq Voice On, Ka Seg 7 On, Quiet Ride 40mph/Vol 0, Speed+Compass, Batt Warning/Saver Off, Speed Cam 3000ft, POI PassChime On, RLC Q-Ride 80mph, Rear K Mute On."
+    assert presets[0].schema_prefix == "R7_"
+    assert presets[1].id == "r7-vortex-recommended"
+    assert presets[1].label == "Vortex Recommended"
+    assert presets[1].description == "Vortex Radar General Recommended R7 settings (Advanced, K Wide, Ka Seg 2/4/5/6/8, K Blocks 1-3 + User 1-3, Quiet Ride 35mph)."
+    assert presets[2].id == "r7-vortex-personal"
+    assert presets[2].label == "Vortex Personal"
+    assert presets[2].description == "Vortex Radar Personal R7 settings (Voice Off, Ka Freq Voice On, K Narrow, Ka Seg 2/4/5/6/7/8, Rear K Mute On, Quiet Ride 40mph, GMT-8)."
+
+    let r7p = presets_for_schema("R7_v151")
+    assert r7p.len() == 3
+    assert r7p[0].id == "r7-ukg"
+    assert r7p[1].id == "r7-vortex-recommended"
+    assert r7p[2].id == "r7-vortex-personal"
+    assert presets_for_schema("R8_v144").is_empty()
+    assert presets_for_schema("").is_empty()
+
+    let p = ts_preset_named("r7-vortex-personal")
+    assert p.id == "r7-vortex-personal" && p.label == "Vortex Personal"
+    assert get_preset_by_id("missing").is_none()
+    assert preset_value(p, "Ka Seg7 35.163Ghz – 35.379Ghz").is_some()
+    assert preset_value(p, "missing").is_none()
+    let seg_val = match preset_value(p, "Ka Seg7 35.163Ghz – 35.379Ghz") {
+        .Some(v) => v,
+        .None => 99,
+    }
+    assert seg_val == 0
+}
+
+test "core: apply_preset replaces preset settings and preserves the rest" {
+    let r7 = ts_schema_named("R7_v151")
+    let base = create_default_values(r7)
+    let gmt = ts_index(r7, "GMT")
+    let dm = ts_index(r7, "Detection Mode")
+    let cur = create_default_values(r7)
+    cur.items.set(gmt, -5)
+
+    let ukg = ts_preset_named("r7-ukg")
+    assert ukg.values.len() == 111
+    let applied = apply_preset(r7, cur, ukg)
+    let next = applied.0
+    assert applied.1 == 111
+    assert next[gmt] == -5 // not in ukg preset
+    assert cur[gmt] == -5 // input untouched
+    assert cur[dm] == 0 // input untouched
+    assert next[dm] == 2 // Advanced
+    assert next[ts_index(r7, "Main Volume")] == 5
+    assert next[ts_index(r7, "Speed Camera Alert Range")] == 4
+    assert next[ts_index(r7, "POI PassChime")] == 0
+    assert next[ts_index(r7, "Red Light Camera Quiet Ride")] == 80
+    assert next[ts_index(r7, "Quiet Ride")] == 40
+    assert next[ts_index(r7, "Rear K Band Mute")] == 0
+
+    let recommended = ts_preset_named("r7-vortex-recommended")
+    assert recommended.values.len() == 110
+    let applied_rec = apply_preset(r7, create_default_values(r7), recommended)
+    let rec = applied_rec.0
+    assert applied_rec.1 == 110
+    assert rec[dm] == 2
+    assert rec[ts_index(r7, "Ka Seg2 33.705Ghz – 33.903Ghz")] == 0
+    assert rec[ts_index(r7, "Ka Seg7 35.163Ghz – 35.379Ghz")] == 1
+    assert rec[ts_index(r7, "Ka Seg8 35.379Ghz – 35.613Ghz")] == 0
+    assert rec[ts_index(r7, "K Block1 Filter Mode")] == 12
+
+    let personal = ts_preset_named("r7-vortex-personal")
+    assert personal.values.len() == 113
+    let applied_pers = apply_preset(r7, create_default_values(r7), personal)
+    let pers = applied_pers.0
+    assert applied_pers.1 == 113
+    assert pers[ts_index(r7, "K Narrow/Wide/Extended")] == 0
+    assert pers[ts_index(r7, "Ka Seg7 35.163Ghz – 35.379Ghz")] == 0
+    assert pers[gmt] == -8
+    assert pers[ts_index(r7, "DST")] == 1
+    assert pers[ts_index(r7, "Rear K Band Mute")] == 0
+    assert pers[ts_index(r7, "Quiet Ride")] == 40
+    assert pers[ts_index(r7, "Low Battery Warning")] == 1
+    assert pers[ts_index(r7, "Vehicle Battery Saver")] == 1
+}

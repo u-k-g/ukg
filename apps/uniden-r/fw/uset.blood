@@ -1,0 +1,65 @@
+namespace uniden.fw
+
+// USET parse error codes, matching uniden-core Rust.
+pub const USET_ERR_TOO_SHORT: i32 = -1
+pub const USET_ERR_MAGIC: i32 = -2
+pub const USET_ERR_LAYOUT: i32 = -3
+pub const USET_ERR_TRAILER: i32 = -4
+
+@derive(Eq)
+pub struct UsetFile {
+    pub model_id: u32
+    pub version_ui: u32
+    pub nv_data: Vec<u8>
+    pub nv_offset: u32
+    pub nv_len: u32
+}
+
+/// Parses a Uniden saved user settings .bin file (USET ... USERSET).
+/// Returns Err with the Rust negative error code:
+/// -1 too short (<21), -2 bad USET magic, -3 bad header/nv length,
+/// -4 missing USERSET trailer at header+12+nv_len.
+pub fn parse_uset(data: [u8]) -> Result<UsetFile, i32> {
+    let n = data.len()
+    if n < 21u64 {
+        return .Err(USET_ERR_TOO_SHORT)
+    }
+    if !ascii_at(data, 0u64, "USET") {
+        return .Err(USET_ERR_MAGIC)
+    }
+    let hdr_len = read_u32_le(data, 4u64).to_u64()
+    let nv_len = read_u32_le(data, 8u64).to_u64()
+    if hdr_len != 12u64 || hdr_len + nv_len + 9u64 != n {
+        return .Err(USET_ERR_LAYOUT)
+    }
+    let trailer = hdr_len + nv_len
+    if !ascii_at(data, trailer + 2u64, "USERSET") {
+        return .Err(USET_ERR_TRAILER)
+    }
+    let packed = read_u16_le(data, trailer).to_u32()
+    let model_id = (packed >> 10u32) & 0x3Fu32
+    let version_ui = packed & 0x3FFu32
+    let nv = std.slice.to_vec(data[hdr_len..trailer])
+    .Ok(UsetFile {
+        model_id: model_id,
+        version_ui: version_ui,
+        nv_data: nv,
+        nv_offset: hdr_len.to_u32(),
+        nv_len: nv_len.to_u32(),
+    })
+}
+
+/// Builds a USET .bin file (12-byte header + nv_data + 2-byte packed + USERSET).
+/// model_id is masked to 6 bits and version_ui to 10 bits.
+pub fn build_uset(model_id: u32, version_ui: u32, nv_data: [u8]) -> Vec<u8> {
+    let nv_len = nv_data.len()
+    let out = Vec.with_capacity<u8>(nv_len + 21u64)
+    out.push_bytes(b"USET")
+    out.push_u32_le(12u32)
+    out.push_u32_le(nv_len.to_u32())
+    out.push_bytes(nv_data)
+    let packed = (((model_id & 0x3Fu32) << 10u32) | (version_ui & 0x3FFu32)).to_u16()
+    out.push_u16_le(packed)
+    out.push_bytes(b"USERSET")
+    out
+}

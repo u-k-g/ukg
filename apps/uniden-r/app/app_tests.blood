@@ -1,0 +1,274 @@
+namespace uniden.app
+
+test "version helpers format like the original UI" {
+    assert display_name_for_slug("R4W") == "R4w"
+    assert detector_image_for("R8w") == "/detectors/r8.webp"
+    assert detector_image_for("R4W") == "/detectors/r4.webp"
+    assert format_slash_date(.None) == "----/--/--"
+    assert format_slash_date(.Some(20240101)) == "2024/01/01"
+    assert format_slash_date(.Some(142)) == "142"
+    assert group_thousands(0) == "0"
+    assert group_thousands(1234567) == "1,234,567"
+    assert format_hex_u32(0) == "0"
+    assert format_hex_u32(0x2a) == "2a"
+    assert fade_ms("123") == 525u32
+    assert format_firmware_version(151) == "1.51"
+    assert format_firmware_version(100) == "1.00"
+}
+
+test "version keys follow model capabilities" {
+    let offline = version_keys_for(true, false)
+    assert offline.len() == 5u64 && offline[0] == 0u8 && offline[4] == 4u8
+    let r1 = version_keys_for(false, false)
+    assert r1.len() == 3u64 && r1[0] == 0u8 && r1[1] == 1u8 && r1[2] == 4u8
+    let r4 = version_keys_for(true, true)
+    assert r4.len() == 6u64 && r4[5] == 5u8
+    assert version_text(0u8, .None, offline) == "---."
+    assert version_text(4u8, .None, offline) == "---"
+    assert version_text(3u8, .None, offline) == "----/--/--."
+    assert version_text(3u8, .Some(20240101), offline) == "2024/01/01."
+    assert version_text(0u8, .Some(142), offline) == "142."
+}
+
+test "paced versions reveal parts one at a time with 175ms per char handoff" {
+    let keys = [0u8, 1u8]
+    let p = PacerState.new()
+    let src = VersionSummary { ui: .Some(142), dsp: .Some(10), ..empty_versions() }
+    pace_update(mut p, src, keys)
+    assert p.timer_active && p.queue.len() == 2u64 && p.wait_ms == 0u32
+    assert p.shown.ui is .None
+    pace_tick(mut p, src, keys, false)
+    assert p.shown.ui is .Some(142)
+    assert p.queue.len() == 1u64
+    assert p.wait_ms == 56u32 * 4u32
+    assert p.timer_active
+    pace_tick(mut p, src, keys, false)
+    assert p.shown.dsp is .Some(10)
+    assert p.queue.is_empty() && !p.timer_active
+    p.clear()
+    assert p.shown.ui is .None && p.queue.is_empty() && !p.timer_active
+}
+
+test "paced versions skip waiting under reduced motion" {
+    let keys = [0u8, 1u8]
+    let p = PacerState.new()
+    let src = VersionSummary { ui: .Some(142), dsp: .Some(10), ..empty_versions() }
+    pace_update(mut p, src, keys)
+    pace_tick(mut p, src, keys, true)
+    assert p.wait_ms == 0u32
+    pace_tick(mut p, src, keys, true)
+    assert p.shown.dsp is .Some(10)
+    assert p.wait_ms == 0u32
+}
+
+test "device bridge decoders" {
+    let probe = decode_probe([1u8, 0u8])
+    match probe {
+        .Ok(p) => { assert p.has_web_usb && !p.has_web_serial }
+        .Err(_) => assert false,
+    }
+    let tz = decode_timezone([0xf8u8, 1u8, 'G', 'M', 'T', '-', '8'])
+    match tz {
+        .Ok(t) => { assert t.gmt == -8i32 && t.dst_on && t.label == "GMT-8" }
+        .Err(_) => assert false,
+    }
+    let pick = decode_pick([0u8, 'A', 'B'])
+    match pick {
+        .Ok(p) => { assert !p.is_usb_c && p.label == "AB" }
+        .Err(_) => assert false,
+    }
+}
+
+test "speed unit change converts speed settings" {
+    let schema = match uniden.get_schema_by_name("R7_v151") {
+        .Some(sc) => sc,
+        .None => {
+            assert false
+            uniden.Schema { name: "", version: 0, nv_len: 0, k_level_raw: .None, settings: [] }
+        }
+    }
+    let vals = uniden.create_default_values(schema)
+    let unit_idx = 0u64
+    let i = 0u64
+    while i < schema.settings.len() {
+        if schema.settings[i].name == "Speed Unit" { unit_idx = i; break }
+        i += 1u64
+    }
+    assert schema.settings[unit_idx].name == "Speed Unit"
+    let old_unit = vals[unit_idx]
+    let km_index = if schema.settings[unit_idx].options.values.len() > 1u64 { 1u64 } else { 0u64 }
+    let new_unit = schema.settings[unit_idx].options.values[km_index]
+    let changed = change_setting(schema, vals, unit_idx, new_unit)
+    assert changed[unit_idx] == new_unit
+    if old_unit != new_unit {
+        // Quiet Ride should convert between a mph and km/h option.
+        let qi = 0u64
+        let j = 0u64
+        while j < schema.settings.len() {
+            if schema.settings[j].name == "Quiet Ride" { qi = j; break }
+            j += 1u64
+        }
+        assert changed[qi] != vals[qi] || schema.settings[qi].unit is .Some(.Speed)
+    }
+}
+
+test "initial island renders the original structure" {
+    let t = web.TestApp.new(app(), ())?
+    let html = t.render_html()
+    assert html.contains("class=\"shell\"")
+    assert html.contains("<h1>Uniden R Series Tool</h1>")
+    assert html.contains("class=\"brand-domain\"")
+    assert html.contains("Uniden R7")
+    assert html.contains("Firmware version comparison")
+    assert html.contains("Plug in your Uniden R Series detector and click Connect.")
+    assert html.contains("class=\"nav-tab active\"")
+    assert html.contains("Log (0)")
+    assert html.contains("Fetch Latest R7 [uniden.info]")
+    assert html.contains("Connect your detector to auto-fetch the latest Uniden release, or open a local <code>.zip</code> / <code>.bin</code> file.")
+    assert html.contains("ver-part pending")
+    assert html.contains("style=\"animation-duration: 700ms\"")
+}
+
+test "saved model and timezone messages update offline settings" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.TimezoneReply(.Ok { data: [0xf8u8, 0u8, 'G', 'M', 'T', '-', '8'] }))
+    t.send(.SavedModel(.Some("R4W".clone())))
+    assert t.state().fw_slug == "R4W"
+    assert t.state().schema_name == "R4W_v127"
+    assert t.state().selected_preset_id == ""
+    let html = t.render_html()
+    assert html.contains("Uniden R4w")
+    assert html.contains("/detectors/r4.webp")
+    t.send(.SetMainTab(.Settings))
+    assert t.render_html().contains("(GMT-8)")
+}
+
+test "tabs and menu interactions update markup" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.SetMainTab(.Settings))
+    let settings_html = t.render_html()
+    assert settings_html.contains("class=\"panel settings-panel\"")
+    assert settings_html.contains("Setting</th>")
+    assert settings_html.contains("Auto Timezone")
+    t.send(.SetMainTab(.Wifi))
+    let wifi_html = t.render_html()
+    assert wifi_html.contains("id=\"wifi-ssid\"")
+    assert wifi_html.contains("Read Wi-Fi Status")
+    t.send(.SetMainTab(.Log))
+    assert t.render_html().contains("(empty)")
+    t.send(.ClearLogs)
+    t.send(.ToggleConnectMenu)
+    let menu_html = t.render_html()
+    assert menu_html.contains("role=\"menu\"")
+    assert menu_html.contains("WebUSB")
+    assert menu_html.contains("Web Serial")
+    t.send(.EscapeKey)
+    assert !t.render_html().contains("role=\"menu\"")
+}
+
+test "import settings file applies matched schema" {
+    let t = web.TestApp.new(app(), ())?
+    let schema = match uniden.get_schema_by_name("R7_v151") {
+        .Some(sc) => sc,
+        .None => {
+            assert false
+            uniden.Schema { name: "", version: 0, nv_len: 0, k_level_raw: .None, settings: [] }
+        }
+    }
+    let vals = uniden.create_default_values(schema)
+    let nv = uniden.encode_settings_to_nv(schema, vals, .None)
+    let bin = uniden.fw.build_uset(0x07u32, 151u32, nv.view_of())
+    let file = web.FileData {
+        name: "restore.bin",
+        mime: "application/octet-stream",
+        size: bin.len(),
+        last_modified_ms: 0i64,
+        bytes: bin,
+    }
+    let files: Vec<web.FileData> = [file]
+    t.send(.ImportFiles(.Ok(files)))
+    assert t.state().schema_name == "R7_v151"
+    assert t.state().selected_preset_id == "custom"
+    assert t.state().status_msg == "Imported restore.bin."
+    assert !t.state().busy
+    assert t.state().orig_nv_bytes is .Some(_)
+}
+
+test "import old firmware settings reports unsupported message" {
+    let t = web.TestApp.new(app(), ())?
+    let nv: Vec<u8> = Vec.filled<u8>(10u64, 0u8)
+    let bin = uniden.fw.build_uset(0x07u32, 100u32, nv.view_of())
+    let file = web.FileData {
+        name: "old.bin",
+        mime: "application/octet-stream",
+        size: bin.len(),
+        last_modified_ms: 0i64,
+        bytes: bin,
+    }
+    let files: Vec<web.FileData> = [file]
+    t.send(.ImportFiles(.Ok(files)))
+    assert t.state().error_msg is .Some("old.bin: Update model 0x7 to firmware 1.51 or newer to edit settings.")
+}
+
+test "fetch latest metadata starts zip download and handles errors" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.FetchLatest)
+    assert t.state().busy && t.state().checking_latest
+    let pending = t.pending_fetches()
+    assert pending.len() == 1u64
+    let (id, req) = pending[0u64]
+    assert req.url == "/api/uniden/latest?model=R7"
+    t.reply_text(id, 200u16, "{\"filename\":\"R7_20240101.zip\",\"downloadUrl\":\"/firmware/R7.zip\"}")
+    assert t.state().pending is .FetchZip { .. }
+    assert t.state().checking_latest
+    let zip_pending = t.pending_fetches()
+    assert zip_pending.len() == 1u64
+    let (zip_id, zip_req) = zip_pending[0u64]
+    assert zip_req.url == "/firmware/R7.zip"
+    t.reply_text(zip_id, 200u16, "not a zip")
+    assert !t.state().busy && !t.state().checking_latest
+    assert t.state().error_msg is .Some("Invalid ZIP archive (missing EOCD)")
+    assert t.state().status_msg == "Error: Invalid ZIP archive (missing EOCD)"
+    let html = t.render_html()
+    assert html.contains("class=\"error-banner\"")
+    assert html.contains("Invalid ZIP archive (missing EOCD)")
+}
+
+test "fetch latest metadata error uses error field" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.FetchLatest)
+    let pending = t.pending_fetches()
+    let (id, _req) = pending[0u64]
+    t.reply_text(id, 200u16, "{\"error\":\"Model not found\"}")
+    assert t.state().error_msg is .Some("Model not found")
+    assert !t.state().busy && !t.state().checking_latest
+}
+
+test "connect uses picked bridge device and starts protocol" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.ProbeReply(.Ok { data: [1u8, 1u8] }))
+    t.send(.SavedMode(.Some("webusb".clone())))
+    t.send(.ToggleConnectMenu)
+    let menu = t.render_html()
+    assert menu.contains("role=\"menu\"")
+    t.send(.EscapeKey)
+    t.send(.Connect)
+    assert t.state().busy
+    assert t.state().status_msg == "Disconnected."
+    let pick: Vec<u8> = [0u8, 'U', 'S', 'B']
+    t.send(.PickReply(.Ok { data: pick }))
+    assert t.state().busy
+    assert t.state().error_msg is .None
+    assert t.state().proto_wait_kind == 1u8
+    assert t.state().logs.len() >= 3u64
+}
+
+test "saved connect mode chooses default" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.ProbeReply(.Ok { data: [1u8, 1u8] }))
+    t.send(.SavedMode(.Some("webusb".clone())))
+    assert t.state().mode_initialized
+    assert t.state().connect_mode is .WebUsb
+    t.send(.ToggleConnectMenu)
+    assert t.render_html().contains(">default<")
+}

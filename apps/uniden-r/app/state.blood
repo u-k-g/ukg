@@ -1,0 +1,1214 @@
+namespace uniden.app
+
+@derive(Copy, Eq, Show)
+pub enum MainTab {
+    Update
+    Settings
+    Wifi
+    Log
+}
+
+@derive(Copy, Eq, Show)
+pub enum FetchOrigin {
+    Button
+    Connect
+}
+
+pub enum PendingFetch {
+    None
+    FetchMeta { slug: str, origin: FetchOrigin }
+    FetchZip { slug: str, filename: str, origin: FetchOrigin }
+}
+
+pub struct SchemaOption {
+    pub name: str
+    pub nv_len: u64
+}
+
+pub struct State {
+    pub main_tab: MainTab
+    pub busy: bool
+    pub checking_latest: bool
+    pub status_msg: str
+    pub error_msg: Option<str>
+    pub logs: Vec<str>
+
+    pub connected_label: Option<str>
+    pub device_info: Option<DeviceInfo>
+    pub device_active: bool
+    pub connect_mode: ConnectMode
+    pub connect_attempt_mode: ConnectMode
+    pub connect_menu_open: bool
+    pub has_web_usb: bool
+    pub has_web_serial: bool
+    pub probe_done: bool
+    pub mode_storage_done: bool
+    pub mode_initialized: bool
+    pub saved_mode: Option<str>
+    pub shell_rect: Option<web.Rect>
+    pub reduce_motion: bool
+    pub clock_ms: i64
+    pub timezone: BrowserTimezone
+    pub tz_done: bool
+
+    pub schema_name: str
+    pub schema: uniden.Schema
+    pub presets: Vec<uniden.SettingsPreset>
+    pub schema_options: Vec<SchemaOption>
+    pub tabs: Vec<uniden.TabInfo>
+    pub settings_unsupported: Option<str>
+    pub auto_timezone: bool
+    pub settings_values: Vec<i32>
+    pub device_settings_values: Option<Vec<i32>>
+    pub orig_nv_bytes: Option<Vec<u8>>
+    pub settings_tab: str
+    pub search_query: str
+    pub selected_preset_id: str
+
+    pub fw_slug: str
+    pub fw_file_name: Option<str>
+    pub fw_bin_bytes: Option<Vec<u8>>
+    pub fw_blocks: Vec<uniden.fw.FirmwareBlock>
+    pub latest_summary: VersionSummary
+    pub selected_blocks: Vec<bool>
+    pub flash_progress: Option<FlashProgressInfo>
+    pub fw_file_gen: u64
+    pub import_file_gen: u64
+
+    pub wifi_current: str
+    pub wifi_ssid: str
+    pub wifi_pass: str
+    pub show_pass: bool
+
+    pub current_pacer: PacerState
+    pub latest_pacer: PacerState
+
+    pub meta_req: Option<web.RequestId>
+    pub zip_req: Option<web.RequestId>
+    pub pending: PendingFetch
+
+    pub proto_protocol: uniden.protocol.ProtocolState
+    pub proto_phase: ProtoPhase
+    pub proto_op: Option<uniden.protocol.OpState>
+    pub proto_wait_kind: u8
+    pub proto_wait_key: str
+    pub proto_wait_gen: u64
+    pub proto_sleep_ms: u32
+    pub proto_req_seq: u64
+}
+
+pub enum Msg {
+    ProbeReply(web.BridgeReply)
+    TimezoneReply(web.BridgeReply)
+    SavedMode(Option<str>)
+    SavedModel(Option<str>)
+    ReducedMotion(bool)
+    Clock(web.ClockEvent)
+    ShellRect(Option<web.Rect>)
+
+    Connect
+    ToggleConnectMenu
+    CloseConnectMenu
+    SelectWebUsb
+    SelectWebSerial
+    Disconnect
+    EscapeKey
+    WindowPointerDown(web.PointerEvent)
+    PickReply(web.BridgeReply)
+    ProtoReply(web.BridgeReply)
+    ProtoTimer(u64)
+
+    SetMainTab(MainTab)
+
+    SetFwSlug(str)
+    FetchLatest
+    FwFilePick
+    FwFiles(Result<Vec<web.FileData>, web.FileError>)
+    ToggleFwBlock(u64, bool)
+    StartUpdate
+    CurrentPaceTick
+    LatestPaceTick
+    MetaResponse(Result<web.Response, web.NetError>)
+    ZipResponse(Result<web.Response, web.NetError>)
+
+    SetSchema(str)
+    LoadSettings
+    SaveSettings
+    ImportPick
+    ImportFiles(Result<Vec<web.FileData>, web.FileError>)
+    ExportSettings
+    SetPreset(str)
+    ToggleAutoTimezone(bool)
+    SetSettingsTab(str)
+    SetSearch(str)
+    SetSetting(u64, i32)
+    RevertSetting(u64)
+
+    SetWifiSsid(str)
+    SetWifiPass(str)
+    ToggleShowPass
+    ReadWifi
+    SaveWifi
+
+    ClearLogs
+}
+
+pub fn init(move _p: ()) -> State {
+    let schema_name = "R7_v151".clone()
+    let schema = match uniden.get_schema_by_name(schema_name) {
+        .Some(sc) => sc,
+        .None => uniden.Schema {
+            name: "",
+            version: 0i32,
+            nv_len: 0u64,
+            k_level_raw: .None,
+            settings: [],
+        },
+    }
+    let tz = BrowserTimezone { gmt: 0i32, dst_on: false, label: "" }
+    let (initial_values, initial_preset) =
+        build_initial_offline_settings(schema, schema_name, tz, true)
+    let presets = uniden.presets_for_schema(schema_name)
+    let schema_options: Vec<SchemaOption> = []
+    for sc in uniden.schemas() {
+        schema_options.push(SchemaOption { name: sc.name.clone(), nv_len: sc.nv_len })
+    }
+    State {
+        main_tab: .Update,
+        busy: false,
+        checking_latest: false,
+        status_msg: "Plug in your Uniden R Series detector and click Connect.".clone(),
+        error_msg: .None,
+        logs: [],
+        connected_label: .None,
+        device_info: .None,
+        device_active: false,
+        connect_mode: .WebUsb,
+        connect_attempt_mode: .WebUsb,
+        connect_menu_open: false,
+        has_web_usb: true,
+        has_web_serial: true,
+        probe_done: false,
+        mode_storage_done: false,
+        mode_initialized: false,
+        saved_mode: .None,
+        shell_rect: .None,
+        reduce_motion: false,
+        clock_ms: 0i64,
+        timezone: tz,
+        tz_done: false,
+        schema_name,
+        schema,
+        presets,
+        schema_options,
+        tabs: uniden.tabs(),
+        settings_unsupported: .None,
+        auto_timezone: true,
+        settings_values: initial_values,
+        device_settings_values: .None,
+        orig_nv_bytes: .None,
+        settings_tab: "user".clone(),
+        search_query: "".clone(),
+        selected_preset_id: initial_preset,
+        fw_slug: "R7".clone(),
+        fw_file_name: .None,
+        fw_bin_bytes: .None,
+        fw_blocks: [],
+        latest_summary: empty_versions(),
+        selected_blocks: [],
+        flash_progress: .None,
+        fw_file_gen: 0u64,
+        import_file_gen: 0u64,
+        wifi_current: "".clone(),
+        wifi_ssid: "".clone(),
+        wifi_pass: "".clone(),
+        show_pass: false,
+        current_pacer: PacerState.new(),
+        latest_pacer: PacerState.new(),
+        meta_req: .None,
+        zip_req: .None,
+        pending: .None,
+        proto_protocol: uniden.protocol.ProtocolState.new(false, false),
+        proto_phase: .Idle,
+        proto_op: .None,
+        proto_wait_kind: 0u8,
+        proto_wait_key: "".clone(),
+        proto_wait_gen: 0u64,
+        proto_sleep_ms: 0u32,
+        proto_req_seq: 0u64,
+    }
+}
+
+// ── State queries ────────────────────────────────────────────────────────────
+
+pub fn device_versions(info: Option<DeviceInfo>) -> VersionSummary {
+    match info {
+        .None => empty_versions(),
+        .Some(d) => VersionSummary {
+            ui: .Some(d.version_ui),
+            dsp: d.version_dsp,
+            gps: d.version_gps,
+            db: d.version_gps_db,
+            sound: d.version_sound,
+            ble: d.version_ble,
+        },
+    }
+}
+
+pub fn has_gps_for(info: Option<DeviceInfo>) -> bool {
+    match info {
+        .None => true,
+        .Some(d) => d.model_id != 0x01u32,
+    }
+}
+
+pub fn has_ble_for(info: Option<DeviceInfo>) -> bool {
+    match info {
+        .None => false,
+        .Some(d) => d.supports_bt,
+    }
+}
+
+pub fn has_wifi_for(info: Option<DeviceInfo>) -> bool {
+    match info {
+        .None => true,
+        .Some(d) => d.supports_wifi,
+    }
+}
+
+pub fn version_keys_for_state(s: State) -> Vec<u8> {
+    version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
+}
+
+pub fn current_device_versions(s: State) -> VersionSummary {
+    device_versions(s.device_info)
+}
+
+pub fn hero_model_name(s: State) -> str {
+    match s.device_info {
+        .Some(d) => d.model_name.clone(),
+        .None => display_name_for_slug(s.fw_slug),
+    }
+}
+
+pub fn hero_image(s: State) -> str {
+    match s.device_info {
+        .Some(d) => detector_image_for(d.model_name),
+        .None => detector_image_for(s.fw_slug),
+    }
+}
+
+pub fn hero_alt(s: State) -> str {
+    match s.device_info {
+        .Some(d) => d.model_name.clone(),
+        .None => s.schema_name.split("_")[0].clone(),
+    }
+}
+
+pub fn modified_count(s: State) -> u64 {
+    match s.device_settings_values {
+        .None => 0u64,
+        .Some(dev) => {
+            let count = 0u64
+            let vals = s.settings_values
+            for i in 0..s.schema.settings.len() {
+                let a: i32 = if i < vals.len() { vals[i] } else { 0i32 }
+                let b: i32 = if i < dev.len() { dev[i] } else { 0i32 }
+                if a != b { count += 1u64 }
+            }
+            count
+        }
+    }
+}
+
+pub fn modified_count_for_tab(s: State, tab_id: str) -> u64 {
+    match s.device_settings_values {
+        .None => 0u64,
+        .Some(dev) => {
+            let count = 0u64
+            let vals = s.settings_values
+            for i in 0..s.schema.settings.len() {
+                if s.schema.settings[i].tab != tab_id { continue }
+                let a: i32 = if i < vals.len() { vals[i] } else { 0i32 }
+                let b: i32 = if i < dev.len() { dev[i] } else { 0i32 }
+                if a != b { count += 1u64 }
+            }
+            count
+        }
+    }
+}
+
+pub fn is_setting_modified(s: State, idx: u64) -> bool {
+    if idx >= s.schema.settings.len() { return false }
+    match s.device_settings_values {
+        .None => false,
+        .Some(dev) => {
+            let vals = s.settings_values
+            let a: i32 = if idx < vals.len() { vals[idx] } else { 0i32 }
+            let b: i32 = if idx < dev.len() { dev[idx] } else { 0i32 }
+            a != b
+        }
+    }
+}
+
+pub fn format_setting_label(schema: uniden.Schema, menu_idx: u64, vals: [i32], val: i32) -> str {
+    if menu_idx >= schema.settings.len() { return "${val}" }
+    let menu = schema.settings[menu_idx]
+    let opts = uniden.get_active_options(schema, menu, vals)
+    for i in 0..opts.values.len() {
+        if opts.values[i] == val {
+            if i < opts.labels.len() {
+                return opts.labels[i].clone()
+            }
+            return "${val}"
+        }
+    }
+    "${val}"
+}
+
+pub fn device_value_label(s: State, menu_idx: u64) -> str {
+    match s.device_settings_values {
+        .None => "".clone(),
+        .Some(dev) => {
+            let v: i32 = if menu_idx < dev.len() { dev[menu_idx] } else { 0i32 }
+            format_setting_label(s.schema, menu_idx, dev, v)
+        }
+    }
+}
+
+// ── Logging and action wrappers ──────────────────────────────────────────────
+
+pub fn log_message(mut s: State, msg: str) {
+    let ts = format_time_utc(s.clock_ms)
+    let line = "[${ts}] ${msg}"
+    if s.logs.len() > 200u64 {
+        let keep = s.logs.len() - 200u64
+        let next: Vec<str> = []
+        for i in keep..s.logs.len() {
+            next.push(s.logs[i].clone())
+        }
+        s.logs = next
+    }
+    s.logs.push(line)
+}
+
+pub fn start_action(mut s: State, label: str) {
+    s.busy = true
+    s.error_msg = .None
+    s.status_msg = label.clone()
+    log_message(mut s, label)
+}
+
+pub fn fail_action(mut s: State, msg: str) {
+    s.error_msg = .Some(msg.clone())
+    s.status_msg = "Error: ${msg}"
+    log_message(mut s, "ERROR: ${msg}")
+    s.busy = false
+    s.checking_latest = false
+    s.pending = .None
+    s.meta_req = .None
+    s.zip_req = .None
+}
+
+pub fn sync_current_pacing(mut s: State) {
+    let src = device_versions(s.device_info)
+    let keys = version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
+    pace_update(mut s.current_pacer, src, keys)
+}
+
+pub fn sync_latest_pacing(mut s: State) {
+    let keys = version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
+    pace_update(mut s.latest_pacer, s.latest_summary, keys)
+}
+
+// ── Connection and menu actions ──────────────────────────────────────────────
+
+pub fn maybe_init_connect_mode(mut s: State) {
+    if !s.probe_done || !s.mode_storage_done || s.mode_initialized { return }
+    let chosen: ConnectMode = if s.saved_mode is .Some(m) {
+        if m == "webusb" && s.has_web_usb {
+            .WebUsb
+        } else if m == "webserial" && s.has_web_serial {
+            .WebSerial
+        } else if !s.has_web_serial {
+            .WebUsb
+        } else if !s.has_web_usb {
+            .WebSerial
+        } else {
+            // Linux and Windows kernels normally bind cp210x/cdc_acm, matching
+            // the original user-agent default for those platforms.
+            .WebSerial
+        }
+    } else if !s.has_web_serial {
+        .WebUsb
+    } else if !s.has_web_usb {
+        .WebSerial
+    } else {
+        .WebSerial
+    }
+    s.connect_mode = chosen
+    s.mode_initialized = true
+}
+
+pub fn disconnect_transport(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.device_active {
+        close_device(mut c)
+        s.device_active = false
+    }
+    reset_protocol_state(mut s)
+    s.connected_label = .None
+    s.device_info = .None
+    s.settings_unsupported = .None
+    s.device_settings_values = .None
+    s.status_msg = "Disconnected.".clone()
+    log_message(mut s, "Disconnected.")
+    sync_current_pacing(mut s)
+}
+
+pub fn start_connect(mut s: State, mut c: web.Cmds<Msg>, mode: ConnectMode) {
+    if s.busy { return }
+    s.busy = true
+    s.error_msg = .None
+    let mode_name = mode.display_name()
+    let label = "Connecting via ${mode_name}..."
+    s.status_msg = label.clone()
+    log_message(mut s, label)
+    s.connect_attempt_mode = mode
+    disconnect_transport(mut s, mut c)
+    request_pick(mut c, mode, BRIDGE_REPLY_PICK)
+}
+
+pub fn handle_pick_reply(mut s: State, mut c: web.Cmds<Msg>, reply: web.BridgeReply) {
+    match reply {
+        .Err { message } => fail_action(mut s, message),
+        .Ok { data } => {
+            match decode_pick(data) {
+                .Err(msg) => fail_action(mut s, msg),
+                .Ok(pick) => {
+                    s.device_active = true
+                    let label = pick.label.clone()
+                    let is_usb_c = pick.is_usb_c
+                    start_connect_picked(mut s, mut c, label, s.connect_attempt_mode, is_usb_c)
+                }
+            }
+        }
+    }
+}
+
+pub fn apply_loaded_timezone(s: State, schema: uniden.Schema, vals: Vec<i32>) -> Vec<i32> {
+    if s.auto_timezone {
+        apply_browser_timezone(schema, vals, s.timezone)
+    } else {
+        vals
+    }
+}
+
+// ── Offline schema and settings actions ──────────────────────────────────────
+
+pub fn switch_offline_schema(mut s: State, name: str) {
+    s.schema_name = name.clone()
+    match uniden.get_schema_by_name(name) {
+        .None => (),
+        .Some(sc) => {
+            s.orig_nv_bytes = .None
+            s.device_settings_values = .None
+            let (vals, preset_id) = build_initial_offline_settings(sc, name, s.timezone, s.auto_timezone)
+            s.presets = uniden.presets_for_schema(name)
+            s.settings_values = vals
+            s.selected_preset_id = preset_id
+            let slug = name.split("_")[0].replace("NZ", "")
+            if is_download_slug(slug) {
+                s.fw_slug = slug
+            }
+            s.schema = sc
+        }
+    }
+}
+
+pub fn select_offline_model(mut s: State, mut c: web.Cmds<Msg>, slug: str) {
+    s.fw_slug = slug.clone()
+    c.storage_set(MODEL_STORAGE_KEY, slug)
+    match uniden.latest_schema_name_for_slug(slug) {
+        .Some(name) => switch_offline_schema(mut s, name),
+        .None => (),
+    }
+}
+
+pub fn update_setting_state(mut s: State, idx: u64, new_val: i32) {
+    if idx < s.schema.settings.len() {
+        let name = s.schema.settings[idx].name
+        if (name == "GMT" || name == "DST") && s.auto_timezone {
+            s.auto_timezone = false
+        }
+    }
+    s.selected_preset_id = "custom".clone()
+    let next = change_setting(s.schema, s.settings_values, idx, new_val)
+    s.settings_values = next
+}
+
+pub fn revert_setting_state(mut s: State, idx: u64) {
+    if idx < s.schema.settings.len() {
+        let name = s.schema.settings[idx].name
+        if (name == "GMT" || name == "DST") && s.auto_timezone {
+            s.auto_timezone = false
+        }
+    }
+    let dev_val: Option<i32> = .None
+    if idx < s.settings_values.len() {
+        match s.device_settings_values {
+            .Some(dev) => {
+                if idx < dev.len() {
+                    dev_val = .Some(dev[idx])
+                }
+            }
+            .None => (),
+        }
+    }
+    match dev_val {
+        .Some(v) => s.settings_values.items.set(idx, v),
+        .None => (),
+    }
+}
+
+pub fn toggle_auto_timezone_state(mut s: State, enabled: bool) {
+    s.auto_timezone = enabled
+    if enabled {
+        let next = apply_browser_timezone(s.schema, s.settings_values, s.timezone)
+        s.settings_values = next
+    }
+}
+
+pub fn apply_preset_selection(mut s: State, preset: uniden.SettingsPreset) {
+    let base = match s.device_settings_values {
+        .Some(dev) => dev.clone(),
+        .None => uniden.create_default_values(s.schema),
+    }
+    let res = uniden.apply_preset(s.schema, base, preset)
+    let (next, applied_count) = res
+    s.settings_values = apply_loaded_timezone(s, s.schema, next)
+    s.selected_preset_id = preset.id.clone()
+    let hero = hero_model_name(s)
+    s.status_msg = "Loaded \"${preset.label}\" (${applied_count} settings). Click Write to ${hero} or Export to persist."
+    log_message(mut s, "Loaded preset \"${preset.label}\" (${applied_count} settings).")
+}
+
+// ── Firmware actions ─────────────────────────────────────────────────────────
+
+pub fn launch_fetch_meta(mut s: State, mut c: web.Cmds<Msg>, slug: str, origin: FetchOrigin) {
+    s.checking_latest = true
+    log_message(mut s, "Checking Uniden for latest ${slug} release...")
+    s.pending = .FetchMeta { slug: slug.clone(), origin }
+    let url = "/api/uniden/latest?model=${slug}"
+    s.meta_req = .Some(c.fetch(web.Request.get(url)))
+}
+
+pub fn start_fetch_latest_button(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.busy { return }
+    let slug = s.fw_slug.clone()
+    let label = "Fetching latest ${slug} release..."
+    start_action(mut s, label)
+    launch_fetch_meta(mut s, mut c, slug, .Button)
+}
+
+pub fn net_error_text(e: web.NetError) -> str {
+    match e {
+        .Offline => "Failed to fetch".clone(),
+        .Timeout => "Request timed out".clone(),
+        .Aborted => "The operation was aborted".clone(),
+        .TooLarge => "Response too large".clone(),
+        .NoContent => "No content".clone(),
+        .Status(code, msg) => "Lookup failed (HTTP ${code})".clone(),
+        .Decode(msg) => msg.clone(),
+    }
+}
+
+pub struct LatestMeta {
+    pub filename: str
+    pub download_url: str
+}
+
+fn meta_lookup_error(body: [u8], fallback: str) -> str {
+    let cur = std.json.Cursor.new(body)
+    let err_res: Result<Option<str>, std.json.Bad> = try { cur.opt_str("error")? }
+    match err_res {
+        .Ok(.Some(msg)) => msg,
+        .Ok(.None) => fallback,
+        .Err(_) => fallback,
+    }
+}
+
+fn parse_latest_meta(resp: web.Response) -> Result<LatestMeta, str> {
+    let cur = std.json.Cursor.new(resp.body)
+    let fn_res: Result<Option<str>, std.json.Bad> = try { cur.opt_str("filename")? }
+    let url_res: Result<Option<str>, std.json.Bad> = try { cur.opt_str("downloadUrl")? }
+    let filename = match fn_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("Invalid JSON response".clone()),
+    }
+    let download_url = match url_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("Invalid JSON response".clone()),
+    }
+    match (filename, download_url) {
+        (.Some(filename), .Some(download_url)) if !filename.is_empty() && !download_url.is_empty() => {
+            .Ok(LatestMeta { filename, download_url })
+        }
+        _ => {
+            let fallback = "Lookup failed (HTTP ${resp.status})"
+            .Err(meta_lookup_error(resp.body.view_of(), fallback))
+        }
+    }
+}
+
+fn handle_fetch_failure(mut s: State, mut c: web.Cmds<Msg>, origin: FetchOrigin, slug: str, msg: str) {
+    s.checking_latest = false
+    s.pending = .None
+    s.meta_req = .None
+    s.zip_req = .None
+    match origin {
+        .Button => fail_action(mut s, msg),
+        .Connect => {
+            log_message(mut s, "Latest release check failed: ${msg}")
+            s.busy = false
+            s.status_msg = "Connected to Uniden ${hero_model_name(s)}."
+        }
+    }
+}
+
+pub fn handle_meta_response(mut s: State, mut c: web.Cmds<Msg>, res: Result<web.Response, web.NetError>) {
+    s.meta_req = .None
+    let slug = s.fw_slug.clone()
+    let origin: FetchOrigin = .Button
+    let got = false
+    match s.pending {
+        .FetchMeta { slug: ps, origin: po } => {
+            slug = ps.clone()
+            origin = po
+            got = true
+        }
+        _ => (),
+    }
+    if !got {
+        return
+    }
+    match res {
+        .Err(err) => {
+            let msg = match err {
+                .Status(code, body) => {
+                    let fallback = "Lookup failed (HTTP ${code})"
+                    let body_bytes = std.bytes.of_str(body)
+                    meta_lookup_error(body_bytes.view_of(), fallback)
+                }
+                .Decode(msg) => msg,
+                _ => net_error_text(err),
+            }
+            handle_fetch_failure(mut s, mut c, origin, slug, msg)
+        }
+        .Ok(resp) => {
+            match parse_latest_meta(resp) {
+                .Err(msg) => handle_fetch_failure(mut s, mut c, origin, slug, msg),
+                .Ok(meta) => {
+                    log_message(mut s, "Downloading ${meta.filename}...")
+                    s.pending = .FetchZip {
+                        slug: slug.clone(),
+                        filename: meta.filename.clone(),
+                        origin,
+                    }
+                    s.zip_req = .Some(c.fetch(web.Request.get(meta.download_url)))
+                }
+            }
+        }
+    }
+}
+
+pub fn handle_zip_response(mut s: State, mut c: web.Cmds<Msg>, res: Result<web.Response, web.NetError>) {
+    s.zip_req = .None
+    let slug = s.fw_slug.clone()
+    let filename = "".clone()
+    let origin: FetchOrigin = .Button
+    let got = false
+    match s.pending {
+        .FetchZip { slug: ps, filename: pf, origin: po } => {
+            slug = ps.clone()
+            filename = pf.clone()
+            origin = po
+            got = true
+        }
+        _ => (),
+    }
+    if !got {
+        return
+    }
+    match res {
+        .Err(err) => {
+            let msg = match err {
+                .Status(code, _) => "Download failed (HTTP ${code})",
+                .Decode(m) => m,
+                _ => net_error_text(err),
+            }
+            handle_fetch_failure(mut s, mut c, origin, slug, msg)
+        }
+        .Ok(resp) => {
+            let body = resp.body.clone()
+            match load_firmware_bytes(mut s, filename, move body) {
+                .Err(msg) => handle_fetch_failure(mut s, mut c, origin, slug, msg),
+                .Ok(()) => {
+                    s.checking_latest = false
+                    s.pending = .None
+                    match origin {
+                        .Button => {
+                            s.status_msg = "Loaded latest ${slug} firmware."
+                            s.busy = false
+                        }
+                        .Connect => {
+                            s.status_msg = "Connected to Uniden ${hero_model_name(s)}."
+                            s.busy = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn load_firmware_bytes(mut s: State, name: str, move bytes: Vec<u8>) -> Result<(), str> {
+    let lower = std.text.ascii_lower_str(name)
+    let bin_name = name.clone()
+    let bin_bytes = bytes
+    if lower.ends_with(".zip") {
+        match uniden.fw.extract_bin_from_zip(bin_bytes) {
+            .Err(e) => return .Err(uniden.fw.zip_error_message(e)),
+            .Ok(entry) => {
+                bin_name = entry.name
+                bin_bytes = entry.data
+            }
+        }
+    }
+    let blocks = match uniden.fw.parse_firmware_bin(bin_bytes) {
+        .Ok(b) => b,
+        .Err(code) => return .Err("Invalid Uniden .bin container (code ${code})"),
+    }
+    let summary = summarize_blocks(blocks)
+    let byte_len = bin_bytes.len()
+    let block_count = blocks.len()
+    s.fw_file_name = .Some(bin_name.clone())
+    s.fw_bin_bytes = .Some(bin_bytes)
+    s.fw_blocks = blocks
+    let sel: Vec<bool> = []
+    for _i in 0..block_count {
+        sel.push(true)
+    }
+    s.selected_blocks = sel
+    s.latest_pacer.clear()
+    s.latest_summary = summary
+    sync_latest_pacing(mut s)
+    log_message(mut s, "Loaded ${bin_name}: ${block_count} block(s), ${group_thousands(byte_len)} bytes.")
+    .Ok(())
+}
+
+pub fn file_error_text(e: web.FileError) -> str {
+    match e {
+        .NotFound => "No file selected.".clone(),
+        .TooLarge { name, size, max } => {
+            "File ${name} is too large (${size} bytes; limit ${max})."
+        }
+        .TooMany { count, max } => "Too many files selected (${count}; limit ${max}).",
+        .ReadFailed(msg) => msg.clone(),
+    }
+}
+
+pub fn handle_firmware_files(mut s: State, mut c: web.Cmds<Msg>, res: Result<Vec<web.FileData>, web.FileError>) {
+    s.fw_file_gen += 1u64
+    match res {
+        .Err(err) => {
+            let msg = file_error_text(err)
+            s.error_msg = .Some(msg.clone())
+            s.status_msg = "Error: ${msg}"
+            log_message(mut s, "ERROR: ${msg}")
+        }
+        .Ok(files) => {
+            if files.is_empty() { return }
+            let name = files[0u64].name.clone()
+            let bytes = files[0u64].bytes.clone()
+            let label = "Loading ${name}..."
+            start_action(mut s, label)
+            match load_firmware_bytes(mut s, name, bytes) {
+                .Ok(()) => {
+                    s.status_msg = "Loaded ${name}."
+                    s.busy = false
+                }
+                .Err(msg) => fail_action(mut s, msg),
+            }
+        }
+    }
+}
+
+pub fn flash_selected_firmware(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected_label is .None || s.device_info is .None || s.fw_bin_bytes is .None { return }
+    let info = match s.device_info {
+        .Some(d) => d.clone(),
+        .None => return,
+    }
+    let selected_count = {
+        let n = 0u64
+        for i in 0..s.fw_blocks.len() {
+            if i < s.selected_blocks.len() && s.selected_blocks[i] { n += 1u64 }
+        }
+        n
+    }
+    if selected_count == 0u64 {
+        s.error_msg = .Some("Select at least one firmware block to flash.".clone())
+        return
+    }
+    let label = "Flashing ${selected_count} block(s) to ${info.model_name}..."
+    start_action(mut s, label)
+    start_flash_selected_op(mut s, mut c)
+}
+
+// ── Settings import/export and device IO ─────────────────────────────────────
+
+pub fn import_settings_file(mut s: State, name: str, move bytes: Vec<u8>) {
+    let label = "Importing ${name}..."
+    start_action(mut s, label)
+    let parsed = match uniden.fw.parse_uset(bytes) {
+        .Ok(u) => u,
+        .Err(code) => {
+            fail_action(mut s, "Invalid Uniden settings .bin file (code ${code})")
+            return
+        }
+    }
+    let matched = uniden.schema_for_device(parsed.model_id, parsed.version_ui.to_i32())
+    let model_label = "model 0x${format_hex_u32(parsed.model_id)}"
+    let unsupported = unsupported_message(matched, model_label)
+    let sc = match matched {
+        .Ok(sc) => sc,
+        .OldFirmware(_) => {
+            fail_action(mut s, "${name}: ${unsupported}")
+            return
+        }
+        .UnknownModel => {
+            fail_action(mut s, "${name}: ${unsupported}")
+            return
+        }
+    }
+    let schema_name = sc.name.clone()
+    let nv_len = sc.nv_len
+    let padded = Vec.filled<u8>(nv_len, 0xffu8)
+    let copy_len = if parsed.nv_data.len() < nv_len { parsed.nv_data.len() } else { nv_len }
+    for i in 0..copy_len {
+        padded.items.set(i, parsed.nv_data[i])
+    }
+    if s.device_settings_values is .None {
+        s.orig_nv_bytes = .Some(padded.clone())
+    }
+    let decoded = uniden.decode_nv_to_settings(sc, padded)
+    let presets = uniden.presets_for_schema(schema_name)
+    let next_values = apply_loaded_timezone(s, sc, decoded)
+    s.schema_name = schema_name
+    s.schema = sc
+    s.presets = presets
+    s.settings_values = next_values
+    s.selected_preset_id = "custom".clone()
+    s.status_msg = "Imported ${name}."
+    s.error_msg = .None
+    s.busy = false
+}
+
+pub fn handle_import_files(mut s: State, res: Result<Vec<web.FileData>, web.FileError>) {
+    s.import_file_gen += 1u64
+    match res {
+        .Err(err) => {
+            let msg = file_error_text(err)
+            s.error_msg = .Some(msg.clone())
+            s.status_msg = "Error: ${msg}"
+            log_message(mut s, "ERROR: ${msg}")
+        }
+        .Ok(files) => {
+            if files.is_empty() { return }
+            let name = files[0u64].name.clone()
+            let bytes = files[0u64].bytes.clone()
+            import_settings_file(mut s, name, bytes)
+        }
+    }
+}
+
+pub fn export_settings_bin(mut s: State, mut c: web.Cmds<Msg>) {
+    let orig: Option<[u8]> = match s.orig_nv_bytes {
+        .Some(bytes) => .Some(bytes.view_of()),
+        .None => .None,
+    }
+    let nv = uniden.encode_settings_to_nv(s.schema, s.settings_values, orig)
+    let info = s.device_info
+    let model_id: u32 = match info {
+        .Some(d) => d.model_id,
+        .None => 0x07u32,
+    }
+    let version_ui: u32 = match info {
+        .Some(d) => d.version_ui.to_u32(),
+        .None => s.schema.version.to_u32(),
+    }
+    let bin = uniden.fw.build_uset(model_id, version_ui, nv.view_of())
+    let filename = "${s.schema_name}_settings.bin"
+    let bin_len = bin.len()
+    c.download(filename, bin.view_of(), web.DownloadOptions { mime: "application/octet-stream" })
+    log_message(mut s, "Exported ${filename} (${bin_len} bytes).")
+}
+
+pub fn load_settings_from_detector(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected_label is .None { return }
+    start_action(mut s, "Reading user settings from detector...")
+    start_load_settings_op(mut s, mut c)
+}
+
+pub fn save_settings_to_detector(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected_label is .None { return }
+    let hero = hero_model_name(s)
+    let label = "Writing user settings to ${hero}..."
+    start_action(mut s, label)
+    let orig: Option<[u8]> = match s.orig_nv_bytes {
+        .Some(bytes) => .Some(bytes.view_of()),
+        .None => .None,
+    }
+    let nv = uniden.encode_settings_to_nv(s.schema, s.settings_values, orig)
+    start_save_settings_op(mut s, mut c, nv)
+}
+
+pub fn read_wifi_info(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected_label is .None { return }
+    start_action(mut s, "Reading Wi-Fi info...")
+    start_read_wifi_op(mut s, mut c)
+}
+
+pub fn save_wifi_info(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected_label is .None { return }
+    start_action(mut s, "Writing Wi-Fi credentials...")
+    let ssid = s.wifi_ssid.clone()
+    let pass = s.wifi_pass.clone()
+    start_save_wifi_op(mut s, mut c, ssid, pass)
+}
+
+// ── App lifecycle ────────────────────────────────────────────────────────────
+
+pub fn on_mount(mut s: State, env: web.Env, mut c: web.Cmds<Msg>) {
+    if env.motion is .Reduced {
+        s.reduce_motion = true
+    }
+    request_probe(mut c, BRIDGE_REPLY_PROBE)
+    request_timezone(mut c, BRIDGE_REPLY_TIMEZONE)
+    c.storage_get(MODE_STORAGE_KEY)
+    c.storage_get(MODEL_STORAGE_KEY)
+    c.clock("clock")
+}
+
+pub fn listen(s: State, mut sub: web.Subs<Msg>) {
+    sub.bridge_reply(BRIDGE_REPLY_PROBE) { r => .ProbeReply(r.clone()) }
+    sub.bridge_reply(BRIDGE_REPLY_TIMEZONE) { r => .TimezoneReply(r.clone()) }
+    sub.bridge_reply(BRIDGE_REPLY_PICK) { r => .PickReply(r.clone()) }
+    sub.storage(MODE_STORAGE_KEY) { move v => .SavedMode(move v) }
+    sub.storage(MODEL_STORAGE_KEY) { move v => .SavedModel(move v) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => .ReducedMotion(on) }
+    sub.clock("clock") { ev => .Clock(ev) }
+    sub.measured("shell") { r => .ShellRect(r.clone()) }
+    sub.files("fw-file") { move r => .FwFiles(move r) }
+    sub.files("import-file") { move r => .ImportFiles(move r) }
+    if s.proto_wait_kind == 1u8 {
+        let key = s.proto_wait_key.clone()
+        sub.bridge_reply(key) { r => .ProtoReply(r.clone()) }
+    }
+    if s.proto_wait_kind == 2u8 {
+        sub.after("proto-sleep", std.time.millis(s.proto_sleep_ms.to_i64()), .ProtoTimer(s.proto_wait_gen))
+    }
+    sub.shortcut("Escape", .EscapeKey, ignore_inputs: false, prevent: false)
+    if s.meta_req is .Some(id) {
+        sub.response(id) { move res => .MetaResponse(move res) }
+    }
+    if s.zip_req is .Some(id) {
+        sub.response(id) { move res => .ZipResponse(move res) }
+    }
+    if s.current_pacer.timer_active {
+        sub.after("current-pace", std.time.millis(s.current_pacer.wait_ms.to_i64()), .CurrentPaceTick)
+    }
+    if s.latest_pacer.timer_active {
+        sub.after("latest-pace", std.time.millis(s.latest_pacer.wait_ms.to_i64()), .LatestPaceTick)
+    }
+    if s.connect_menu_open {
+        sub.window_pointer_down { ev => .WindowPointerDown(ev.clone()) }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .ProbeReply(reply) => {
+            match reply {
+                .Ok { data } => {
+                    match decode_probe(data) {
+                        .Ok(p) => {
+                            s.has_web_usb = p.has_web_usb
+                            s.has_web_serial = p.has_web_serial
+                        }
+                        .Err(_) => (),
+                    }
+                }
+                .Err { .. } => (),
+            }
+            s.probe_done = true
+            maybe_init_connect_mode(mut s)
+        }
+        .TimezoneReply(reply) => {
+            let first = !s.tz_done
+            match reply {
+                .Ok { data } => {
+                    match decode_timezone(data) {
+                        .Ok(tz) => {
+                            s.timezone = tz
+                            s.tz_done = true
+                            if first && s.auto_timezone {
+                                let next = apply_browser_timezone(s.schema, s.settings_values, s.timezone)
+                                s.settings_values = next
+                            }
+                        }
+                        .Err(_) => (),
+                    }
+                }
+                .Err { .. } => (),
+            }
+        }
+        .SavedMode(val) => {
+            s.mode_storage_done = true
+            s.saved_mode = val
+            maybe_init_connect_mode(mut s)
+        }
+        .SavedModel(val) => {
+            match val {
+                .Some(slug) => {
+                    if is_download_slug(slug) && slug != s.fw_slug {
+                        s.fw_slug = slug
+                        match uniden.latest_schema_name_for_slug(s.fw_slug) {
+                            .Some(name) => switch_offline_schema(mut s, name),
+                            .None => (),
+                        }
+                    }
+                }
+                .None => (),
+            }
+        }
+        .ReducedMotion(on) => s.reduce_motion = on,
+        .Clock(ev) => s.clock_ms = ev.epoch_ms,
+        .ShellRect(r) => s.shell_rect = r,
+
+        .Connect => start_connect(mut s, mut c, s.connect_mode),
+        .ToggleConnectMenu => {
+            s.connect_menu_open = !s.connect_menu_open
+            if s.connect_menu_open {
+                c.measure("shell", web.Target.Select(".shell"))
+            }
+        }
+        .CloseConnectMenu => s.connect_menu_open = false,
+        .SelectWebUsb => {
+            s.connect_mode = .WebUsb
+            s.connect_menu_open = false
+            start_connect(mut s, mut c, .WebUsb)
+        }
+        .SelectWebSerial => {
+            s.connect_mode = .WebSerial
+            s.connect_menu_open = false
+            start_connect(mut s, mut c, .WebSerial)
+        }
+        .Disconnect => {
+            s.connect_menu_open = false
+            disconnect_transport(mut s, mut c)
+        }
+        .EscapeKey => s.connect_menu_open = false,
+        .WindowPointerDown(ev) => {
+            if s.connect_menu_open {
+                match s.shell_rect {
+                    .Some(r) => {
+                        let inside = ev.x >= r.left && ev.x <= r.left + r.width &&
+                            ev.y >= r.top && ev.y <= r.top + r.height
+                        if !inside {
+                            s.connect_menu_open = false
+                        }
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .PickReply(reply) => handle_pick_reply(mut s, mut c, reply),
+        .ProtoReply(reply) => proto_reply(mut s, mut c, reply),
+        .ProtoTimer(gen) => proto_timer(mut s, mut c, gen),
+
+        .SetMainTab(tab) => s.main_tab = tab,
+
+        .SetFwSlug(slug) => {
+            select_offline_model(mut s, mut c, slug)
+        }
+        .FetchLatest => start_fetch_latest_button(mut s, mut c),
+        .FwFilePick => {
+            c.read_files("fw-file", web.Target.Select("#firmware-file"), web.ReadFilesOptions { max_bytes: 64_000_000u64 })
+        }
+        .FwFiles(res) => handle_firmware_files(mut s, mut c, res),
+        .ToggleFwBlock(idx, checked) => {
+            if idx < s.selected_blocks.len() {
+                s.selected_blocks.items.set(idx, checked)
+            }
+        }
+        .StartUpdate => flash_selected_firmware(mut s, mut c),
+        .CurrentPaceTick => {
+            let src = device_versions(s.device_info)
+            let keys = version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
+            pace_tick(mut s.current_pacer, src, keys, s.reduce_motion)
+        }
+        .LatestPaceTick => {
+            let keys = version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
+            pace_tick(mut s.latest_pacer, s.latest_summary, keys, s.reduce_motion)
+        }
+        .MetaResponse(res) => handle_meta_response(mut s, mut c, res),
+        .ZipResponse(res) => handle_zip_response(mut s, mut c, res),
+
+        .SetSchema(name) => {
+            if !s.busy {
+                switch_offline_schema(mut s, name)
+            }
+        }
+        .LoadSettings => load_settings_from_detector(mut s, mut c),
+        .SaveSettings => save_settings_to_detector(mut s, mut c),
+        .ImportPick => {
+            c.read_files("import-file", web.Target.Select("#import-settings-file"), web.ReadFilesOptions { max_bytes: 10_485_760u64 })
+        }
+        .ImportFiles(res) => handle_import_files(mut s, res),
+        .ExportSettings => export_settings_bin(mut s, mut c),
+        .SetPreset(id) => {
+            if id.is_empty() {
+                match s.device_settings_values {
+                    .Some(dev) => {
+                        s.settings_values = dev.clone()
+                        s.selected_preset_id = "".clone()
+                        s.status_msg = "Reverted settings to ${hero_model_name(s)}."
+                    }
+                    .None => (),
+                }
+            } else {
+                match uniden.get_preset_by_id(id) {
+                    .Some(preset) => {
+                        if s.schema_name.starts_with(preset.schema_prefix) {
+                            apply_preset_selection(mut s, preset)
+                        }
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .ToggleAutoTimezone(enabled) => toggle_auto_timezone_state(mut s, enabled),
+        .SetSettingsTab(tab) => s.settings_tab = tab,
+        .SetSearch(q) => s.search_query = q,
+        .SetSetting(idx, value) => update_setting_state(mut s, idx, value),
+        .RevertSetting(idx) => revert_setting_state(mut s, idx),
+
+        .SetWifiSsid(v) => s.wifi_ssid = v,
+        .SetWifiPass(v) => s.wifi_pass = v,
+        .ToggleShowPass => s.show_pass = !s.show_pass,
+        .ReadWifi => read_wifi_info(mut s, mut c),
+        .SaveWifi => save_wifi_info(mut s, mut c),
+        .ClearLogs => s.logs = [],
+    }
+}

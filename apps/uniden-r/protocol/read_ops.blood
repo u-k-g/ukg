@@ -1,0 +1,1004 @@
+namespace uniden.protocol
+
+// ---------------------------------------------------------------------------
+// enter_download_mode / enter_usb_c_download_mode / beacon_handshake
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum EnterPhase {
+    Beacon(BeaconState)
+    UsbcOpen
+    UsbcFlush
+    UsbcWriteMagic
+    UsbcReadEcho
+    UsbcFinalFlush
+}
+
+priv struct EnterState {
+    pub protocol: ProtocolState
+    pub timeout_ms: u32
+    pub remaining_ms: u32
+    pub read_timeout_ms: u32
+    pub phase: EnterPhase
+}
+
+pub fn start_enter_download_mode(protocol: ProtocolState, timeout_ms: u32) -> Step {
+    if protocol.is_usb_c {
+        let st = EnterState {
+            protocol: protocol,
+            timeout_ms: timeout_ms,
+            remaining_ms: timeout_ms,
+            read_timeout_ms: 0u32,
+            phase: EnterPhase.UsbcOpen,
+        }
+        running(OpKind.Enter(st), protocol, Action.Open { baud: 230400u32 }, no_effects())
+    } else {
+        let (b, action) = beacon_start(protocol, timeout_ms)
+        let st = EnterState {
+            protocol: protocol,
+            timeout_ms: timeout_ms,
+            remaining_ms: timeout_ms,
+            read_timeout_ms: 0u32,
+            phase: EnterPhase.Beacon(b),
+        }
+        running(OpKind.Enter(st), protocol, action, no_effects())
+    }
+}
+
+pub fn start_enter_download_mode_default(protocol: ProtocolState) -> Step {
+    start_enter_download_mode(protocol, DEFAULT_TIMEOUT_MS)
+}
+
+priv fn resume_enter(move st: EnterState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        EnterPhase.Beacon(b) => {
+            let (b2, p2, prog) = beacon_resume(b, p, result)
+            s.protocol = p2
+            match prog {
+                Progress.Action(action) => {
+                    s.phase = EnterPhase.Beacon(b2)
+                    running(OpKind.Enter(s), p2, action, no_effects())
+                },
+                Progress.Failed(msg) => failed(p2, msg, no_effects()),
+                Progress.Done => {
+                    let q = p2
+                    q.in_session = true
+                    s.protocol = q
+                    finished(q, OpResult.EnterDownloadMode, no_effects())
+                },
+            }
+        },
+        EnterPhase.UsbcOpen => {
+            match result {
+                .Ok(_) => {
+                    p.is_open = true
+                    s.protocol = p
+                    s.phase = EnterPhase.UsbcFlush
+                    running(OpKind.Enter(s), p, Action.Flush, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        EnterPhase.UsbcFlush => {
+            match result {
+                .Ok(_) => {
+                    if s.remaining_ms == 0u32 {
+                        failed(p, USBC_TIMEOUT_MESSAGE, no_effects())
+                    } else {
+                        s.phase = EnterPhase.UsbcWriteMagic
+                        running(OpKind.Enter(s), p, Action.Write { bytes: usbc_magic_bytes() }, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        EnterPhase.UsbcWriteMagic => {
+            match result {
+                .Ok(_) => {
+                    let rt = min_u32(200u32, s.remaining_ms)
+                    s.read_timeout_ms = rt
+                    s.phase = EnterPhase.UsbcReadEcho
+                    running(OpKind.Enter(s), p, Action.ReadExact { len: 3u32, timeout_ms: rt }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        EnterPhase.UsbcReadEcho => {
+            let rt = s.read_timeout_ms
+            if s.remaining_ms > rt {
+                s.remaining_ms = s.remaining_ms - rt
+            } else {
+                s.remaining_ms = 0u32
+            }
+            let matched = match result {
+                .Ok(bytes) => bytes_equal(bytes.view_of(), USBC_MAGIC_BYTES),
+                .Err(_) => false,
+            }
+            if matched {
+                s.phase = EnterPhase.UsbcFinalFlush
+                running(OpKind.Enter(s), p, Action.Flush, no_effects())
+            } else if s.remaining_ms > 0u32 {
+                s.phase = EnterPhase.UsbcWriteMagic
+                running(OpKind.Enter(s), p, Action.Write { bytes: usbc_magic_bytes() }, no_effects())
+            } else {
+                failed(p, USBC_TIMEOUT_MESSAGE, no_effects())
+            }
+        },
+        EnterPhase.UsbcFinalFlush => {
+            match result {
+                .Ok(_) => {
+                    p.in_session = true
+                    s.protocol = p
+                    finished(p, OpResult.EnterDownloadMode, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// read_device_info: SWV, VDF, VSF, VBD, VVR, VLE
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum ReadInfoPhase {
+    Swv
+    Dsp
+    Gps
+    GpsDb
+    Vvr
+    Ble
+}
+
+priv struct ReadInfoState {
+    pub protocol: ProtocolState
+    pub info: DeviceInfo
+    pub model_id: u32
+    pub field: VersionFieldState
+    pub phase: ReadInfoPhase
+}
+
+priv fn empty_device_info() -> DeviceInfo {
+    DeviceInfo {
+        model_id: 0u32,
+        model_name: "",
+        fw_slug: "",
+        supports_bt: false,
+        supports_wifi: false,
+        old_gps_db_key: 0u32,
+        version_ui: 0u32,
+        version_dsp: .None,
+        version_gps: .None,
+        version_sound: .None,
+        voice_ic: .None,
+        version_gps_db: .None,
+        version_ble: .None,
+    }
+}
+
+priv fn build_device_info(model_id: u32, version_ui: u32) -> DeviceInfo {
+    match uniden.get_model_meta(model_id) {
+        .Some(meta) => DeviceInfo {
+            model_id: model_id,
+            model_name: meta.name.clone(),
+            fw_slug: meta.fw_slug.clone(),
+            supports_bt: meta.bt,
+            supports_wifi: meta.wifi,
+            old_gps_db_key: meta.old_gps_db_key,
+            version_ui: version_ui,
+            version_dsp: .None,
+            version_gps: .None,
+            version_sound: .None,
+            voice_ic: .None,
+            version_gps_db: .None,
+            version_ble: .None,
+        },
+        .None => {
+            let name = "Model 0x"
+            name.push(hex_byte_short(model_id.to_u8()))
+            DeviceInfo {
+                model_id: model_id,
+                model_name: name,
+                fw_slug: "",
+                supports_bt: false,
+                supports_wifi: false,
+                old_gps_db_key: 0u32,
+                version_ui: version_ui,
+                version_dsp: .None,
+                version_gps: .None,
+                version_sound: .None,
+                voice_ic: .None,
+                version_gps_db: .None,
+                version_ble: .None,
+            }
+        },
+    }
+}
+
+pub fn start_read_device_info(protocol: ProtocolState) -> Step {
+    let (field, action) = version_field_start(protocol, "SWV", 2u32, 300u32)
+    let st = ReadInfoState {
+        protocol: protocol,
+        info: empty_device_info(),
+        model_id: 0u32,
+        field: field,
+        phase: ReadInfoPhase.Swv,
+    }
+    running(OpKind.ReadInfo(st), protocol, action, no_effects())
+}
+
+priv fn read_info_next_after_dsp(move st: ReadInfoState, p: ProtocolState, move fx: Vec<Effect>) -> Step {
+    if st.model_id != 0x01u32 {
+        let (nf, action) = version_field_start(p, "VSF", 2u32, 300u32)
+        st.field = nf
+        st.phase = ReadInfoPhase.Gps
+        st.protocol = p
+        running(OpKind.ReadInfo(st), p, action, fx)
+    } else {
+        let (nf, action) = version_field_start(p, "VVR", 2u32, 1000u32)
+        st.field = nf
+        st.phase = ReadInfoPhase.Vvr
+        st.protocol = p
+        running(OpKind.ReadInfo(st), p, action, fx)
+    }
+}
+
+priv fn resume_read_info(move st: ReadInfoState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        ReadInfoPhase.Swv => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.Swv
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Failed(msg) => failed(p, msg, no_effects()),
+                FieldProgress.Done(swv) => {
+                    let model_id = (swv >> 10u32) & 0x3fu32
+                    let version_ui = swv & 0x3ffu32
+                    let info = build_device_info(model_id, version_ui)
+                    let fx = one_effect(Effect.DeviceInfo(info.clone()))
+                    s.info = info
+                    s.model_id = model_id
+                    let (nf, action) = version_field_start(p, "VDF", 2u32, 300u32)
+                    s.field = nf
+                    s.phase = ReadInfoPhase.Dsp
+                    s.protocol = p
+                    running(OpKind.ReadInfo(s), p, action, fx)
+                },
+            }
+        },
+        ReadInfoPhase.Dsp => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.Dsp
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Done(raw) => {
+                    s.info.version_dsp = .Some(raw & 0x3ffu32)
+                    let fx = one_effect(Effect.DeviceInfo(s.info.clone()))
+                    read_info_next_after_dsp(s, p, fx)
+                },
+                FieldProgress.Failed(msg) => {
+                    let fx = one_effect(Effect.Log(with_prefix("VDF failed: ", msg)))
+                    read_info_next_after_dsp(s, p, fx)
+                },
+            }
+        },
+        ReadInfoPhase.Gps => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.Gps
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Done(raw) => {
+                    s.info.version_gps = .Some(raw & 0x3ffu32)
+                    let fx = one_effect(Effect.DeviceInfo(s.info.clone()))
+                    let (nf, action) = version_field_start(p, "VBD", 4u32, 300u32)
+                    s.field = nf
+                    s.phase = ReadInfoPhase.GpsDb
+                    s.protocol = p
+                    running(OpKind.ReadInfo(s), p, action, fx)
+                },
+                FieldProgress.Failed(msg) => {
+                    let fx = one_effect(Effect.Log(with_prefix("VSF failed: ", msg)))
+                    let (nf, action) = version_field_start(p, "VBD", 4u32, 300u32)
+                    s.field = nf
+                    s.phase = ReadInfoPhase.GpsDb
+                    s.protocol = p
+                    running(OpKind.ReadInfo(s), p, action, fx)
+                },
+            }
+        },
+        ReadInfoPhase.GpsDb => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.GpsDb
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Done(raw) => {
+                    let fx = no_effects()
+                    if raw <= 99991231u32 {
+                        s.info.version_gps_db = .Some(raw)
+                        fx = one_effect(Effect.DeviceInfo(s.info.clone()))
+                    }
+                    let (nf, action) = version_field_start(p, "VVR", 2u32, 1000u32)
+                    s.field = nf
+                    s.phase = ReadInfoPhase.Vvr
+                    s.protocol = p
+                    running(OpKind.ReadInfo(s), p, action, fx)
+                },
+                FieldProgress.Failed(msg) => {
+                    let fx = one_effect(Effect.Log(with_prefix("VBD failed: ", msg)))
+                    let (nf, action) = version_field_start(p, "VVR", 2u32, 1000u32)
+                    s.field = nf
+                    s.phase = ReadInfoPhase.Vvr
+                    s.protocol = p
+                    running(OpKind.ReadInfo(s), p, action, fx)
+                },
+            }
+        },
+        ReadInfoPhase.Vvr => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.Vvr
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Done(raw) => {
+                    let ic_bits = raw & 0xfc00u32
+                    let voice = if ic_bits == 0x5400u32 {
+                        VoiceIc.La1
+                    } else if ic_bits == 0xa800u32 {
+                        VoiceIc.La2
+                    } else {
+                        VoiceIc.Nu
+                    }
+                    s.info.voice_ic = .Some(voice)
+                    s.info.version_sound = .Some(raw & 0x3ffu32)
+                    let fx = one_effect(Effect.DeviceInfo(s.info.clone()))
+                    if s.info.supports_bt {
+                        let (nf, action) = version_field_start(p, "VLE", 2u32, 300u32)
+                        s.field = nf
+                        s.phase = ReadInfoPhase.Ble
+                        s.protocol = p
+                        running(OpKind.ReadInfo(s), p, action, fx)
+                    } else {
+                        finished(p, OpResult.DeviceInfo(s.info), fx)
+                    }
+                },
+                FieldProgress.Failed(msg) => {
+                    let fx = one_effect(Effect.Log(with_prefix("VVR failed: ", msg)))
+                    if s.info.supports_bt {
+                        let (nf, action) = version_field_start(p, "VLE", 2u32, 300u32)
+                        s.field = nf
+                        s.phase = ReadInfoPhase.Ble
+                        s.protocol = p
+                        running(OpKind.ReadInfo(s), p, action, fx)
+                    } else {
+                        finished(p, OpResult.DeviceInfo(s.info), fx)
+                    }
+                },
+            }
+        },
+        ReadInfoPhase.Ble => {
+            let field = s.field
+            let (field2, p2, prog) = version_field_resume(field, p, result)
+            s.field = field2
+            p = p2
+            match prog {
+                FieldProgress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadInfoPhase.Ble
+                    running(OpKind.ReadInfo(s), p, action, no_effects())
+                },
+                FieldProgress.Done(raw) => {
+                    s.info.version_ble = .Some(raw & 0x3ffu32)
+                    let fx = one_effect(Effect.DeviceInfo(s.info.clone()))
+                    finished(p, OpResult.DeviceInfo(s.info), fx)
+                },
+                FieldProgress.Failed(msg) => {
+                    let fx = one_effect(Effect.Log(with_prefix("VLE failed: ", msg)))
+                    finished(p, OpResult.DeviceInfo(s.info), fx)
+                },
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// read_user_settings (USR) and read_wifi_info (LEG)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum BlobKind {
+    UserSettings
+    WifiInfo
+}
+
+@derive(Copy, Eq, Show)
+priv enum ReadBlobPhase {
+    Syncing
+    WriteCmd
+    ReadDatToken
+    DrainDatToken
+    WriteAckAfterDat
+    ReadLen
+    WriteAckAfterLen
+    ReadPayload
+    WriteAckAfterPayload
+    WriteEnd
+    ReadEndToken
+    DrainEndToken
+    FinalWriteEnd
+}
+
+priv struct ReadBlobState {
+    pub protocol: ProtocolState
+    pub kind: BlobKind
+    pub cmd: str
+    pub dat_timeout_ms: u32
+    pub len: u32
+    pub payload: Vec<u8>
+    pub raw: Vec<u8>
+    pub sync: SyncState
+    pub phase: ReadBlobPhase
+}
+
+pub fn start_read_user_settings(protocol: ProtocolState) -> Step {
+    let (sync, action) = sync_start(protocol, 500u32)
+    let st = ReadBlobState {
+        protocol: protocol,
+        kind: BlobKind.UserSettings,
+        cmd: "USR",
+        dat_timeout_ms: 3000u32,
+        len: 0u32,
+        payload: vec_of([]),
+        raw: vec_of([]),
+        sync: sync,
+        phase: ReadBlobPhase.Syncing,
+    }
+    running(OpKind.ReadBlob(st), protocol, action, no_effects())
+}
+
+pub fn start_read_wifi_info(protocol: ProtocolState) -> Step {
+    let (sync, action) = sync_start(protocol, 500u32)
+    let st = ReadBlobState {
+        protocol: protocol,
+        kind: BlobKind.WifiInfo,
+        cmd: "LEG",
+        dat_timeout_ms: 3000u32,
+        len: 0u32,
+        payload: vec_of([]),
+        raw: vec_of([]),
+        sync: sync,
+        phase: ReadBlobPhase.Syncing,
+    }
+    running(OpKind.ReadBlob(st), protocol, action, no_effects())
+}
+
+priv fn checksum_failure_message(kind: BlobKind, rx: u8, calc: u8) -> str {
+    match kind {
+        BlobKind.UserSettings => {
+            let s = "USR checksum mismatch (got 0x"
+            s.push(hex_byte_short(rx))
+            s.push(", expected 0x")
+            s.push(hex_byte_short(calc))
+            s.push(")")
+            s
+        },
+        BlobKind.WifiInfo => "LEG checksum mismatch",
+    }
+}
+
+priv fn resume_read_blob(move st: ReadBlobState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        ReadBlobPhase.Syncing => {
+            let sync = s.sync
+            let (sync2, p2, prog) = sync_resume(move sync, p, result)
+            s.sync = sync2
+            p = p2
+            match prog {
+                Progress.Action(action) => {
+                    s.protocol = p
+                    s.phase = ReadBlobPhase.Syncing
+                    running(OpKind.ReadBlob(s), p, action, no_effects())
+                },
+                Progress.Done => {
+                    s.protocol = p
+                    s.phase = ReadBlobPhase.WriteCmd
+                    let action = Action.Write { bytes: std.bytes.of_str(s.cmd) }
+                    running(OpKind.ReadBlob(s), p, action, no_effects())
+                },
+                Progress.Failed(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.WriteCmd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = ReadBlobPhase.ReadDatToken
+                    let action = Action.ReadExact { len: 3u32, timeout_ms: s.dat_timeout_ms }
+                    running(OpKind.ReadBlob(s), p, action, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.ReadDatToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == CMD_DATA {
+                        s.phase = ReadBlobPhase.WriteAckAfterDat
+                        running(OpKind.ReadBlob(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.phase = ReadBlobPhase.DrainDatToken
+                        running(OpKind.ReadBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.DrainDatToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message(CMD_DATA, s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+        ReadBlobPhase.WriteAckAfterDat => {
+            match result {
+                .Ok(_) => {
+                    s.phase = ReadBlobPhase.ReadLen
+                    running(OpKind.ReadBlob(s), p, Action.ReadExact { len: 2u32, timeout_ms: 500u32 }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.ReadLen => {
+            match result {
+                .Ok(bytes) => {
+                    s.len = u16_le_value(bytes.view_of())
+                    s.phase = ReadBlobPhase.WriteAckAfterLen
+                    running(OpKind.ReadBlob(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.WriteAckAfterLen => {
+            match result {
+                .Ok(_) => {
+                    s.phase = ReadBlobPhase.ReadPayload
+                    let action = Action.ReadExact { len: s.len + 1u32, timeout_ms: 2000u32 }
+                    running(OpKind.ReadBlob(s), p, action, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.ReadPayload => {
+            match result {
+                .Ok(bytes) => {
+                    let payload_len = s.len.to_u64()
+                    let payload = std.slice.to_vec(bytes.view_of()[0..payload_len])
+                    let rx = bytes[payload_len]
+                    let calc = uniden.fw.xor_checksum(payload.view_of())
+                    if rx != calc {
+                        let msg = checksum_failure_message(s.kind, rx, calc)
+                        p.in_session = false
+                        failed(p, msg, no_effects())
+                    } else {
+                        s.payload = payload
+                        s.phase = ReadBlobPhase.WriteAckAfterPayload
+                        running(OpKind.ReadBlob(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.WriteAckAfterPayload => {
+            match result {
+                .Ok(_) => {
+                    s.phase = ReadBlobPhase.WriteEnd
+                    running(OpKind.ReadBlob(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.WriteEnd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = ReadBlobPhase.ReadEndToken
+                    running(OpKind.ReadBlob(s), p, Action.ReadExact { len: 3u32, timeout_ms: 500u32 }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.ReadEndToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == "END" {
+                        s.phase = ReadBlobPhase.FinalWriteEnd
+                        running(OpKind.ReadBlob(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.phase = ReadBlobPhase.DrainEndToken
+                        running(OpKind.ReadBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        ReadBlobPhase.DrainEndToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message("END", s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+        ReadBlobPhase.FinalWriteEnd => {
+            match result {
+                .Ok(_) => {
+                    p.in_session = false
+                    let kind = s.kind
+                    let payload = s.payload
+                    s.payload = vec_of([])
+                    match kind {
+                        BlobKind.UserSettings => finished(p, OpResult.UserSettings(payload), no_effects()),
+                        BlobKind.WifiInfo => {
+                            let end = payload.len()
+                            while end > 0u64 && payload[end - 1u64] == 0u8 {
+                                end -= 1u64
+                            }
+                            let text = std.text.from_utf8_lossy(payload.view_of()[0..end])
+                            finished(p, OpResult.WifiInfo(text), no_effects())
+                        },
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// write_user_settings (USW) and write_wifi_info (LES)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum WriteBlobPhase {
+    Syncing
+    WriteCmd
+    ReadDatToken
+    DrainDatToken
+    WriteLen
+    ReadAckLen
+    DrainAckLen
+    WritePayload
+    ReadAckPayload
+    DrainAckPayload
+    WriteEnd
+    ReadAckEnd
+    DrainAckEnd
+}
+
+priv struct WriteBlobState {
+    pub protocol: ProtocolState
+    pub kind: BlobKind
+    pub cmd: str
+    pub dat_timeout_ms: u32
+    pub segments: Vec<Vec<u8>>
+    pub index: u32
+    pub raw: Vec<u8>
+    pub sync: SyncState
+    pub phase: WriteBlobPhase
+}
+
+pub fn start_write_user_settings(protocol: ProtocolState, nv_data: [u8]) -> Step {
+    let (sync, action) = sync_start(protocol, 500u32)
+    let segments = Vec.with_capacity<Vec<u8>>(1u64)
+    segments.push(std.slice.to_vec(nv_data))
+    let st = WriteBlobState {
+        protocol: protocol,
+        kind: BlobKind.UserSettings,
+        cmd: "USW",
+        dat_timeout_ms: 500u32,
+        segments: segments,
+        index: 0u32,
+        raw: vec_of([]),
+        sync: sync,
+        phase: WriteBlobPhase.Syncing,
+    }
+    running(OpKind.WriteBlob(st), protocol, action, no_effects())
+}
+
+pub fn start_write_wifi_info(protocol: ProtocolState, ssid: str, password: str) -> Step {
+    let (sync, action) = sync_start(protocol, 500u32)
+    let segments = Vec.with_capacity<Vec<u8>>(2u64)
+    let s1 = std.bytes.of_str(ssid)
+    s1.push_byte(0u8)
+    segments.push(s1)
+    let s2 = std.bytes.of_str(password)
+    s2.push_byte(0u8)
+    segments.push(s2)
+    let st = WriteBlobState {
+        protocol: protocol,
+        kind: BlobKind.WifiInfo,
+        cmd: "LES",
+        dat_timeout_ms: 3000u32,
+        segments: segments,
+        index: 0u32,
+        raw: vec_of([]),
+        sync: sync,
+        phase: WriteBlobPhase.Syncing,
+    }
+    running(OpKind.WriteBlob(st), protocol, action, no_effects())
+}
+
+priv fn write_payload_packet(segments_view: [Vec<u8>], index: u32) -> Vec<u8> {
+    let seg = segments_view[index.to_u64()].view_of()
+    let cs = uniden.fw.xor_checksum(seg)
+    let packet = Vec.with_capacity<u8>(seg.len() + 1u64)
+    packet.push_bytes(seg)
+    packet.push_byte(cs)
+    packet
+}
+
+priv fn write_len_bytes(segments_view: [Vec<u8>], index: u32) -> Vec<u8> {
+    let len = segments_view[index.to_u64()].len()
+    u16_le_vec((len & 0xffffu64).to_u32())
+}
+
+priv fn resume_write_blob(move st: WriteBlobState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        WriteBlobPhase.Syncing => {
+            let sync = s.sync
+            let (sync2, p2, prog) = sync_resume(move sync, p, result)
+            s.sync = sync2
+            p = p2
+            match prog {
+                Progress.Action(action) => {
+                    s.protocol = p
+                    s.phase = WriteBlobPhase.Syncing
+                    running(OpKind.WriteBlob(s), p, action, no_effects())
+                },
+                Progress.Done => {
+                    s.protocol = p
+                    s.phase = WriteBlobPhase.WriteCmd
+                    let action = Action.Write { bytes: std.bytes.of_str(s.cmd) }
+                    running(OpKind.WriteBlob(s), p, action, no_effects())
+                },
+                Progress.Failed(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.WriteCmd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = WriteBlobPhase.ReadDatToken
+                    let action = Action.ReadExact { len: 3u32, timeout_ms: s.dat_timeout_ms }
+                    running(OpKind.WriteBlob(s), p, action, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.ReadDatToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == CMD_DATA {
+                        s.phase = WriteBlobPhase.WriteLen
+                        let len_buf = write_len_bytes(s.segments.view_of(), s.index)
+                        running(OpKind.WriteBlob(s), p, Action.Write { bytes: len_buf }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.phase = WriteBlobPhase.DrainDatToken
+                        running(OpKind.WriteBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.DrainDatToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message(CMD_DATA, s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+        WriteBlobPhase.WriteLen => {
+            match result {
+                .Ok(_) => {
+                    s.phase = WriteBlobPhase.ReadAckLen
+                    running(OpKind.WriteBlob(s), p, Action.ReadExact { len: 1u32, timeout_ms: 500u32 }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.ReadAckLen => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        s.phase = WriteBlobPhase.WritePayload
+                        let packet = write_payload_packet(s.segments.view_of(), s.index)
+                        running(OpKind.WriteBlob(s), p, Action.Write { bytes: packet }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.phase = WriteBlobPhase.DrainAckLen
+                        running(OpKind.WriteBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.DrainAckLen => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+        WriteBlobPhase.WritePayload => {
+            match result {
+                .Ok(_) => {
+                    s.phase = WriteBlobPhase.ReadAckPayload
+                    running(OpKind.WriteBlob(s), p, Action.ReadExact { len: 1u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.ReadAckPayload => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        let next = s.index + 1u32
+                        if next.to_u64() < s.segments.len() {
+                            s.index = next
+                            s.phase = WriteBlobPhase.WriteLen
+                            let len_buf = write_len_bytes(s.segments.view_of(), s.index)
+                            running(OpKind.WriteBlob(s), p, Action.Write { bytes: len_buf }, no_effects())
+                        } else {
+                            s.phase = WriteBlobPhase.WriteEnd
+                            running(OpKind.WriteBlob(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+                        }
+                    } else {
+                        s.raw = bytes
+                        s.phase = WriteBlobPhase.DrainAckPayload
+                        running(OpKind.WriteBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.DrainAckPayload => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+        WriteBlobPhase.WriteEnd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = WriteBlobPhase.ReadAckEnd
+                    running(OpKind.WriteBlob(s), p, Action.ReadExact { len: 1u32, timeout_ms: 500u32 }, no_effects())
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.ReadAckEnd => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        p.in_session = false
+                        match s.kind {
+                            BlobKind.UserSettings => finished(p, OpResult.WriteUserSettings, no_effects()),
+                            BlobKind.WifiInfo => finished(p, OpResult.WriteWifiInfo, no_effects()),
+                        }
+                    } else {
+                        s.raw = bytes
+                        s.phase = WriteBlobPhase.DrainAckEnd
+                        running(OpKind.WriteBlob(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    failed(p, msg, no_effects())
+                },
+            }
+        },
+        WriteBlobPhase.DrainAckEnd => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            failed(p, msg, no_effects())
+        },
+    }
+}

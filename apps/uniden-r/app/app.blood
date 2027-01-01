@@ -1,0 +1,13 @@
+namespace uniden.app
+
+/// Client-only blood-web island for the Uniden R Series tool.
+pub fn app() -> web.App<State, Msg, ()> {
+    web.App.from("uniden-r", init, draw, on)
+        .listen(listen)
+        .on_mount(on_mount)
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_prod(app(), op, h, arg, input, mut out)
+}

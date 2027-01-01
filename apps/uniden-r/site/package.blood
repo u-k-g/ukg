@@ -1,0 +1,13 @@
+/// Static site builder for the Uniden R Series tool.
+Package {
+    name: "uniden.site"
+    src: "."
+    entry: "uniden.site.main"
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "uniden.app" }
+        Dep { name: "web" }
+        Dep { name: "web.build", caps: [.Fs, .Stdio] }
+    ]
+}

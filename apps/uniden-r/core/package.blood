@@ -1,0 +1,8 @@
+/// Pure Blood core for the Uniden R Series tool: schemas, settings codec, presets,
+/// firmware/uset parsing, and the math ported from the old Rust core.
+Package {
+    name: "uniden.core"
+    src: "."
+    caps: []
+    test_caps: []
+}

@@ -1,0 +1,178 @@
+--- a/pkg/web/browser.blood
++++ b/pkg/web/browser.blood
+@@ -43,6 +43,7 @@
+ priv const HC_INTL: u8 = 34u8
+ priv const HC_IDB: u8 = 35u8
+ priv const HC_WEBAUTHN: u8 = 36u8
++priv const HC_BRIDGE: u8 = 37u8
+ 
+ // Inbound `IN_HOST` / `HostSubDecl` kinds (must match `js/blood-host.js`).
+ priv const HK_RESIZE: u8 = 1u8
+@@ -76,6 +77,7 @@
+ priv const HK_INTL_REPLY: u8 = 43u8
+ priv const HK_IDB_REPLY: u8 = 44u8
+ priv const HK_WEBAUTHN_REPLY: u8 = 45u8
++priv const HK_BRIDGE: u8 = 46u8
+ 
+ // ── Element targeting & options ──────────────────────────────────────────────
+ 
+@@ -672,6 +674,19 @@
+     push_host_cmd(mut c, HC_STYLE_LINK, w.into_vec())
+ }
+ 
++/// Invokes a custom host bridge method (`globalThis.__bwHostBridge.call`) and delivers
++/// the raw reply bytes (or error message) to `Subs.bridge_reply(reply_key, ...)`.
++pub fn Cmds.bridge_call<M>(mut c: Cmds<M>, method: str, reply_key: str, move payload: Vec<u8>) {
++    let w = WireOut.with_capacity(8u64 + method.len() + reply_key.len() + payload.len())
++    w.str(method); w.str(reply_key); w.bytes(payload)
++    push_host_cmd(mut c, HC_BRIDGE, w.into_vec())
++}
++
++/// Invokes a custom host bridge method without expecting a reply.
++pub fn Cmds.bridge_fire<M>(mut c: Cmds<M>, method: str, move payload: Vec<u8>) {
++    bridge_call(mut c, method, "", move payload)
++}
++
+ /// Runs a word-splitting FX command (`split`, `pose`, `text`, or `restore`).
+ /// `split` replies with measured `Vec<WordRect>` via `Subs.text_words(key, ...)`.
+ pub fn Cmds.text_words<M>(mut c: Cmds<M>, key: str, cmd: str) {
+--- a/pkg/web/browser_subs.blood
++++ b/pkg/web/browser_subs.blood
+@@ -202,6 +202,44 @@
+         return
+     }
+     decl_host_sub(mut sub, HK_WIN_TOUCH_START, move fk, [])
++}
++
++/// Outcome of a custom host bridge call (`Cmds.bridge_call`).
++@derive(Eq, Show)
++pub enum BridgeReply {
++    Ok { data: Vec<u8> }
++    Err { message: str }
++}
++
++/// Receives the one-shot reply for `Cmds.bridge_call(method, reply_key, payload)`.
++pub fn Subs.bridge_reply<M>(mut sub: Subs<M>, key: str, f: (BridgeReply) -> M) {
++    if sub.core.is_route {
++        if host_hit(sub.core.target, HK_BRIDGE, scoped_key(sub.core.prefix, key)) {
++            let p = sub.core.payload
++            if p.is_empty() { return }
++            let rest = p[1u64..p.len()]
++            if p[0u64] == 0u8 {
++                let data = rest.to_vec()
++                sub.routed.push(f(.Ok { data: move data }))
++            } else if p[0u64] == 1u8 {
++                let message = std.text.from_utf8_lossy(rest)
++                sub.routed.push(f(.Err { message: move message }))
++            }
++        }
++        return
++    }
++    sub.core.wants_host = true
++}
++
++/// Receives unsolicited host bridge events sent on `key` via the host send function.
++pub fn Subs.bridge_event<M>(mut sub: Subs<M>, key: str, f: (Vec<u8>) -> M) {
++    if sub.core.is_route {
++        if host_hit(sub.core.target, HK_BRIDGE, scoped_key(sub.core.prefix, key)) {
++            sub.routed.push(f(sub.core.payload.clone()))
++        }
++        return
++    }
++    sub.core.wants_host = true
+ }
+ 
+ /// Receives the one-shot reply for `Cmds.measure(key, ...)`.
+--- a/pkg/web/package.blood
++++ b/pkg/web/package.blood
+@@ -7,7 +7,4 @@
+     deps: [
+         Dep { name: "motion", source: .Blood }
+     ]
+-    test_deps: [
+-        Dep { name: "verify", source: .Blood }
+-    ]
+ }
+--- a/js/blood-host.js
++++ b/js/blood-host.js
+@@ -719,6 +719,14 @@
+   let pkEpoch = 0;
+   let wordState = null;
+   let disposed = false;
++
++  if (typeof globalThis !== "undefined") {
++    const send = (key, payload = EMPTY) => host.sendHost(46, key, payload);
++    globalThis.__bwHostSend = send;
++    if (typeof globalThis.__bwHostAttach === "function") {
++      try { globalThis.__bwHostAttach(send); } catch {}
++    }
++  }
+ 
+   function queryAll(sel, isDoc) {
+     const scope = isDoc ? (typeof document !== "undefined" ? document : null) : host.root;
+@@ -1636,6 +1644,49 @@
+         execIdb(cmd, send);
+         break;
+       }
++      case 37: { // HC_BRIDGE
++        const method = r.str(), replyKey = r.str(), payload = r.bytes().slice();
++        const bridge = typeof globalThis !== "undefined" ? globalThis.__bwHostBridge : null;
++        const sendReply = (out) => {
++          if (!replyKey || !alive(gen)) return;
++          host.sendHost(46, replyKey, out);
++        };
++        const encodeError = (err) => {
++          const raw = err && typeof err.message === "string" && err.message ? err.message : String(err ?? "host bridge error");
++          const eb = te.encode(raw);
++          const out = new Uint8Array(1 + eb.byteLength);
++          out[0] = 1;
++          out.set(eb, 1);
++          return out;
++        };
++        if (!bridge || typeof bridge.call !== "function") {
++          sendReply(encodeError("host bridge unavailable"));
++          break;
++        }
++        let result;
++        try {
++          result = bridge.call(method, payload);
++        } catch (err) {
++          sendReply(encodeError(err));
++          break;
++        }
++        Promise.resolve(result).then((value) => {
++          let data;
++          if (value instanceof Uint8Array) data = value;
++          else if (value instanceof ArrayBuffer) data = new Uint8Array(value);
++          else if (ArrayBuffer.isView(value)) data = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
++          else if (value === undefined || value === null) data = EMPTY;
++          else {
++            sendReply(encodeError("host bridge returned non-byte value"));
++            return;
++          }
++          const out = new Uint8Array(1 + data.byteLength);
++          out[0] = 0;
++          out.set(data, 1);
++          sendReply(out);
++        }, (err) => sendReply(encodeError(err)));
++        break;
++      }
+       case 36: { // HC_WEBAUTHN
+         if (r.p + 9 > r.b.byteLength) break;
+         const op = r.u8();
+--- a/scripts/build-js.mjs
++++ b/scripts/build-js.mjs
+@@ -70,6 +70,13 @@
+     throw new Error(`build-js failed for ${entry}`);
+   }
+   let code = await res.outputs[0].text();
++  // Bun 1.3.13 preserves the source specifier for external relative imports,
++  // so rewrite the lazy chunk specifiers after bundling.
++  if (keepLazy) {
++    for (const slug of ["motion", "net", "host"]) {
++      code = code.replaceAll(`./blood-${slug}.js`, `./blood-${slug}.min.js`);
++    }
++  }
+   if (keepLazy && (!code.includes("./blood-motion.min.js") || !code.includes("./blood-net.min.js") || !code.includes("./blood-host.min.js"))) {
+     throw new Error(`${outfile}: expected external lazy imports for blood-motion.min.js, blood-net.min.js, and blood-host.min.js`);
+   }

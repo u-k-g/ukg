@@ -1,0 +1,12 @@
+/// Cloudflare Worker for Uniden firmware lookups and downloads (blood-web worker).
+Package {
+    name: "uniden.worker"
+    src: "."
+    entry: "uniden.worker.bw_worker_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_worker_call"] }
+    deps: [
+        Dep { name: "web" }
+    ]
+}

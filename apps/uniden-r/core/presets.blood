@@ -1,0 +1,60 @@
+namespace uniden
+
+/// All presets in original order (r7-ukg, r7-vortex-recommended, r7-vortex-personal).
+pub fn presets() -> Vec<SettingsPreset> {
+    preset_rows()
+}
+
+/// Presets whose schema_prefix matches the schema name.
+pub fn presets_for_schema(schema_name: str) -> Vec<SettingsPreset> {
+    let out: Vec<SettingsPreset> = []
+    for p in move presets() {
+        if schema_name.starts_with(p.schema_prefix) {
+            out.push(p)
+        }
+    }
+    out
+}
+
+/// Look up a preset by its id.
+pub fn get_preset_by_id(id: str) -> Option<SettingsPreset> {
+    for p in move presets() {
+        if p.id == id {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+/// Value prescribed by a preset for one setting name.
+pub fn preset_value(preset: SettingsPreset, setting_name: str) -> Option<i32> {
+    for pv in preset.values {
+        if pv.name == setting_name {
+            return .Some(pv.value)
+        }
+    }
+    .None
+}
+
+/// Apply a preset over current values: settings named in the preset are replaced,
+/// all other values and the order of schema settings are kept.
+pub fn apply_preset(schema: Schema, current_values: [i32], preset: SettingsPreset) -> (Vec<i32>, u64) {
+    let next: Vec<i32> = []
+    for v in current_values {
+        next.push(v)
+    }
+    let applied_count: u64 = 0
+    for i in 0..schema.settings.len() {
+        match preset_value(preset, schema.settings[i].name) {
+            .Some(v) => {
+                while next.len() <= i {
+                    next.push(0)
+                }
+                next.items.set(i, v)
+                applied_count += 1
+            }
+            .None => {}
+        }
+    }
+    (next, applied_count)
+}

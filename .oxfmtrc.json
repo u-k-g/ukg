@@ -5,16 +5,11 @@
     "apps/stake-printer/dist/**",
     "apps/stake-printer/printer-core/target/**",
     "apps/stake-printer/printer-boot.js",
-    "apps/uniden-r/dist/**",
-    "apps/uniden-r/uniden-core/target/**",
-    "apps/uniden-r/uniden-boot.js",
-    "apps/uniden-r/index.html",
     "apps/jadens-printer/dist/**",
     "apps/jadens-printer/node_modules/**",
     "apps/jadens-printer/bun.lock",
     "apps/jadens-printer/index.html",
     "apps/jadens-printer/sw.js",
-    "apps/uniden-r/*.cjs",
     "pnpm-lock.yaml",
     "index.html",
     "apps/stake-printer/index.html",
@@ -29,6 +24,11 @@
     "apps/hoa/**/.blood/**",
     "apps/hoa/src/vendor/**",
     "apps/hoa/src/generated/**",
-    "apps/hoa/*.wasm"
+    "apps/hoa/*.wasm",
+    "apps/uniden-r/vendor/**",
+    "apps/uniden-r/target/**",
+    "apps/uniden-r/worker/gen/**",
+    "apps/uniden-r/bridge/dist/**",
+    "apps/uniden-r/.blood/**"
   ]
 }

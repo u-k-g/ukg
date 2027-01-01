@@ -1,0 +1,449 @@
+namespace uniden.app
+
+pub const DOWNLOAD_SLUGS: [str; 7] = ["R8W", "R8", "R4W", "R4", "R7", "R3", "R1"]
+pub const MODE_STORAGE_KEY: str = "uniden_r_transport_mode"
+pub const MODEL_STORAGE_KEY: str = "uniden_r_last_model"
+
+pub fn is_download_slug(slug: str) -> bool {
+    for s in DOWNLOAD_SLUGS {
+        if s == slug { return true }
+    }
+    false
+}
+
+pub fn display_name_for_slug(slug: str) -> str {
+    if slug == "R4W" { return "R4w".clone() }
+    if slug == "R8W" { return "R8w".clone() }
+    slug.clone()
+}
+
+pub fn detector_image_for(model_name_or_schema: str) -> str {
+    let s = std.text.ascii_upper_str(model_name_or_schema)
+    if s.starts_with("R1") { return "/detectors/r1.webp" }
+    if s.starts_with("R3") { return "/detectors/r3.webp" }
+    if s.starts_with("R4") { return "/detectors/r4.webp" }
+    if s.starts_with("R7") { return "/detectors/r7.webp" }
+    "/detectors/r8.webp"
+}
+
+pub fn pad2(v: i32) -> str {
+    if v < 10i32 {
+        if v < 0i32 { "${v}" } else { "0${v}" }
+    } else {
+        "${v}"
+    }
+}
+
+pub fn pad2_u32(v: u32) -> str {
+    if v < 10u32 { "0${v}" } else { "${v}" }
+}
+
+pub fn format_slash_date(d: Option<i32>) -> str {
+    match d {
+        .None => "----/--/--",
+        .Some(v) => {
+            let s = "${v}"
+            if s.len() == 8u64 {
+                let year = v / 10000i32
+                let month = (v / 100i32) % 100i32
+                let day = v % 100i32
+                "${year}/${pad2(month)}/${pad2(day)}"
+            } else {
+                s
+            }
+        }
+    }
+}
+
+pub fn format_firmware_version(v: i32) -> str {
+    let whole = v / 100i32
+    let frac = v % 100i32
+    "${whole}.${pad2(frac)}"
+}
+
+pub fn group_thousands(n: u64) -> str {
+    if n < 1000u64 { return "${n}" }
+    let digits = "${n}"
+    let out = ""
+    let len = digits.len()
+    for i in 0..len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 {
+            out.push(",")
+        }
+        let b = digits.byte(i)
+        out.push_byte(b)
+    }
+    out
+}
+
+pub fn format_hex_u32(n: u32) -> str {
+    if n == 0u32 { return "0" }
+    let digits = "0123456789abcdef"
+    let out = ""
+    let started = false
+    let shift = 28i32
+    while shift >= 0i32 {
+        let nib = ((n >> shift.to_u32()) & 0xfu32)
+        if nib != 0u32 || started {
+            started = true
+            let idx = nib.to_u64()
+            out.push_byte(digits.byte(idx))
+        }
+        shift -= 4i32
+    }
+    out
+}
+
+pub fn format_time_utc(epoch_ms: i64) -> str {
+    let ms = if epoch_ms < 0i64 { 0i64 } else { epoch_ms }
+    let secs = ms / 1000i64
+    let day = secs % 86400i64
+    let h = (day / 3600i64).to_i32()
+    let m = ((day / 60i64) % 60i64).to_i32()
+    let s = (day % 60i64).to_i32()
+    "${pad2(h)}:${pad2(m)}:${pad2(s)}"
+}
+
+pub fn part_title(key: u8) -> str {
+    match key {
+        0u8 => "UI",
+        1u8 => "DSP",
+        2u8 => "GPS",
+        3u8 => "GPS DB",
+        4u8 => "Sound DB",
+        5u8 => "BLE",
+        _ => "",
+    }
+}
+
+pub fn version_key_name(key: u8) -> str {
+    match key {
+        0u8 => "ui",
+        1u8 => "dsp",
+        2u8 => "gps",
+        3u8 => "db",
+        4u8 => "sound",
+        5u8 => "ble",
+        _ => "ui",
+    }
+}
+
+pub fn fade_ms(text: str) -> u32 {
+    (175u64 * text.len()).to_u32()
+}
+
+@derive(Eq, Show, Default)
+pub struct VersionSummary {
+    pub ui: Option<i32> = .None
+    pub dsp: Option<i32> = .None
+    pub gps: Option<i32> = .None
+    pub db: Option<i32> = .None
+    pub sound: Option<i32> = .None
+    pub ble: Option<i32> = .None
+}
+
+pub fn empty_versions() -> VersionSummary {
+    VersionSummary {}
+}
+
+pub fn version_get(v: VersionSummary, key: u8) -> Option<i32> {
+    match key {
+        0u8 => v.ui,
+        1u8 => v.dsp,
+        2u8 => v.gps,
+        3u8 => v.db,
+        4u8 => v.sound,
+        5u8 => v.ble,
+        _ => .None,
+    }
+}
+
+pub fn version_put(mut v: VersionSummary, key: u8, value: Option<i32>) {
+    match key {
+        0u8 => v.ui = value,
+        1u8 => v.dsp = value,
+        2u8 => v.gps = value,
+        3u8 => v.db = value,
+        4u8 => v.sound = value,
+        5u8 => v.ble = value,
+        _ => (),
+    }
+}
+
+pub fn version_all_null(v: VersionSummary) -> bool {
+    v.ui is .None && v.dsp is .None && v.gps is .None &&
+    v.db is .None && v.sound is .None && v.ble is .None
+}
+
+/// The version parts this model has, in display order.
+pub fn version_keys_for(has_gps: bool, has_ble: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0u8..6u8 {
+        if (k == 2u8 || k == 3u8) && !has_gps { continue }
+        if k == 5u8 && !has_ble { continue }
+        out.push(k)
+    }
+    out
+}
+
+/// Displayed text of a version part; every part but the last ends in a dot.
+pub fn version_text(key: u8, value: Option<i32>, keys: [u8]) -> str {
+    let dot = if !keys.is_empty() && key == keys[keys.len() - 1u64] { "" } else { "." }
+    match value {
+        .None => {
+            if key == 3u8 {
+                "----/--/--${dot}"
+            } else {
+                "---${dot}"
+            }
+        }
+        .Some(v) => {
+            if key == 3u8 {
+                "${format_slash_date(.Some(v))}${dot}"
+            } else {
+                "${v}${dot}"
+            }
+        }
+    }
+}
+
+pub fn summarize_blocks(blocks: [uniden.fw.FirmwareBlock]) -> VersionSummary {
+    let out = empty_versions()
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        let k = b.kind
+        let v = b.version.to_i32()
+        if (k == uniden.fw.KIND_UI_LEGACY || k == uniden.fw.KIND_ST_UI || k == uniden.fw.KIND_N2_UI) && out.ui is .None {
+            out.ui = .Some(v)
+        } else if (k == uniden.fw.KIND_DSP_LEGACY || k == uniden.fw.KIND_ST_DSP || k == uniden.fw.KIND_N2_DSP || k == uniden.fw.KIND_N3_DSP) && out.dsp is .None {
+            out.dsp = .Some(v)
+        } else if (k == uniden.fw.KIND_GPS_LEGACY || k == uniden.fw.KIND_ST_GPS || k == uniden.fw.KIND_N2_GPS || k == uniden.fw.KIND_N3_GPS) && out.gps is .None {
+            out.gps = .Some(v)
+        } else if (k == uniden.fw.KIND_GPSDB_LEGACY || k == uniden.fw.KIND_GPSDB_AES) && out.db is .None {
+            out.db = .Some(v)
+        } else if (k == uniden.fw.KIND_SOUND_LEGACY || k == uniden.fw.KIND_ST_SOUND || k == uniden.fw.KIND_SU_SOUND) && out.sound is .None {
+            out.sound = .Some(v)
+        } else if k == uniden.fw.KIND_BLE && out.ble is .None {
+            out.ble = .Some(v)
+        }
+    }
+    out
+}
+
+/// Paced reveal state matching `createPacedVersions` in paced-versions.ts.
+pub struct PacerState {
+    pub shown: VersionSummary
+    pub queue: Vec<u8>
+    pub wait_ms: u32
+    pub timer_active: bool
+}
+
+pub fn PacerState.new() -> PacerState {
+    PacerState {
+        shown: empty_versions(),
+        queue: [],
+        wait_ms: 0u32,
+        timer_active: false,
+    }
+}
+
+pub fn PacerState.clear(mut p: PacerState) {
+    p.shown = empty_versions()
+    p.queue = []
+    p.wait_ms = 0u32
+    p.timer_active = false
+}
+
+fn queue_contains(q: [u8], key: u8) -> bool {
+    for k in q {
+        if k == key { return true }
+    }
+    false
+}
+
+fn pace_pump(mut p: PacerState) {
+    if p.timer_active || p.queue.is_empty() { return }
+    p.timer_active = true
+}
+
+pub fn pace_update(mut p: PacerState, src: VersionSummary, keys: [u8]) {
+    if version_all_null(src) {
+        p.clear()
+        return
+    }
+    if !p.timer_active && p.queue.is_empty() {
+        p.wait_ms = 0u32
+    }
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let sv = version_get(src, k)
+        if sv is .None { continue }
+        if queue_contains(p.queue, k) { continue }
+        let pv = version_get(p.shown, k)
+        if pv is .None {
+            p.queue.push(k)
+        } else {
+            let changed = match (pv, sv) {
+                (.Some(a), .Some(b)) => a != b,
+                _ => false,
+            }
+            if changed {
+                p.shown = update_version_field(p.shown, k, sv)
+            }
+        }
+    }
+    pace_pump(mut p)
+}
+
+fn update_version_field(v: VersionSummary, key: u8, value: Option<i32>) -> VersionSummary {
+    let out = v
+    match key {
+        0u8 => out.ui = value,
+        1u8 => out.dsp = value,
+        2u8 => out.gps = value,
+        3u8 => out.db = value,
+        4u8 => out.sound = value,
+        5u8 => out.ble = value,
+        _ => (),
+    }
+    out
+}
+
+pub fn pace_tick(mut p: PacerState, src: VersionSummary, keys: [u8], reduce_motion: bool) {
+    if !p.timer_active { return }
+    p.timer_active = false
+    if p.queue.is_empty() { return }
+    let key = p.queue.remove(0u64) ?? 0u8
+    let val = version_get(src, key)
+    if val is .None {
+        p.wait_ms = 0u32
+        pace_pump(mut p)
+        return
+    }
+    let text = version_text(key, val, keys)
+    p.wait_ms = if reduce_motion { 0u32 } else { 56u32 * text.len().to_u32() }
+    p.shown = update_version_field(p.shown, key, val)
+    if !p.queue.is_empty() {
+        pace_pump(mut p)
+    }
+}
+
+/// Browser timezone offsets applied to GMT/DST settings.
+pub fn apply_browser_timezone(schema: uniden.Schema, values: [i32], tz: BrowserTimezone) -> Vec<i32> {
+    let next = values.to_vec()
+    for i in 0..schema.settings.len() {
+        let name = schema.settings[i].name
+        if name == "GMT" {
+            next.items.set(i, tz.gmt)
+        } else if name == "DST" {
+            next.items.set(i, if tz.dst_on { 0i32 } else { 1i32 })
+        }
+    }
+    next
+}
+
+pub fn has_timezone_menu(schema: uniden.Schema) -> bool {
+    for i in 0..schema.settings.len() {
+        if schema.settings[i].name == "GMT" { return true }
+    }
+    false
+}
+
+/// Build the offline initial values and selected preset id for a schema.
+pub fn build_initial_offline_settings(
+    schema: uniden.Schema,
+    schema_name: str,
+    tz: BrowserTimezone,
+    use_auto_tz: bool,
+) -> (Vec<i32>, str) {
+    let vals = uniden.create_default_values(schema)
+    let presets = uniden.presets_for_schema(schema_name)
+    let preset_id = ""
+    let selected_vals = vals
+    if !presets.is_empty() {
+        let p = presets[0u64]
+        let res = uniden.apply_preset(schema, selected_vals, p)
+        let (next, _count) = res
+        selected_vals = next
+        preset_id = p.id.clone()
+    }
+    let final_vals = if use_auto_tz {
+        apply_browser_timezone(schema, selected_vals, tz)
+    } else {
+        selected_vals
+    }
+    (final_vals, preset_id)
+}
+
+pub fn unsupported_message(matched: uniden.SchemaMatch, model_name: str) -> str {
+    match matched {
+        .Ok(_) => "",
+        .OldFirmware(schema) => {
+            let v = format_firmware_version(schema.version)
+            "Update ${model_name} to firmware ${v} or newer to edit settings."
+        }
+        .UnknownModel => "Settings for ${model_name} are not supported.",
+    }
+}
+
+/// Apply one setting change, including the speed-unit conversion cascade.
+pub fn change_setting(schema: uniden.Schema, current: [i32], idx: u64, new_val: i32) -> Vec<i32> {
+    let next = current.to_vec()
+    if idx >= next.len() { return next }
+    let old_val = next[idx]
+    next.items.set(idx, new_val)
+    if idx >= schema.settings.len() { return next }
+    let menu = schema.settings[idx]
+    let is_unit = menu.name == "Unit" || menu.name == "Speed Unit"
+    if is_unit && old_val != new_val {
+        let unit_opts = uniden.get_active_options(schema, menu, next.view_of())
+        let val_idx: i32 = -1i32
+        for j in 0..unit_opts.values.len() {
+            if unit_opts.values[j] == new_val {
+                val_idx = j.to_i32()
+                break
+            }
+        }
+        let to_metric = false
+        if val_idx >= 0i32 && val_idx.to_u64() < unit_opts.labels.len() {
+            let lbl = std.text.ascii_lower_str(unit_opts.labels[val_idx.to_u64()])
+            to_metric = lbl.contains("km")
+        }
+        for i in 0..schema.settings.len() {
+            let m = schema.settings[i]
+            if m.unit is .Some(.Speed) {
+                let cur: i32 = if i < next.len() { next[i] } else { 0i32 }
+                let converted = if to_metric {
+                    uniden.fw.mph_to_kmph(cur)
+                } else {
+                    uniden.fw.kmph_to_mph(cur)
+                }
+                let opts = uniden.get_active_options(schema, m, next.view_of())
+                let found = false
+                for k in 0..opts.values.len() {
+                    if opts.values[k] == converted {
+                        found = true
+                        break
+                    }
+                }
+                if found {
+                    next.items.set(i, converted)
+                } else if !opts.values.is_empty() {
+                    let best = opts.values[0u64]
+                    let best_diff = if best >= converted { best - converted } else { converted - best }
+                    for k in 1..opts.values.len() {
+                        let v = opts.values[k]
+                        let diff = if v >= converted { v - converted } else { converted - v }
+                        if diff < best_diff {
+                            best_diff = diff
+                            best = v
+                        }
+                    }
+                    next.items.set(i, best)
+                }
+            }
+        }
+    }
+    next
+}
+

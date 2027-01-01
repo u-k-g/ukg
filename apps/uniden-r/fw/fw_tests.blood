@@ -1,0 +1,778 @@
+namespace uniden.fw
+
+priv const STORED_ZIP: [u8; 222] = [
+    0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x1b, 0xdf, 0x05, 0xa5, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x5f, 0x5f, 0x4d, 0x41, 0x43, 0x4f,
+    0x53, 0x58, 0x2f, 0x2e, 0x5f, 0x58, 0x2e, 0x62, 0x69, 0x6e, 0x01, 0x50,
+    0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x0f, 0xf8, 0xf9, 0x2d, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00,
+    0x00, 0x05, 0x00, 0x00, 0x00, 0x58, 0x2e, 0x42, 0x49, 0x4e, 0x09, 0x08,
+    0x07, 0x06, 0x05, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1b, 0xdf, 0x05, 0xa5, 0x01,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x5f, 0x5f, 0x4d, 0x41, 0x43, 0x4f, 0x53, 0x58, 0x2f, 0x2e, 0x5f,
+    0x58, 0x2e, 0x62, 0x69, 0x6e, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0xf8, 0xf9,
+    0x2d, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2f,
+    0x00, 0x00, 0x00, 0x58, 0x2e, 0x42, 0x49, 0x4e, 0x50, 0x4b, 0x05, 0x06,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x71, 0x00, 0x00, 0x00,
+    0x57, 0x00, 0x00, 0x00, 0x00, 0x00,
+]
+
+priv const DEFLATE_ZIP: [u8; 416] = [
+    0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x86, 0xa6, 0x10, 0x36, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00,
+    0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x52, 0x45, 0x41, 0x44, 0x4d, 0x45,
+    0x2e, 0x54, 0x58, 0x54, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x50, 0x4b, 0x03,
+    0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x65,
+    0xeb, 0x13, 0x17, 0x05, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x11,
+    0x00, 0x00, 0x00, 0x5f, 0x5f, 0x4d, 0x41, 0x43, 0x4f, 0x53, 0x58, 0x2f,
+    0x2e, 0x5f, 0x52, 0x38, 0x2e, 0x42, 0x49, 0x4e, 0xcb, 0x4d, 0x4c, 0x06,
+    0x00, 0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xbf, 0x62, 0x7b, 0x40, 0x34, 0x00, 0x00, 0x00, 0x60,
+    0x00, 0x00, 0x00, 0x0f, 0x00, 0x09, 0x00, 0x52, 0x38, 0x5f, 0x32, 0x30,
+    0x32, 0x36, 0x30, 0x34, 0x30, 0x31, 0x2e, 0x62, 0x69, 0x6e, 0x55, 0x54,
+    0x05, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x0b, 0xf5, 0xf3, 0x74, 0x71,
+    0xf5, 0xd3, 0x0d, 0xb2, 0xd0, 0x75, 0xf3, 0x0c, 0xf2, 0x0d, 0x77, 0x0c,
+    0x72, 0xd5, 0x0d, 0x71, 0x0d, 0x0e, 0xd1, 0x0d, 0x70, 0x8c, 0xf4, 0xf1,
+    0x77, 0x74, 0xd1, 0x35, 0x30, 0x34, 0x32, 0x36, 0x31, 0x35, 0x33, 0xb7,
+    0xb0, 0x74, 0x74, 0x72, 0x76, 0x71, 0x75, 0x23, 0x95, 0x0f, 0x00, 0x50,
+    0x4b, 0x01, 0x02, 0x14, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x86, 0xa6, 0x10, 0x36, 0x05, 0x00, 0x00, 0x00, 0x05,
+    0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x52, 0x45, 0x41,
+    0x44, 0x4d, 0x45, 0x2e, 0x54, 0x58, 0x54, 0x73, 0x6b, 0x69, 0x70, 0x20,
+    0x6d, 0x65, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14, 0x00, 0x00, 0x00,
+    0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x65, 0xeb, 0x13, 0x17, 0x05, 0x00,
+    0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2d, 0x00, 0x00, 0x00,
+    0x5f, 0x5f, 0x4d, 0x41, 0x43, 0x4f, 0x53, 0x58, 0x2f, 0x2e, 0x5f, 0x52,
+    0x38, 0x2e, 0x42, 0x49, 0x4e, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14,
+    0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbf, 0x62, 0x7b,
+    0x40, 0x34, 0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61,
+    0x00, 0x00, 0x00, 0x52, 0x38, 0x5f, 0x32, 0x30, 0x32, 0x36, 0x30, 0x34,
+    0x30, 0x31, 0x2e, 0x62, 0x69, 0x6e, 0x01, 0x02, 0x03, 0x04, 0x50, 0x4b,
+    0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x03, 0x00, 0xbf, 0x00,
+    0x00, 0x00, 0xcb, 0x00, 0x00, 0x00, 0x00, 0x00,
+]
+
+
+priv fn push_repeat(mut v: Vec<u8>, value: u8, count: u64) {
+    for _ in 0..count {
+        v.push_byte(value)
+    }
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    std.slice.eq(a, b)
+}
+
+priv fn fw_error_code(data: [u8]) -> i32 {
+    match parse_firmware_bin(data) {
+        .Err(code) => code,
+        .Ok(_) => 0,
+    }
+}
+
+priv fn fw_ok(data: [u8]) -> Vec<FirmwareBlock> {
+    match parse_firmware_bin(data) {
+        .Ok(v) => v,
+        .Err(code) => {
+            assert code == 0
+            Vec.with_capacity<FirmwareBlock>(0u64)
+        },
+    }
+}
+
+priv fn uset_error_code(data: [u8]) -> i32 {
+    match parse_uset(data) {
+        .Err(code) => code,
+        .Ok(_) => 0,
+    }
+}
+
+priv fn check_standalone_gps(tag: [u8], kind: u32, model_id: u32) {
+    let file = Vec.with_capacity<u8>(28u64)
+    push_repeat(mut file, 0xAAu8, 16u64)
+    file.push_u32_le(0x11223344u32)
+    file.push_u32_le(20260102u32)
+    file.push_bytes(tag)
+    let entries = fw_ok(file)
+    assert entries.len() == 1u64
+    assert entries[0].kind == kind
+    assert entries[0].offset == 0u32
+    assert entries[0].length == 16u32
+    assert entries[0].model_id == model_id
+    assert entries[0].version == 20260102u32
+    assert entries[0].extra == 0x11223344u32
+    assert entries[0].label == kind_label(kind)
+}
+
+priv fn make_gpsdb_tlv(container_tag: [u8], footer_tag: [u8], prefix_len: u32, meta: u32, magic: [u8]) -> Vec<u8> {
+    let bin = Vec.with_capacity<u8>(128u64)
+    push_repeat(mut bin, 0u8, 12u64)
+    bin.push_bytes(container_tag)
+    bin.push_u32_le(meta)
+    bin.push_u32_le(prefix_len + 12u32)
+    push_repeat(mut bin, 0x33u8, prefix_len.to_u64())
+    bin.push_u32_le(0x01020304u32)
+    bin.push_u32_le(20260403u32)
+    bin.push_bytes(footer_tag)
+    bin.push_bytes(magic)
+    bin
+}
+
+// ---------------------------------------------------------------------------
+// Checksum, old-model decoder, speed conversions
+// ---------------------------------------------------------------------------
+
+test "checksum_bytes xors every byte" {
+    assert checksum_bytes([0x12, 0x34, 0x56]) == (0x12u8 ^ 0x34u8 ^ 0x56u8)
+    assert xor_checksum([0x12, 0x34, 0x56]) == checksum_bytes([0x12, 0x34, 0x56])
+    let empty: [u8; 0] = []
+    assert xor_checksum(empty) == 0u8
+    assert checksum_bytes([0xAB]) == 0xABu8
+    assert xor_checksum([0xAA, 0xAA, 0x01, 0x01]) == 0u8
+}
+
+test "old model decoder involution and key e1" {
+    let orig: [u8; 8] = [0x1B, 0xE4, 0x39, 0xC6, 0x55, 0xAA, 0x0F, 0xF0]
+    let once = old_model_decode(0u8, orig)
+    let twice = old_model_decode(0u8, once)
+    assert same(twice.view_of(), orig)
+
+    let zeros: [u8; 4] = [0x00, 0x00, 0x00, 0x00]
+    let decoded = old_model_decode(0xE1u8, zeros)
+    assert decoded[0] == 0x1Fu8 && decoded[1] == 0x1Fu8 && decoded[2] == 0x1Fu8 && decoded[3] == 0x1Fu8
+
+    let first: [u8; 4] = [0x1B, 0xE4, 0x39, 0xC6]
+    let d4 = old_model_decode(0u8, first)
+    assert d4[0] == 0x93u8 && d4[1] == 0x66u8 && d4[2] == 0x39u8 && d4[3] == 0xCCu8
+}
+
+test "old model slice offset length and guards" {
+    let buf: [u8; 7] = [0x99, 0x00, 0x00, 0x00, 0x00, 0x88, 0x77]
+    old_model_decode_slice(0xE1u8, mut buf, 1u64, 4u64)
+    assert buf[0] == 0x1Fu8 && buf[1] == 0x1Fu8 && buf[2] == 0x1Fu8 && buf[3] == 0x1Fu8
+    assert buf[4] == 0x00u8 && buf[5] == 0x88u8 && buf[6] == 0x77u8
+
+    let small: [u8; 3] = [1, 2, 3]
+    old_model_decode_slice(0xE1u8, mut small, 0u64, 3u64)
+    assert small[0] == 1u8 && small[1] == 2u8 && small[2] == 3u8
+
+    let oob: [u8; 4] = [0, 0, 0, 0]
+    old_model_decode_slice(0xE1u8, mut oob, 0u64, 5u64)
+    assert oob[0] == 0u8 && oob[3] == 0u8
+    old_model_decode_slice(0xE1u8, mut oob, 2u64, 4u64)
+    assert oob[0] == 0u8
+
+    // Non-multiple of 4 leaves trailing bytes untouched.
+    let tail: [u8; 5] = [0, 0, 0, 0, 0x42]
+    old_model_decode_slice(0xE1u8, mut tail, 0u64, 5u64)
+    assert tail[0] == 0x1Fu8 && tail[3] == 0x1Fu8 && tail[4] == 0x42u8
+}
+
+test "speed conversions match Rust f32 truncation and rounding" {
+    assert mph_to_kmph(0) == 0
+    assert mph_to_kmph(50) == 80
+    assert mph_to_kmph(30) == 50
+    assert mph_to_kmph(65) == 100
+    assert mph_to_kmph(1) == 0
+    assert mph_to_kmph(4) == 10
+    assert mph_to_kmph(-50) == -70
+
+    assert kmph_to_mph(0) == 0
+    assert kmph_to_mph(80) == 50
+    assert kmph_to_mph(50) == 30
+    assert kmph_to_mph(100) == 60
+    assert kmph_to_mph(60) == 35
+    assert kmph_to_mph(-80) == -45
+}
+
+// ---------------------------------------------------------------------------
+// K and Ka block words
+// ---------------------------------------------------------------------------
+
+test "K block packing roundtrip and exact layout" {
+    let w = pack_k_block(3u32, 140u32, 2u32, 24050u32, 24180u32)
+    assert w == 0x3A312D18u32
+    assert unpack_k_block_mode(w) == 3u32
+    assert unpack_k_block_strength(w) == 140u32
+    assert unpack_k_block_dir(w) == 2u32
+    assert unpack_k_block_min_freq(w) == 24050u32
+    assert unpack_k_block_max_freq(w) == 24180u32
+
+    let special = pack_k_block(0u32, 0u32, 0u32, 0x1FFu32, 0x1FFu32)
+    assert special == 0x3FFFFu32
+    assert unpack_k_block_min_freq(special) == 23900u32
+    assert unpack_k_block_max_freq(special) == 23900u32
+
+    // Raw direction code 3 reads back as 2.
+    let manual = (5u32 << 28u32) | (3u32 << 26u32) | (0xABu32 << 18u32) | (100u32 << 9u32) | 200u32
+    assert unpack_k_block_mode(manual) == 5u32
+    assert unpack_k_block_dir(manual) == 2u32
+    assert unpack_k_block_strength(manual) == 0xABu32
+    assert unpack_k_block_min_freq(manual) == 24000u32
+    assert unpack_k_block_max_freq(manual) == 24100u32
+
+    let wd = pack_k_block(1u32, 0u32, 3u32, 23900u32, 23900u32)
+    assert unpack_k_block_dir(wd) == 2u32
+
+    assert unpack_k_block_mode(pack_k_block(8u32, 0u32, 0u32, 23900u32, 23900u32)) == 0u32
+    assert unpack_k_block_dir(pack_k_block(0u32, 0u32, 4u32, 23900u32, 23900u32)) == 0u32
+    assert unpack_k_block_strength(pack_k_block(0u32, 0x1FFu32, 0u32, 23900u32, 23900u32)) == 0xFFu32
+
+    let mixed = pack_k_block(0u32, 0u32, 0u32, 0x1FFu32, 24000u32)
+    assert unpack_k_block_min_freq(mixed) == 23900u32
+    assert unpack_k_block_max_freq(mixed) == 24000u32
+}
+
+test "Ka block packing roundtrip clamping and special raw values" {
+    let ka = pack_ka_block(180u32, 34100u32, 34900u32)
+    assert ka == 0xB42BD5DDu32
+    assert unpack_ka_block_strength(ka) == 180u32
+    assert unpack_ka_block_min_freq(ka, 0u32) == 34100u32
+    assert unpack_ka_block_max_freq(ka, 0u32) == 34900u32
+
+    assert pack_ka_block(0x12u32, 34000u32, 35000u32) == 0x12259641u32
+    let clamped = pack_ka_block(0u32, 30000u32, 40000u32)
+    assert clamped == 0x8FEu32
+    assert unpack_ka_block_min_freq(clamped, 0u32) == 33399u32
+    assert unpack_ka_block_max_freq(clamped, 0u32) == 35701u32
+
+    let special = (0x22u32 << 24u32) | (0xFFFu32 << 12u32) | 0xFFFu32
+    assert unpack_ka_block_strength(special) == 0x22u32
+    assert unpack_ka_block_min_freq(special, 0u32) == 33749u32
+    assert unpack_ka_block_min_freq(special, 1u32) == 34999u32
+    assert unpack_ka_block_max_freq(special, 0u32) == 33751u32
+    assert unpack_ka_block_max_freq(special, 1u32) == 35001u32
+
+    let masked = pack_ka_block(0x1FFu32, 33399u32, 33399u32)
+    assert unpack_ka_block_strength(masked) == 0xFFu32
+    assert unpack_ka_block_min_freq(masked, 0u32) == 33399u32
+    assert unpack_ka_block_max_freq(masked, 0u32) == 33399u32
+}
+
+// ---------------------------------------------------------------------------
+// USET
+// ---------------------------------------------------------------------------
+
+test "USET build and parse roundtrip with exact bytes" {
+    let nv: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let out = build_uset(0x12u32, 144u32, nv)
+    assert out.len() == 29u64
+    let expected: [u8; 29] = [
+        0x55, 0x53, 0x45, 0x54,
+        0x0C, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x90, 0x48,
+        0x55, 0x53, 0x45, 0x52, 0x53, 0x45, 0x54,
+    ]
+    assert same(out.view_of(), expected)
+
+    match parse_uset(out) {
+        .Ok(parsed) => {
+            assert parsed.model_id == 0x12u32
+            assert parsed.version_ui == 144u32
+            assert parsed.nv_offset == 12u32
+            assert parsed.nv_len == 8u32
+            assert same(parsed.nv_data.view_of(), nv)
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "USET build masks fields and supports empty nv data" {
+    let empty: [u8; 0] = []
+    let out = build_uset(0xFFu32, 0xFFFFu32, empty)
+    assert out.len() == 21u64
+    assert out[12] == 0xFFu8 && out[13] == 0xFFu8
+    match parse_uset(out) {
+        .Ok(parsed) => {
+            assert parsed.model_id == 0x3Fu32
+            assert parsed.version_ui == 0x3FFu32
+            assert parsed.nv_offset == 12u32
+            assert parsed.nv_len == 0u32
+            assert parsed.nv_data.len() == 0u64
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "USET parse error codes match Rust" {
+    let short0 = Vec.with_capacity<u8>(20u64)
+    push_repeat(mut short0, 0u8, 20u64)
+    assert uset_error_code(short0) == -1
+
+    let short_magic = Vec.with_capacity<u8>(20u64)
+    short_magic.push_bytes(b"USET")
+    push_repeat(mut short_magic, 0u8, 16u64)
+    assert uset_error_code(short_magic) == -1
+
+    let bad_magic = Vec.with_capacity<u8>(21u64)
+    push_repeat(mut bad_magic, 0u8, 21u64)
+    assert uset_error_code(bad_magic) == -2
+
+    let nv: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let good = build_uset(0x12u32, 144u32, nv)
+
+    let bad_hdr = Vec.with_capacity<u8>(29u64)
+    bad_hdr.push_bytes(good)
+    bad_hdr[4] = 13u8
+    assert uset_error_code(bad_hdr) == -3
+
+    let bad_len = Vec.with_capacity<u8>(29u64)
+    bad_len.push_bytes(good)
+    bad_len[8] = 9u8
+    assert uset_error_code(bad_len) == -3
+
+    let bad_trailer = Vec.with_capacity<u8>(29u64)
+    bad_trailer.push_bytes(good)
+    bad_trailer[22] = 0x58u8
+    assert uset_error_code(bad_trailer) == -4
+
+    let wrong_magic = Vec.with_capacity<u8>(29u64)
+    wrong_magic.push_bytes(good)
+    wrong_magic[0] = 0x58u8
+    assert uset_error_code(wrong_magic) == -2
+}
+
+// ---------------------------------------------------------------------------
+// Firmware parsing
+// ---------------------------------------------------------------------------
+
+test "kind labels match wasm.ts" {
+    assert kind_label(1u32) == "UI Firmware"
+    assert kind_label(2u32) == "DSP Firmware"
+    assert kind_label(3u32) == "GPS Firmware"
+    assert kind_label(4u32) == "Sound DB"
+    assert kind_label(5u32) == "GPS DB (Legacy)"
+    assert kind_label(6u32) == "GPS DB (AES)"
+    assert kind_label(7u32) == "BLE Firmware"
+    assert kind_label(8u32) == "UI Firmware (ST)"
+    assert kind_label(9u32) == "DSP Firmware (ST)"
+    assert kind_label(10u32) == "GPS Firmware (ST)"
+    assert kind_label(11u32) == "Sound DB (ST)"
+    assert kind_label(12u32) == "Sound DB (SU)"
+    assert kind_label(13u32) == "UI Firmware (N2)"
+    assert kind_label(14u32) == "DSP Firmware (N2)"
+    assert kind_label(15u32) == "GPS Firmware (N2)"
+    assert kind_label(16u32) == "DSP Firmware (N3)"
+    assert kind_label(17u32) == "GPS Firmware (N3)"
+    assert kind_label(18u32) == "GPS Extended (NMGF)"
+    assert kind_label(19u32) == "Block 19"
+    assert kind_label(0u32) == "Block 0"
+}
+
+test "parse standalone AES GPS DB (Rust and JS fixtures)" {
+    let file = Vec.with_capacity<u8>(268u64)
+    push_repeat(mut file, 0xAAu8, 256u64)
+    file.push_u32_le(1234u32)
+    file.push_u32_le(20260401u32)
+    file.push_bytes(b"AEUS")
+    let entries = fw_ok(file)
+    assert entries.len() == 1u64
+    assert entries[0].kind == KIND_GPSDB_AES
+    assert entries[0].offset == 0u32
+    assert entries[0].length == 256u32
+    assert entries[0].model_id == 0xEEu32
+    assert entries[0].version == 20260401u32
+    assert entries[0].extra == 1234u32
+    assert entries[0].label == "GPS DB (AES)"
+
+    let js = Vec.with_capacity<u8>(140u64)
+    push_repeat(mut js, 0x5Au8, 128u64)
+    js.push_u32_le(4321u32)
+    js.push_u32_le(20260412u32)
+    js.push_bytes(b"AEUS")
+    let e2 = fw_ok(js)
+    assert e2.len() == 1u64
+    assert e2[0].kind == 6u32
+    assert e2[0].offset == 0u32
+    assert e2[0].length == 128u32
+    assert e2[0].model_id == 0xEEu32
+    assert e2[0].version == 20260412u32
+    assert e2[0].extra == 4321u32
+}
+
+test "standalone GPS DB footer tags map kinds and models" {
+    check_standalone_gps(b"LRDB", KIND_GPSDB_LEGACY, 0xEEu32)
+    check_standalone_gps(b"DFDB", KIND_GPSDB_LEGACY, 0xEFu32)
+    check_standalone_gps(b"IRDB", KIND_GPSDB_LEGACY, 0xEDu32)
+    check_standalone_gps(b"AEUS", KIND_GPSDB_AES, 0xEEu32)
+    check_standalone_gps(b"AENZ", KIND_GPSDB_AES, 0xEFu32)
+    check_standalone_gps(b"AEIL", KIND_GPSDB_AES, 0xEDu32)
+    check_standalone_gps(b"AEEU", KIND_GPSDB_AES, 0xECu32)
+}
+
+test "parse combined firmware bin with UI BLE and NMGF" {
+    let bin = Vec.with_capacity<u8>(4096u64)
+    // 12B legacy header: ui=16 (padded to 512), has_sound=0, dsp=0, gps=0.
+    bin.push_bytes([16u8, 0, 0, 0])
+    bin.push_u32_le(0u32)
+    bin.push_u32_le(0u32)
+    push_repeat(mut bin, 0x11u8, 512u64)
+    bin.push_u16_le(((0x12u32 << 10u32) | 144u32).to_u16())
+    bin.push_bytes(b"DRSWMAI")
+    // Extended TLV: BLES (32 bytes padded to 1024).
+    bin.push_bytes(b"BLES")
+    bin.push_u32_le(12u32)
+    bin.push_u32_le(32u32)
+    push_repeat(mut bin, 0x22u8, 1024u64)
+    bin.push_u16_le(((0x12u32 << 10u32) | 105u32).to_u16())
+    bin.push_bytes(b"DRSWBLE")
+    // Trailing NMGF metadata block and an unknown tag to stop the loop.
+    bin.push_bytes(b"NMGF")
+    bin.push_u32_le(0u32)
+    bin.push_u32_le(100u32)
+    bin.push_bytes(b"XXXX")
+    bin.push_u32_le(0u32)
+    bin.push_u32_le(0u32)
+
+    let entries = fw_ok(bin)
+    assert entries.len() == 2u64
+    assert entries[0].kind == KIND_UI_LEGACY
+    assert entries[0].offset == 12u32
+    assert entries[0].length == 512u32
+    assert entries[0].model_id == 0x12u32
+    assert entries[0].version == 144u32
+    assert entries[0].extra == 0u32
+    assert entries[0].label == "UI Firmware"
+
+    assert entries[1].kind == KIND_BLE
+    assert entries[1].offset == 545u32
+    assert entries[1].length == 1024u32
+    assert entries[1].model_id == 0x12u32
+    assert entries[1].version == 105u32
+    assert entries[1].extra == 12u32
+    assert entries[1].label == "BLE Firmware"
+}
+
+test "combined legacy blocks with sound header and SoundDB version" {
+    let bin = Vec.with_capacity<u8>(2200u64)
+    // ui=16, has_sound_hdr=1, dsp=16, gps=0
+    bin.push_bytes([16u8, 0, 0, 1])
+    bin.push_u32_le(16u32)
+    bin.push_u32_le(0u32)
+    // 12B sound header carrying sound_len at +8.
+    push_repeat(mut bin, 0u8, 8u64)
+    bin.push_u32_le(16u32)
+    // UI payload + packed version + magic.
+    push_repeat(mut bin, 0x33u8, 512u64)
+    bin.push_u16_le(((5u32 << 10u32) | 0x155u32).to_u16())
+    bin.push_bytes(b"DRSWMAI")
+    // DSP payload + packed version + magic.
+    push_repeat(mut bin, 0x44u8, 512u64)
+    bin.push_u16_le(((6u32 << 10u32) | 0x156u32).to_u16())
+    bin.push_bytes(b"DRSWDSP")
+    // SoundDB payload padded to 1024; last 12 bytes decode to version 0x2A5.
+    push_repeat(mut bin, 0x22u8, 1012u64)
+    let enc: [u8; 12] = [0x5E, 0x01, 0xA8, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0]
+    bin.push_bytes(enc)
+    bin.push_bytes(b"DRSWSDB")
+    assert bin.len() == 2097u64
+
+    let entries = fw_ok(bin)
+    assert entries.len() == 3u64
+    assert entries[0].kind == KIND_UI_LEGACY
+    assert entries[0].offset == 24u32
+    assert entries[0].length == 512u32
+    assert entries[0].model_id == 5u32
+    assert entries[0].version == 0x155u32
+    assert entries[0].extra == 0u32
+    assert entries[0].label == "UI Firmware"
+
+    assert entries[1].kind == KIND_DSP_LEGACY
+    assert entries[1].offset == 545u32
+    assert entries[1].length == 512u32
+    assert entries[1].model_id == 6u32
+    assert entries[1].version == 0x156u32
+    assert entries[1].label == "DSP Firmware"
+
+    assert entries[2].kind == KIND_SOUND_LEGACY
+    assert entries[2].offset == 1066u32
+    assert entries[2].length == 1024u32
+    assert entries[2].model_id == 0u32
+    assert entries[2].version == 0x2A5u32
+    assert entries[2].extra == 0u32
+    assert entries[2].label == "Sound DB"
+}
+
+test "TLV GPSDB footer overrides payload kind model version and poi" {
+    let aes = make_gpsdb_tlv(b"GPSD", b"AEUS", 8u32, 0x99u32, b"DRSWGDB")
+    let e = fw_ok(aes)
+    assert e.len() == 1u64
+    assert e[0].kind == KIND_GPSDB_AES
+    assert e[0].offset == 24u32
+    assert e[0].length == 8u32
+    assert e[0].model_id == 0xEEu32
+    assert e[0].version == 20260403u32
+    assert e[0].extra == 0x01020304u32
+    assert e[0].label == "GPS DB (AES)"
+
+    let legacy = make_gpsdb_tlv(b"GPSD", b"LRDB", 8u32, 0x99u32, b"DRSWGDB")
+    let e2 = fw_ok(legacy)
+    assert e2[0].kind == KIND_GPSDB_LEGACY
+    assert e2[0].model_id == 0u32
+    assert e2[0].length == 8u32
+    assert e2[0].label == "GPS DB (Legacy)"
+
+    // Unknown footer preserves the container kind and model 0, but still splits footer.
+    let unknown = make_gpsdb_tlv(b"GASD", b"ZZZZ", 8u32, 0x77u32, b"DRSWGAE")
+    let e3 = fw_ok(unknown)
+    assert e3[0].kind == KIND_GPSDB_AES
+    assert e3[0].model_id == 0u32
+    assert e3[0].length == 8u32
+    assert e3[0].version == 20260403u32
+    assert e3[0].extra == 0x01020304u32
+
+    // Payload shorter than 12 bytes: footer is not split.
+    let short = Vec.with_capacity<u8>(64u64)
+    push_repeat(mut short, 0u8, 12u64)
+    short.push_bytes(b"GPSD")
+    short.push_u32_le(0x77u32)
+    short.push_u32_le(4u32)
+    push_repeat(mut short, 0x66u8, 4u64)
+    short.push_bytes(b"DRSWGDB")
+    let e4 = fw_ok(short)
+    assert e4.len() == 1u64
+    assert e4[0].kind == KIND_GPSDB_LEGACY
+    assert e4[0].offset == 24u32
+    assert e4[0].length == 4u32
+    assert e4[0].model_id == 0u32
+    assert e4[0].version == 0u32
+    assert e4[0].extra == 0x77u32
+}
+
+test "TLV no-version blocks read version from payload tail or sound tail" {
+    // N2GP: 4-byte raw padded to 512, version in last 2 payload bytes.
+    let n2 = Vec.with_capacity<u8>(600u64)
+    push_repeat(mut n2, 0u8, 12u64)
+    n2.push_bytes(b"N2GP")
+    n2.push_u32_le(0x55u32)
+    n2.push_u32_le(4u32)
+    push_repeat(mut n2, 0x44u8, 510u64)
+    n2.push_bytes([0x23u8, 0x01u8])
+    n2.push_bytes(b"DRSWN2G")
+    let e = fw_ok(n2)
+    assert e.len() == 1u64
+    assert e[0].kind == KIND_N2_GPS
+    assert e[0].offset == 24u32
+    assert e[0].length == 512u32
+    assert e[0].model_id == 0u32
+    assert e[0].version == 0x123u32
+    assert e[0].extra == 0x55u32
+    assert e[0].label == "GPS Firmware (N2)"
+
+    // STSD: no version trailer, sound DB version decoded from last 12 payload bytes.
+    let stsd = Vec.with_capacity<u8>(1100u64)
+    push_repeat(mut stsd, 0u8, 12u64)
+    stsd.push_bytes(b"STSD")
+    stsd.push_u32_le(0x66u32)
+    stsd.push_u32_le(16u32)
+    push_repeat(mut stsd, 0x44u8, 1012u64)
+    let enc: [u8; 12] = [0x5E, 0x01, 0xA8, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0]
+    stsd.push_bytes(enc)
+    stsd.push_bytes(b"DRSWSTS")
+    let e2 = fw_ok(stsd)
+    assert e2.len() == 1u64
+    assert e2[0].kind == KIND_ST_SOUND
+    assert e2[0].offset == 24u32
+    assert e2[0].length == 1024u32
+    assert e2[0].model_id == 0u32
+    assert e2[0].version == 0x2A5u32
+    assert e2[0].extra == 0x66u32
+    assert e2[0].label == "Sound DB (ST)"
+}
+
+test "firmware parse error codes match Rust" {
+    let empty: [u8; 0] = []
+    assert fw_error_code(empty) == -1
+    let tiny = Vec.with_capacity<u8>(11u64)
+    push_repeat(mut tiny, 0u8, 11u64)
+    assert fw_error_code(tiny) == -1
+
+    // -2: sound header flag but fewer than 12 bytes after legacy header.
+    let sound_short: [u8; 12] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert fw_error_code(sound_short) == -2
+
+    // -3: legacy block does not fit.
+    let legacy_short = Vec.with_capacity<u8>(112u64)
+    legacy_short.push_bytes([16u8, 0, 0, 0])
+    legacy_short.push_u32_le(0u32)
+    legacy_short.push_u32_le(0u32)
+    push_repeat(mut legacy_short, 0u8, 100u64)
+    assert fw_error_code(legacy_short) == -3
+
+    // -4: legacy trailer magic wrong.
+    let bad_magic = Vec.with_capacity<u8>(533u64)
+    bad_magic.push_bytes([16u8, 0, 0, 0])
+    bad_magic.push_u32_le(0u32)
+    bad_magic.push_u32_le(0u32)
+    push_repeat(mut bad_magic, 0x11u8, 512u64)
+    bad_magic.push_u16_le(0u16)
+    bad_magic.push_bytes(b"BADMAGI")
+    assert bad_magic.len() == 533u64
+    assert fw_error_code(bad_magic) == -4
+
+    // -5: TLV overrun and bad TLV magic.
+    let tlv_over = Vec.with_capacity<u8>(34u64)
+    push_repeat(mut tlv_over, 0u8, 12u64)
+    tlv_over.push_bytes(b"BLES")
+    tlv_over.push_u32_le(0u32)
+    tlv_over.push_u32_le(32u32)
+    push_repeat(mut tlv_over, 0u8, 10u64)
+    assert fw_error_code(tlv_over) == -5
+
+    let tlv_magic = Vec.with_capacity<u8>(31u64)
+    push_repeat(mut tlv_magic, 0u8, 12u64)
+    tlv_magic.push_bytes(b"BLES")
+    tlv_magic.push_u32_le(0u32)
+    tlv_magic.push_u32_le(0u32)
+    tlv_magic.push_bytes(b"BADMAGI")
+    assert tlv_magic.len() == 31u64
+    assert fw_error_code(tlv_magic) == -5
+
+    // -6: no legacy blocks and no known TLV tags.
+    let no_entries: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert fw_error_code(no_entries) == -6
+    let unknown_tag = Vec.with_capacity<u8>(24u64)
+    push_repeat(mut unknown_tag, 0u8, 24u64)
+    unknown_tag[12] = 'X'
+    assert fw_error_code(unknown_tag) == -6
+}
+
+// ---------------------------------------------------------------------------
+// ZIP extraction
+// ---------------------------------------------------------------------------
+
+test "extract stored .bin skips __MACOSX and accepts uppercase .BIN" {
+    match extract_bin_from_zip(STORED_ZIP) {
+        .Ok(entry) => {
+            assert entry.name == "X.BIN"
+            let expected: [u8; 5] = [9, 8, 7, 6, 5]
+            assert same(entry.data.view_of(), expected)
+        },
+        .Err(_) => assert false,
+    }
+
+    // Trailing bytes after the EOCD comment are scanned backward over.
+    let commented = Vec.with_capacity<u8>(227u64)
+    commented.push_bytes(STORED_ZIP)
+    commented.push_bytes(b"hello")
+    match extract_bin_from_zip(commented) {
+        .Ok(entry) => {
+            assert entry.name == "X.BIN"
+            assert entry.data.len() == 5u64
+            assert entry.data[0] == 9u8 && entry.data[4] == 5u8
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "extract deflate-raw .bin from real Node zlib fixture" {
+    let expected = Vec.with_capacity<u8>(96u64)
+    expected.push_bytes(b"UNIDEN-R8-FIRMWARE-TEST-PAYLOAD-")
+    for _ in 0..4u64 {
+        expected.push_bytes(b"0123456789ABCDEF")
+    }
+    assert expected.len() == 96u64
+
+    match extract_bin_from_zip(DEFLATE_ZIP) {
+        .Ok(entry) => {
+            assert entry.name == "R8_20260401.bin"
+            assert entry.data.len() == 96u64
+            assert same(entry.data.view_of(), expected.view_of())
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "ZIP error cases" {
+    let empty: [u8; 0] = []
+    assert match extract_bin_from_zip(empty) {
+        .Err(ZipError.MissingEocd) => true,
+        _ => false,
+    }
+    let short = Vec.with_capacity<u8>(21u64)
+    push_repeat(mut short, 0u8, 21u64)
+    assert match extract_bin_from_zip(short) {
+        .Err(ZipError.MissingEocd) => true,
+        _ => false,
+    }
+    let no_sig = Vec.with_capacity<u8>(22u64)
+    push_repeat(mut no_sig, 0u8, 22u64)
+    assert match extract_bin_from_zip(no_sig) {
+        .Err(ZipError.MissingEocd) => true,
+        _ => false,
+    }
+
+    // Invalid central directory: EOCD at 46 points at offset 0, which is not a CD header.
+    let bad_cd = Vec.with_capacity<u8>(68u64)
+    push_repeat(mut bad_cd, 0u8, 46u64)
+    bad_cd.push_u32_le(0x06054B50u32)
+    bad_cd.push_u16_le(0u16)
+    bad_cd.push_u16_le(0u16)
+    bad_cd.push_u16_le(1u16)
+    bad_cd.push_u16_le(1u16)
+    bad_cd.push_u32_le(0u32)
+    bad_cd.push_u32_le(0u32)
+    bad_cd.push_u16_le(0u16)
+    assert bad_cd.len() == 68u64
+    assert match extract_bin_from_zip(bad_cd) {
+        .Err(ZipError.InvalidCentralDirectory) => true,
+        _ => false,
+    }
+
+    // Invalid local header signature at offset 47 in the stored fixture.
+    let bad_local = Vec.with_capacity<u8>(222u64)
+    bad_local.push_bytes(STORED_ZIP)
+    bad_local[47] = 0u8
+    assert match extract_bin_from_zip(bad_local) {
+        .Err(ZipError.InvalidLocalHeader) => true,
+        _ => false,
+    }
+
+    // Unsupported compression method on the matching .bin central entry.
+    let bad_method = Vec.with_capacity<u8>(222u64)
+    bad_method.push_bytes(STORED_ZIP)
+    bad_method[159] = 99u8
+    bad_method[160] = 0u8
+    assert match extract_bin_from_zip(bad_method) {
+        .Err(ZipError.UnsupportedMethod(m)) => m == 99u16,
+        _ => false,
+    }
+
+    // No .bin entry after renaming X.BIN to X.BIX in both local and central headers.
+    let no_bin = Vec.with_capacity<u8>(222u64)
+    no_bin.push_bytes(STORED_ZIP)
+    no_bin[81] = 0x58u8
+    no_bin[199] = 0x58u8
+    assert match extract_bin_from_zip(no_bin) {
+        .Err(ZipError.NoBinFile) => true,
+        _ => false,
+    }
+
+    // Corrupt deflate stream in the Node fixture.
+    let bad_deflate = Vec.with_capacity<u8>(416u64)
+    bad_deflate.push_bytes(DEFLATE_ZIP)
+    bad_deflate[151] = 0xFFu8
+    bad_deflate[152] = 0xFFu8
+    assert match extract_bin_from_zip(bad_deflate) {
+        .Err(ZipError.InflateFailed) => true,
+        _ => false,
+    }
+
+    assert zip_error_message(ZipError.MissingEocd) == "Invalid ZIP archive (missing EOCD)"
+    assert zip_error_message(ZipError.InvalidCentralDirectory) == "Invalid ZIP central directory entry"
+    assert zip_error_message(ZipError.InvalidLocalHeader) == "Invalid ZIP local file header"
+    assert zip_error_message(ZipError.UnsupportedMethod(8u16)) == "Unsupported ZIP compression method 8"
+    assert zip_error_message(ZipError.NoBinFile) == "No .bin file found inside ZIP archive"
+    let inflate_err = ZipError.InflateFailed
+    assert inflate_err.message() == "Invalid ZIP deflate stream"
+}

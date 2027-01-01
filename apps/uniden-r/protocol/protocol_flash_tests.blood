@@ -1,0 +1,571 @@
+namespace uniden.protocol
+
+fn flash_device_info(old_key: u32) -> DeviceInfo {
+    DeviceInfo {
+        model_id: 14u32,
+        model_name: "R4",
+        fw_slug: "R4",
+        supports_bt: true,
+        supports_wifi: false,
+        old_gps_db_key: old_key,
+        version_ui: 142u32,
+        version_dsp: .None,
+        version_gps: .None,
+        version_sound: .None,
+        voice_ic: .None,
+        version_gps_db: .None,
+        version_ble: .None,
+    }
+}
+
+fn pattern_payload(len: u64, seed: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < len {
+        out.push_byte((((i + seed.to_u64()) & 0xffu64)).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+fn Fake.ack_reads(mut f: Fake, count: u64) {
+    let i = 0u64
+    while i < count {
+        f.read_ack()
+        i += 1u64
+    }
+}
+
+fn Fake.mcu_single_block_reads(mut f: Fake, ble: bool) {
+    f.read_token("SYN")
+    f.read_bytes([0u8, 0u8, 1u8, 0u8])
+    if ble {
+        f.read_ack()
+    }
+    f.read_ack() // ready ack
+    f.read_ack() // idx ack
+    f.read_ack() // chunk ack
+    f.read_ack() // end ack
+}
+
+// ---------------------------------------------------------------------------
+// MCU block flashing
+// ---------------------------------------------------------------------------
+
+test "mcu ui flash pads partial block checksums and emits progress" {
+    let payload = pattern_payload(600u64, 0u32)
+    let block = make_block(uniden.fw.KIND_UI_LEGACY, "UI Firmware", 0u32, 600u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_bytes([0u8, 0u8, 2u8, 0u8])
+    fake.read_ack() // ready ack
+    fake.read_ack() // idx 0
+    fake.read_ack() // chunk 0
+    fake.read_ack() // idx 1
+    fake.read_ack() // chunk 1
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    assert run.fake.sleeps.len() == 1u64 && run.fake.sleeps[0] == 500u32
+    assert run.fake.writes.len() == 9u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"SYN")
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"UWS")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [0u8, 0u8, 2u8, 0u8])
+    assert std.slice.eq(run.fake.writes[3].view_of(), [0x06u8])
+    assert std.slice.eq(run.fake.writes[4].view_of(), [0u8, 0u8])
+    assert std.slice.eq(run.fake.writes[6].view_of(), [1u8, 0u8])
+    assert std.slice.eq(run.fake.writes[8].view_of(), b"END")
+    let want0 = Vec.with_capacity<u8>(513u64)
+    want0.push_bytes(payload.view_of()[0..512u64])
+    want0.push_byte(uniden.fw.xor_checksum(payload.view_of()[0..512u64]))
+    assert std.slice.eq(run.fake.writes[5].view_of(), want0.view_of())
+    let want1 = Vec.with_capacity<u8>(513u64)
+    want1.push_bytes(payload.view_of()[512u64..600u64])
+    let pad = 0u64
+    while pad < 424u64 {
+        want1.push_byte(0xffu8)
+        pad += 1u64
+    }
+    let cs1 = uniden.fw.xor_checksum(want1.view_of())
+    want1.push_byte(cs1)
+    assert std.slice.eq(run.fake.writes[7].view_of(), want1.view_of())
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 2u64
+    assert progress[0].stage == "UI Firmware"
+    assert progress[0].current_block == 1u32 && progress[0].total_blocks == 2u32
+    assert progress[0].percent == 50u32
+    assert progress[1].current_block == 2u32 && progress[1].percent == 100u32
+    assert run.fake.read_requests.len() == 8u64
+    assert run.fake.read_requests[1].0 == 4u32 && run.fake.read_requests[1].1 == 1500u32
+    assert run.fake.read_requests[2].1 == 5000u32
+    assert run.fake.read_requests[3].1 == 1000u32
+    assert run.fake.read_requests[4].1 == 2000u32
+    assert run.fake.read_requests[7].1 == 2000u32
+}
+
+fn check_single_mcu_kind(kind: u32, group: u32) {
+    let payload: [u8; 1] = [0xaau8]
+    let label = "Stage"
+    let block = make_block(kind, label, 0u32, 1u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload, block, flash_device_info(0u32))
+    let fake = Fake.new()
+    let ble = group == 3u32
+    fake.mcu_single_block_reads(ble)
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert run.fake.writes.len() == if group == 3u32 { 9u64 } else if group == 2u32 { 8u64 } else { 7u64 }
+    assert std.slice.eq(run.fake.writes[1].view_of(), if group == 0u32 {
+        b"UWS"
+    } else if group == 1u32 {
+        b"DSW"
+    } else if group == 2u32 {
+        b"FSW"
+    } else {
+        b"LEW"
+    })
+    if group == 2u32 {
+        assert std.slice.eq(run.fake.writes[2].view_of(), b"DSW")
+        assert std.slice.eq(run.fake.writes[3].view_of(), [0u8, 0u8, 1u8, 0u8])
+    } else {
+        assert std.slice.eq(run.fake.writes[2].view_of(), [0u8, 0u8, 1u8, 0u8])
+    }
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 1u64
+    assert progress[0].current_block == 1u32 && progress[0].percent == 100u32
+}
+
+test "mcu all ui dsp gps ble kind aliases map to targets" {
+    check_single_mcu_kind(uniden.fw.KIND_UI_LEGACY, 0u32)
+    check_single_mcu_kind(uniden.fw.KIND_ST_UI, 0u32)
+    check_single_mcu_kind(uniden.fw.KIND_N2_UI, 0u32)
+    check_single_mcu_kind(uniden.fw.KIND_DSP_LEGACY, 1u32)
+    check_single_mcu_kind(uniden.fw.KIND_ST_DSP, 1u32)
+    check_single_mcu_kind(uniden.fw.KIND_N2_DSP, 1u32)
+    check_single_mcu_kind(uniden.fw.KIND_N3_DSP, 1u32)
+    check_single_mcu_kind(uniden.fw.KIND_GPS_LEGACY, 2u32)
+    check_single_mcu_kind(uniden.fw.KIND_ST_GPS, 2u32)
+    check_single_mcu_kind(uniden.fw.KIND_N2_GPS, 2u32)
+    check_single_mcu_kind(uniden.fw.KIND_N3_GPS, 2u32)
+    check_single_mcu_kind(uniden.fw.KIND_BLE, 3u32)
+}
+
+test "mcu ble uses 1024 byte blocks CLR ack and 15s timeout" {
+    let payload = pattern_payload(1024u64, 3u32)
+    let block = make_block(uniden.fw.KIND_BLE, "BLE Firmware", 0u32, 1024u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.mcu_single_block_reads(true)
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert run.fake.writes.len() == 9u64
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"LEW")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [0u8, 0u8, 1u8, 0u8])
+    assert std.slice.eq(run.fake.writes[4].view_of(), b"CLR")
+    assert std.slice.eq(run.fake.writes[5].view_of(), [0x06u8])
+    assert run.fake.writes[7].len() == 1025u64
+    let chunk = run.fake.writes[7].view_of()
+    assert std.slice.eq(chunk[0..1024u64], payload.view_of())
+    assert chunk[1024] == uniden.fw.xor_checksum(payload.view_of())
+    assert run.fake.read_requests.len() == 7u64
+    assert run.fake.read_requests[2].1 == 15000u32
+    assert run.fake.read_requests[3].1 == 5000u32
+    assert progress_ok(run.effects.view_of())
+}
+
+priv fn progress_ok(effects: [Effect]) -> bool {
+    let p = flash_progresses(effects)
+    p.len() == 1u64 && p[0].current_block == 1u32 && p[0].percent == 100u32
+}
+
+test "mcu block retry succeeds on fourth attempt after timeout and drain mismatch" {
+    let payload = pattern_payload(512u64, 1u32)
+    let block = make_block(uniden.fw.KIND_UI_LEGACY, "UI Firmware", 0u32, 512u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_bytes([0u8, 0u8, 1u8, 0u8])
+    fake.read_ack() // ready ack
+    fake.read_error("idx timeout") // attempt 1 idx ack
+    fake.read_ack() // attempt 2 idx ack
+    fake.read_bytes([0x00u8]) // attempt 2 chunk ack mismatch
+    fake.drain_bytes([0x77u8])
+    fake.read_ack() // attempt 3 idx ack
+    fake.read_error("chunk timeout") // attempt 3 chunk ack
+    fake.read_ack() // attempt 4 idx ack
+    fake.read_ack() // attempt 4 chunk ack
+    fake.read_ack() // END ack
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    // SYN, UWS, hdr, ACK = 4; attempt 1 only wrote idx (1); attempts 2-4 wrote idx+chunk (6); END = 1 => 12.
+    assert run.fake.writes.len() == 12u64
+    assert std.slice.eq(run.fake.writes[11].view_of(), b"END")
+    assert run.fake.drain_count == 1u64
+    assert run.fake.read_requests.len() == 11u64
+    assert progress_ok(run.effects.view_of())
+}
+
+test "mcu block retry fails after four attempts with stage message" {
+    let payload = pattern_payload(512u64, 1u32)
+    let block = make_block(uniden.fw.KIND_DSP_LEGACY, "DSP Firmware", 0u32, 512u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_bytes([0u8, 0u8, 1u8, 0u8])
+    fake.read_ack() // ready ack
+    fake.read_error("fail 1")
+    fake.read_error("fail 2")
+    fake.read_error("fail 3")
+    fake.read_error("fail 4")
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "DSP Firmware failed on block 0/1",
+        _ => assert false,
+    }
+    // setup writes SYN, DSW, hdr, ACK plus four idx writes.
+    assert run.fake.writes.len() == 8u64
+    assert run.fake.sleeps.is_empty()
+    assert flash_progresses(run.effects.view_of()).is_empty()
+}
+
+test "mcu header echo mismatch and unsupported kind" {
+    let payload = pattern_payload(1024u64, 0u32)
+    let block = make_block(uniden.fw.KIND_BLE, "BLE Firmware", 0u32, 1024u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_bytes([0u8, 0u8, 2u8, 0u8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "BLE Firmware block count echo mismatch",
+        _ => assert false,
+    }
+    assert run.protocol.in_session
+    assert run.fake.writes.len() == 3u64
+
+    let bad = make_block(uniden.fw.KIND_NMGF, "GPS Extended (NMGF)", 0u32, 10u32, 0u32, 0u32)
+    let step2 = start_flash_firmware_block(usbc_state(), payload.view_of(), bad, flash_device_info(0u32))
+    let run2 = drive(step2, Fake.new())
+    match run2.result {
+        .Err(msg) => assert msg == "Unsupported firmware block kind: GPS Extended (NMGF)",
+        _ => assert false,
+    }
+    assert run2.fake.writes.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Sound DB flashing
+// ---------------------------------------------------------------------------
+
+test "sound db flashes decoded 1024 byte blocks and progress" {
+    let payload = pattern_payload(2048u64, 5u32)
+    let block = make_block(uniden.fw.KIND_SOUND_LEGACY, "Sound DB", 0u32, 2048u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN") // expect SYN after VWU
+    fake.read_token("RDY") // expect RDY after SYN
+    fake.read_vec(u16_bytes(2u32))
+    fake.read_ack() // expectAck 10000
+    fake.read_ack() // block 0
+    fake.read_ack() // block 1
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    assert run.fake.writes.len() == 7u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"VWU")
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"SYN")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [2u8, 0u8])
+    assert std.slice.eq(run.fake.writes[3].view_of(), [0x06u8])
+    let decoded0 = uniden.fw.old_model_decode(0xe1u8, payload.view_of()[0..1024u64])
+    let pkt0 = packet_with_checksum(decoded0.view_of())
+    assert std.slice.eq(run.fake.writes[4].view_of(), pkt0.view_of())
+    let decoded1 = uniden.fw.old_model_decode(0xe1u8, payload.view_of()[1024u64..2048u64])
+    let pkt1 = packet_with_checksum(decoded1.view_of())
+    assert std.slice.eq(run.fake.writes[5].view_of(), pkt1.view_of())
+    assert std.slice.eq(run.fake.writes[6].view_of(), b"END")
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 2u64
+    assert progress[0].stage == "Sound DB"
+    assert progress[0].current_block == 1u32 && progress[0].percent == 50u32
+    assert progress[1].current_block == 2u32 && progress[1].percent == 100u32
+    assert run.fake.read_requests.len() == 7u64
+    assert run.fake.read_requests[0].1 == 1000u32
+    assert run.fake.read_requests[1].1 == 2000u32
+    assert run.fake.read_requests[2].1 == 1000u32
+    assert run.fake.read_requests[3].1 == 10000u32
+    assert run.fake.read_requests[4].1 == 2000u32
+}
+
+test "sound db floors block count and begins beacon session" {
+    // 1500 bytes => floor(1500/1024) = 1 block, trailing bytes ignored.
+    let payload = pattern_payload(1500u64, 7u32)
+    let block = make_block(uniden.fw.KIND_SU_SOUND, "Sound DB (SU)", 0u32, 1500u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(beacon_state(false, false), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    // beacon handshake reads
+    fake.read_bytes([0xfdu8])
+    fake.read_bytes([0xfdu8])
+    // sound framing
+    fake.read_token("SYN")
+    fake.read_token("RDY")
+    fake.read_vec(u16_bytes(1u32))
+    fake.read_ack() // ready ack
+    fake.read_ack() // block 0
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert run.fake.opens.len() == 1u64 && run.fake.opens[0] == 4800u32
+    assert run.fake.set_bauds.len() == 1u64 && run.fake.set_bauds[0] == 115200u32
+    assert run.fake.sleeps.len() == 1u64 && run.fake.sleeps[0] == 10u32
+    // First write is beacon ack, then VWU.
+    assert std.slice.eq(run.fake.writes[0].view_of(), [0xfeu8, 0xfeu8, 0xfeu8, 0xfeu8])
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"VWU")
+    assert !run.protocol.in_session
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 1u64 && progress[0].current_block == 1u32
+}
+
+test "sound db count echo mismatch and token mismatch errors" {
+    let payload = pattern_payload(1024u64, 0u32)
+    let block = make_block(uniden.fw.KIND_SOUND_LEGACY, "Sound DB", 0u32, 1024u32, 0u32, 0u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("RDY")
+    fake.read_vec(u16_bytes(2u32))
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Sound DB count echo mismatch",
+        _ => assert false,
+    }
+    assert run.protocol.in_session
+
+    let step2 = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake2 = Fake.new()
+    fake2.read_token("BAD")
+    fake2.drain_bytes([0x12u8])
+    let run2 = drive(step2, fake2)
+    match run2.result {
+        .Err(msg) => assert msg == "Expected SYN, got 42 41 44 then 12",
+        _ => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPS DB flashing (legacy decode and AES)
+// ---------------------------------------------------------------------------
+
+fn Fake.gps_prefix(mut f: Fake, ready: str, poi: u32, version: u32, total: u32) {
+    f.read_token(ready)
+    f.read_vec(u16_bytes(poi))
+    f.read_vec(u32_bytes(version))
+    f.read_vec(u16_bytes(total))
+    f.read_ack() // CLR ack
+    f.read_token("RDY")
+}
+
+test "gps db legacy decodes blocks with old key and keeps session" {
+    let payload = pattern_payload(256u64, 9u32)
+    let block = make_block(uniden.fw.KIND_GPSDB_LEGACY, "GPS DB (Legacy)", 0u32, 256u32, 20260102u32, 0x12345678u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0x2au32))
+    let fake = Fake.new()
+    fake.gps_prefix("RDY", 0x5678u32, 20260102u32, 2u32)
+    fake.read_ack() // block 0
+    fake.read_ack() // block 1
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert run.protocol.in_session
+    assert run.fake.writes.len() == 12u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"DBW")
+    assert std.slice.eq(run.fake.writes[1].view_of(), [0x78u8, 0x56u8])
+    assert std.slice.eq(run.fake.writes[2].view_of(), [0x06u8])
+    assert std.slice.eq(run.fake.writes[3].view_of(), u32_bytes(20260102u32).view_of())
+    assert std.slice.eq(run.fake.writes[4].view_of(), [0x06u8])
+    assert std.slice.eq(run.fake.writes[5].view_of(), [2u8, 0u8])
+    assert std.slice.eq(run.fake.writes[6].view_of(), [0x06u8])
+    assert std.slice.eq(run.fake.writes[7].view_of(), b"CLR")
+    assert std.slice.eq(run.fake.writes[8].view_of(), b"END")
+    let decoded0 = uniden.fw.old_model_decode(0x2au8, payload.view_of()[0..128u64])
+    let pkt0 = packet_with_checksum(decoded0.view_of())
+    assert std.slice.eq(run.fake.writes[9].view_of(), pkt0.view_of())
+    let decoded1 = uniden.fw.old_model_decode(0x2au8, payload.view_of()[128u64..256u64])
+    let pkt1 = packet_with_checksum(decoded1.view_of())
+    assert std.slice.eq(run.fake.writes[10].view_of(), pkt1.view_of())
+    assert std.slice.eq(run.fake.writes[11].view_of(), b"END")
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 2u64
+    assert progress[0].stage == "GPS DB (Legacy)"
+    assert progress[0].current_block == 1u32 && progress[0].percent == 50u32
+    assert progress[1].current_block == 2u32 && progress[1].percent == 100u32
+    let reqs = run.fake.read_requests
+    assert reqs.len() == 9u64
+    assert reqs[0].1 == 2000u32
+    assert reqs[1].1 == 1000u32
+    assert reqs[4].1 == 30000u32
+    assert reqs[5].1 == 2000u32
+    assert reqs[6].1 == 2000u32
+}
+
+test "gps db aes accepts RDA and sends raw blocks even with nonzero old key" {
+    let payload = pattern_payload(128u64, 13u32)
+    let block = make_block(uniden.fw.KIND_GPSDB_AES, "GPS DB (AES)", 0u32, 128u32, 20260412u32, 4321u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0x2au32))
+    let fake = Fake.new()
+    fake.gps_prefix("RDA", 4321u32, 20260412u32, 1u32)
+    fake.read_ack() // block 0
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    assert run.protocol.in_session
+    assert std.slice.eq(run.fake.writes[1].view_of(), [0xe1u8, 0x10u8])
+    // No trailing END ack before blocks: WRITE order: DBW, POI, ACK, ver, ACK, cnt, ACK, CLR, END, pkt, END = 11 writes.
+    assert run.fake.writes.len() == 11u64
+    let pkt = packet_with_checksum(payload.view_of())
+    assert std.slice.eq(run.fake.writes[9].view_of(), pkt.view_of())
+    let progress = flash_progresses(run.effects.view_of())
+    assert progress.len() == 1u64 && progress[0].percent == 100u32
+}
+
+test "gps db legacy with zero old key sends raw blocks" {
+    let payload = pattern_payload(128u64, 21u32)
+    let block = make_block(uniden.fw.KIND_GPSDB_LEGACY, "GPS DB (Legacy)", 0u32, 128u32, 20260102u32, 1u32)
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.gps_prefix("RDY", 1u32, 20260102u32, 1u32)
+    fake.read_ack() // block 0
+    fake.read_ack() // END
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.FlashBlock) => {},
+        _ => assert false,
+    }
+    let pkt = packet_with_checksum(payload.view_of())
+    assert std.slice.eq(run.fake.writes[9].view_of(), pkt.view_of())
+    assert run.protocol.in_session
+}
+
+test "gps db ready token echo and token mismatch errors" {
+    let payload = pattern_payload(128u64, 0u32)
+    let block = make_block(uniden.fw.KIND_GPSDB_AES, "GPS DB (AES)", 0u32, 128u32, 20260412u32, 1u32)
+
+    let step = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake = Fake.new()
+    fake.read_token("DAT")
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Unexpected GPS DB ready token: DAT",
+        _ => assert false,
+    }
+    assert run.fake.writes.len() == 1u64
+
+    let step2 = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake2 = Fake.new()
+    fake2.read_token("RDY")
+    fake2.read_vec(u16_bytes(2u32))
+    let run2 = drive(step2, fake2)
+    match run2.result {
+        .Err(msg) => assert msg == "GPS DB POI count echo mismatch",
+        _ => assert false,
+    }
+
+    let step2b = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake2b = Fake.new()
+    fake2b.read_token("RDY")
+    fake2b.read_vec(u16_bytes(1u32))
+    fake2b.read_vec(u16_bytes(2u32))
+    let run2b = drive(step2b, fake2b)
+    match run2b.result {
+        .Err(msg) => assert msg == "GPS DB version echo mismatch",
+        _ => assert false,
+    }
+
+    let step2c = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake2c = Fake.new()
+    fake2c.read_token("RDY")
+    fake2c.read_vec(u16_bytes(1u32))
+    fake2c.read_vec(u32_bytes(20260412u32))
+    fake2c.read_vec(u16_bytes(2u32))
+    let run2c = drive(step2c, fake2c)
+    match run2c.result {
+        .Err(msg) => assert msg == "GPS DB block count echo mismatch",
+        _ => assert false,
+    }
+
+    let step3 = start_flash_firmware_block(usbc_state(), payload.view_of(), block, flash_device_info(0u32))
+    let fake3 = Fake.new()
+    fake3.read_token("RDY")
+    fake3.read_vec(u16_bytes(1u32))
+    fake3.read_vec(u32_bytes(20260412u32))
+    fake3.read_vec(u16_bytes(1u32))
+    fake3.read_ack() // CLR ack
+    fake3.read_token("BAD")
+    fake3.drain_bytes([0x44u8])
+    let run3 = drive(step3, fake3)
+    match run3.result {
+        .Err(msg) => assert msg == "Expected RDY, got 42 41 44 then 44",
+        _ => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sync retry and non-USB-C beginSession
+// ---------------------------------------------------------------------------
+
+test "sync retries after SYN token mismatch and beacon handshake" {
+    let step = start_read_user_settings(beacon_state(true, true))
+    let fake = Fake.new()
+    // First sync attempt: SYN token mismatch -> drain -> retry.
+    fake.read_token("BAD")
+    fake.drain_bytes([0x11u8])
+    // Retry starts beacon handshake at 4800 (already open: setBaud).
+    fake.read_bytes([0xfdu8])
+    fake.read_bytes([0xfdu8])
+    // Second sync succeeds, then normal USR read.
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_vec(u16_bytes(1u32))
+    fake.read_vec([0x42u8, 0x42u8])
+    fake.read_token("END")
+    let run = drive(step, fake)
+    let bytes = match run.result {
+        .Ok(OpResult.UserSettings(b)) => b,
+        _ => {
+            assert false
+            Vec.with_capacity<u8>(0u64)
+        },
+    }
+    assert std.slice.eq(bytes.view_of(), [0x42u8])
+    assert !run.protocol.in_session
+    assert run.fake.set_bauds.len() == 2u64
+    assert run.fake.set_bauds[0] == 4800u32 && run.fake.set_bauds[1] == 115200u32
+    assert run.fake.sleeps.len() == 1u64 && run.fake.sleeps[0] == 10u32
+    assert run.fake.drain_count == 1u64
+    assert run.fake.flush_count == 4u64
+}

@@ -1,0 +1,356 @@
+/// Unit tests for the Uniden firmware worker (no network: FetchEvent/Outcome steps are driven directly).
+namespace uniden.worker
+
+priv fn event(method: str, path: str, query: str) -> web.worker.FetchEvent {
+    web.worker.FetchEvent {
+        method: method.clone(),
+        url: "https://example.test${path}",
+        host: "example.test",
+        path: path.clone(),
+        query: query.clone(),
+        headers: [],
+        has_body: false,
+        content_length: .None,
+        now_ms: 0i64,
+        seed: (1u64, 2u64),
+        cf_json: "",
+        env: [],
+    }
+}
+
+priv fn fetch_outcome(status: u16, body: [u8]) -> web.worker.Outcome {
+    let data = Vec.with_capacity<u8>(body.len())
+    for i in 0..body.len() { data.push(body[i]) }
+    web.worker.Outcome.Fetch(web.worker.FetchReply {
+        status,
+        headers: [],
+        body: data,
+        error: "",
+    })
+}
+
+priv fn expect_fetch(move step: web.worker.Step) -> web.worker.FetchOptions {
+    match move step.kind {
+        .Call(.Fetch(opts)) => opts,
+        _ => {
+            assert false
+            web.worker.FetchOptions {
+                method: "GET",
+                url: "",
+                headers: [],
+                body: [],
+                timeout_ms: 0u32,
+                max_bytes: 0u32,
+                cache_ttl_s: 0u32,
+            }
+        }
+    }
+}
+
+priv fn expect_reply(move step: web.worker.Step) -> web.worker.Reply {
+    match move step.kind {
+        .Reply(r) => r,
+        _ => {
+            assert false
+            web.worker.Reply.empty(500u16)
+        }
+    }
+}
+
+priv fn http_parts(move r: web.worker.Reply) -> (u16, Vec<web.worker.Header>, Vec<u8>) {
+    match move r {
+        .Http { status, headers, body } => (status, headers, body),
+        _ => {
+            assert false
+            let hs: Vec<web.worker.Header> = []
+            let b: Vec<u8> = []
+            (0u16, hs, b)
+        }
+    }
+}
+
+priv fn asset_parts(move r: web.worker.Reply) -> (str, Vec<web.worker.Header>, bool, bool) {
+    match move r {
+        .Asset { path_override, headers, cache_immutable_if_v, noindex } => {
+            (path_override, headers, cache_immutable_if_v, noindex)
+        }
+        _ => {
+            assert false
+            let hs: Vec<web.worker.Header> = []
+            ("", hs, false, false)
+        }
+    }
+}
+
+priv fn header_value(headers: Vec<web.worker.Header>, name: str) -> Option<str> {
+    for i in 0..headers.len() {
+        if headers[i].name == name { return .Some(headers[i].value.clone()) }
+    }
+    .None
+}
+
+priv fn assert_json(move step: web.worker.Step, status: u16, body: str) {
+    let reply = expect_reply(move step)
+    let (got_status, headers, bytes) = http_parts(move reply)
+    assert got_status == status
+    assert header_value(headers, "content-type") == .Some("application/json; charset=utf-8")
+    assert header_value(headers, "cache-control") == .Some("no-store")
+    assert std.text.from_utf8_lossy(bytes) == body
+}
+
+priv fn latest_resume(query: str, move outcome: web.worker.Outcome) -> web.worker.Step {
+    let (st, step) = on_fetch(event("GET", "/api/uniden/latest", query))
+    let _opts = expect_fetch(move step)
+    on_resume(mut st, move outcome)
+}
+
+priv fn file_resume(name: str, move outcome: web.worker.Outcome) -> web.worker.Step {
+    let (st, step) = on_fetch(event("GET", "/api/uniden/file/${name}", ""))
+    let _opts = expect_fetch(move step)
+    on_resume(mut st, move outcome)
+}
+
+priv fn assert_latest_fetch(query: str, want_model: str) {
+    let (_st, step) = on_fetch(event("GET", "/api/uniden/latest", query))
+    let opts = expect_fetch(move step)
+    assert opts.method == "GET"
+    assert opts.url == "https://www.uniden.info/download/index.cfm?s=${want_model}"
+    assert opts.headers.len() == 1u64
+    assert opts.headers[0].name == "user-agent"
+    assert opts.headers[0].value == "Uniden-R-Series-WebTool/1.0"
+    assert opts.max_bytes == MAX_HTML_BYTES
+}
+
+priv fn assert_file_fetch(name: str) {
+    let (_st, step) = on_fetch(event("GET", "/api/uniden/file/${name}", ""))
+    let opts = expect_fetch(move step)
+    assert opts.method == "GET"
+    assert opts.url == "https://www.uniden.info/download/files/${name}"
+    assert opts.headers.len() == 1u64
+    assert opts.headers[0].name == "user-agent"
+    assert opts.headers[0].value == "Uniden-R-Series-WebTool/1.0"
+    assert opts.max_bytes == MAX_FILE_BYTES
+}
+
+priv fn assert_invalid_file(name: str) {
+    let (_st, step) = on_fetch(event("GET", "/api/uniden/file/${name}", ""))
+    assert_json(move step, 400u16, "{\"error\":\"Invalid firmware filename\"}")
+}
+
+priv fn assert_asset(method: str, path: str) {
+    let (_st, step) = on_fetch(event(method, path, "model=r1"))
+    let reply = expect_reply(move step)
+    let (path_override, headers, cache_immutable_if_v, noindex) = asset_parts(move reply)
+    assert path_override == ""
+    assert headers.len() == 0u64
+    assert !cache_immutable_if_v
+    assert !noindex
+}
+
+priv fn append_str(mut v: Vec<u8>, s: str) {
+    for i in 0..s.len() { v.push(s.byte(i)) }
+}
+
+priv fn make_buf(n: u64) -> Vec<u8> {
+    let b = Vec.with_capacity<u8>(n)
+    for _i in 0..n { b.push(0u8) }
+    b
+}
+
+test "latest rejects missing, invalid, and escaped model values" {
+    let (_s0, step0) = on_fetch(event("GET", "/api/uniden/latest", ""))
+    assert_json(step0, 400u16, "{\"error\":\"Unsupported model slug: \"}")
+
+    let (_s1, step1) = on_fetch(event("GET", "/api/uniden/latest", "model=r9"))
+    assert_json(step1, 400u16, "{\"error\":\"Unsupported model slug: R9\"}")
+
+    let (_s2, step2) = on_fetch(event("GET", "/api/uniden/latest", "model=r+1"))
+    assert_json(step2, 400u16, "{\"error\":\"Unsupported model slug: R 1\"}")
+
+    let (_s3, step3) = on_fetch(event("GET", "/api/uniden/latest", "model"))
+    assert_json(step3, 400u16, "{\"error\":\"Unsupported model slug: \"}")
+
+    let (_s4, step4) = on_fetch(event("GET", "/api/uniden/latest", "model=%22q%22"))
+    assert_json(step4, 400u16, "{\"error\":\"Unsupported model slug: \\\"Q\\\"\"}")
+
+    let (_s5, step5) = on_fetch(event("GET", "/api/uniden/latest", "model=a%5Cb"))
+    assert_json(step5, 400u16, "{\"error\":\"Unsupported model slug: A\\\\B\"}")
+
+    let (_s6, step6) = on_fetch(event("GET", "/api/uniden/latest", "model=a%09b"))
+    assert_json(step6, 400u16, "{\"error\":\"Unsupported model slug: A\\tB\"}")
+
+    let (_s7, step7) = on_fetch(event("GET", "/api/uniden/latest", "model=a%0Ab"))
+    assert_json(step7, 400u16, "{\"error\":\"Unsupported model slug: A\\nB\"}")
+
+    let (_s8, step8) = on_fetch(event("GET", "/api/uniden/latest", "model=a%01b"))
+    assert_json(step8, 400u16, "{\"error\":\"Unsupported model slug: A\\u0001B\"}")
+
+    let (_s9, step9) = on_fetch(event("GET", "/api/uniden/latest", "model=%FF"))
+    assert_json(step9, 400u16, "{\"error\":\"Unsupported model slug: �\"}")
+}
+
+test "query decoder matches URLSearchParams edge cases" {
+    assert query_param("model=r4w", "model") == .Some("r4w")
+    assert query_param("a=1&model=r%34w", "model") == .Some("r4w")
+    assert query_param("model=%E2%82%AC", "model") == .Some("€")
+    assert query_param("mod%65l=R7", "model") == .Some("R7")
+    assert query_param("model=a+b", "model") == .Some("a b")
+    assert query_param("model=a%2Bb", "model") == .Some("a+b")
+    assert query_param("model=a%20b", "model") == .Some("a b")
+    assert query_param("model=%ZZ", "model") == .Some("%ZZ")
+    assert query_param("model=%2", "model") == .Some("%2")
+    assert query_param("model=%%34", "model") == .Some("%4")
+    assert query_param("model", "model") == .Some("")
+    assert query_param("model=&x=1", "model") == .Some("")
+    assert query_param("model=r1&model=r8", "model") == .Some("r1")
+    assert query_param("xmodel=r1", "model") == .None
+    assert query_param("modelx=1&model=r4", "model") == .Some("r4")
+    assert query_param("", "model") == .None
+    assert query_param("x=1", "model") == .None
+}
+
+test "latest accepts every supported model and builds the upstream request" {
+    assert_latest_fetch("model=r1", "R1")
+    assert_latest_fetch("model=R3", "R3")
+    assert_latest_fetch("model=r4", "R4")
+    assert_latest_fetch("model=r4w", "R4W")
+    assert_latest_fetch("model=r7", "R7")
+    assert_latest_fetch("model=r8", "R8")
+    assert_latest_fetch("model=r8w", "R8W")
+    assert_latest_fetch("foo=1&model=r4w&model=r1", "R4W")
+    assert_latest_fetch("model=r%31", "R1")
+}
+
+test "latest returns success JSON from first marker and slices 12 chars" {
+    let html = "<html><body><a href=\"./files/R4_20250131.zip\">fw</a><a href=\"./files/R4_20991231.zip\">later</a></body></html>"
+    let step = latest_resume("model=r4", fetch_outcome(200u16, html))
+    assert_json(move step, 200u16, "{\"model\":\"R4\",\"filename\":\"R4_20250131.zip\",\"date\":\"20250131\",\"downloadUrl\":\"/api/uniden/file/R4_20250131.zip\"}")
+
+    let step2 = latest_resume("model=r1", fetch_outcome(200u16, "<a href=\"./files/R1_20240102.zip.bak\">x</a>"))
+    assert_json(step2, 200u16, "{\"model\":\"R1\",\"filename\":\"R1_20240102.zip\",\"date\":\"20240102\",\"downloadUrl\":\"/api/uniden/file/R1_20240102.zip\"}")
+
+    // Invalid UTF-8 before the marker is decoded lossily; the ASCII marker still matches.
+    let body = Vec.with_capacity<u8>(64u64)
+    body.push(255u8)
+    body.push(254u8)
+    append_str(mut body, "<a href=\"./files/R8_20240506.zip\">")
+    let step3 = latest_resume("model=r8", fetch_outcome(200u16, body.view_of()))
+    assert_json(step3, 200u16, "{\"model\":\"R8\",\"filename\":\"R8_20240506.zip\",\"date\":\"20240506\",\"downloadUrl\":\"/api/uniden/file/R8_20240506.zip\"}")
+}
+
+test "latest maps missing marker and malformed filenames" {
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "<html>no link</html>")), 404u16, "{\"error\":\"No release zip found for R3\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(204u16, "")), 404u16, "{\"error\":\"No release zip found for R3\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "./files/R3_")), 502u16, "{\"error\":\"Unexpected filename format: R3_\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "./files/R3_2025")), 502u16, "{\"error\":\"Unexpected filename format: R3_2025\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "./files/R3_2025abcd.zip")), 502u16, "{\"error\":\"Unexpected filename format: R3_2025abcd.zip\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "./files/R3_202501311.zip")), 502u16, "{\"error\":\"Unexpected filename format: R3_202501311.zi\"}")
+    assert_json(latest_resume("model=r3", fetch_outcome(200u16, "./files/R3_é20250101.zip")), 502u16, "{\"error\":\"Unexpected filename format: R3_é20250101.zi\"}")
+}
+
+test "latest maps upstream HTTP statuses to exact 502 JSON" {
+    let statuses: [u16; 5] = [0u16, 199u16, 300u16, 404u16, 503u16]
+    for status in statuses {
+        let expected = "{\"error\":\"Uniden returned HTTP ${status}\"}"
+        let step = latest_resume("model=r1", fetch_outcome(status, "upstream error"))
+        assert_json(move step, 502u16, expected)
+    }
+}
+
+test "file route validates every slug and rejects invalid filenames" {
+    assert_file_fetch("R1_20240101.zip")
+    assert_file_fetch("R3_20240101.zip")
+    assert_file_fetch("R4_20240101.zip")
+    assert_file_fetch("R4W_20240101.zip")
+    assert_file_fetch("R7_20240101.zip")
+    assert_file_fetch("R8_20240101.zip")
+    assert_file_fetch("R8W_20240101.zip")
+    assert_file_fetch("R8W_00000000.zip")
+    assert_file_fetch("R4_99999999.zip")
+
+    assert_invalid_file("")
+    assert_invalid_file("foo")
+    assert_invalid_file("R1_2024010.zip")
+    assert_invalid_file("R1_202401011.zip")
+    assert_invalid_file("R1_20240101.ZIP")
+    assert_invalid_file("R9_20240101.zip")
+    assert_invalid_file("R1_2024abcd.zip")
+    assert_invalid_file("R4W_20240101.zipx")
+    assert_invalid_file("R1_20240101.zip/extra")
+    assert_invalid_file("R1_20240101%2Ezip")
+    assert_invalid_file("R1-20240101.zip")
+    assert_invalid_file("r1_20240101.zip")
+    assert_invalid_file("R1_20240101.zip ")
+    assert_invalid_file("R1_2024010é.zip")
+}
+
+test "file route returns ZIP bytes with download headers" {
+    let (st, step) = on_fetch(event("GET", "/api/uniden/file/R4W_20240101.zip", ""))
+    let _opts = expect_fetch(move step)
+    let payload: Vec<u8> = b"\x50\x4b\x03\x04\x00\xff\x7f\x80"
+    let reply = expect_reply(on_resume(mut st, fetch_outcome(200u16, payload)))
+    let (status, headers, body) = http_parts(move reply)
+    assert status == 200u16
+    assert header_value(headers, "content-type") == .Some("application/zip")
+    assert header_value(headers, "content-disposition") == .Some("attachment; filename=\"R4W_20240101.zip\"")
+    assert header_value(headers, "cache-control") == .Some("public, max-age=3600")
+    assert body.len() == payload.len()
+    for i in 0..body.len() { assert body[i] == payload[i] }
+
+    let (st2, step2) = on_fetch(event("GET", "/api/uniden/file/R1_20240101.zip", ""))
+    let _opts2 = expect_fetch(move step2)
+    let reply2 = expect_reply(on_resume(mut st2, fetch_outcome(201u16, "zip-bytes")))
+    let (status2, headers2, body2) = http_parts(move reply2)
+    assert status2 == 200u16
+    assert header_value(headers2, "content-disposition") == .Some("attachment; filename=\"R1_20240101.zip\"")
+    assert std.text.from_utf8_lossy(body2) == "zip-bytes"
+
+    let (st3, step3) = on_fetch(event("GET", "/api/uniden/file/R1_20240101.zip", ""))
+    let _opts3 = expect_fetch(move step3)
+    let reply3 = expect_reply(on_resume(mut st3, fetch_outcome(200u16, "")))
+    let (status3, _headers3, body3) = http_parts(move reply3)
+    assert status3 == 200u16 && body3.len() == 0u64
+}
+
+test "file route maps upstream failures to exact JSON 502" {
+    let statuses: [u16; 6] = [0u16, 204u16, 205u16, 300u16, 404u16, 503u16]
+    for status in statuses {
+        let expected = "{\"error\":\"Uniden download failed (HTTP ${status})\"}"
+        let step = file_resume("R1_20240101.zip", fetch_outcome(status, "upstream error"))
+        assert_json(move step, 502u16, expected)
+    }
+}
+
+test "other requests fall back to static assets" {
+    assert_asset("GET", "/")
+    assert_asset("GET", "/index.html")
+    assert_asset("GET", "/api/uniden/latest/")
+    assert_asset("GET", "/api/uniden/file")
+    assert_asset("GET", "/api/uniden/filex/R1_20240101.zip")
+    assert_asset("POST", "/api/uniden/latest")
+    assert_asset("POST", "/api/uniden/file/R1_20240101.zip")
+    assert_asset("HEAD", "/api/uniden/file/R1_20240101.zip")
+    assert_asset("PUT", "/other")
+}
+
+test "exported bw_worker_call dispatches a fetch/resume lifecycle" {
+    let empty: Vec<u8> = []
+    let buf = make_buf(8192u64)
+    let h = bw_worker_call(web.worker.WK_INIT, 0u64, 0u32, empty, mut buf)
+    assert h != 0u64
+
+    let ev = event("GET", "/api/uniden/latest", "model=r1")
+    let input1 = web.worker.encode_fetch_event(ev)
+    let n = bw_worker_call(web.worker.WK_FETCH, h, 7u32, input1, mut buf)
+    assert n > 0u64 && n <= buf.len()
+    let step: web.worker.Step = web.worker.decode_step(buf.view_of()[0u64..n])?
+    let opts = expect_fetch(move step)
+    assert opts.url == "https://www.uniden.info/download/index.cfm?s=R1"
+
+    let outcome = fetch_outcome(200u16, "<a href=\"./files/R1_20240506.zip\">ok</a>")
+    let input2 = web.worker.encode_outcome(outcome)
+    let nr = bw_worker_call(web.worker.WK_RESUME, h, 7u32, input2, mut buf)
+    assert nr > 0u64 && nr <= buf.len()
+    let step2: web.worker.Step = web.worker.decode_step(buf.view_of()[0u64..nr])?
+    assert_json(step2, 200u16, "{\"model\":\"R1\",\"filename\":\"R1_20240506.zip\",\"date\":\"20240506\",\"downloadUrl\":\"/api/uniden/file/R1_20240506.zip\"}")
+}

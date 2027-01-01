@@ -1,0 +1,228 @@
+namespace uniden
+
+struct TcRng { state: u32 }
+
+fn TcRng.new() -> TcRng {
+    TcRng { state: 0x1234567u32 }
+}
+
+fn TcRng.draw(mut r: TcRng, n: u32) -> u32 {
+    r.state = r.state.wrapping_mul(1103515245u32).wrapping_add(12345u32)
+    (r.state >> 8u32) % n
+}
+
+fn TcRng.nv(mut r: TcRng, schema: Schema) -> Vec<u8> {
+    let nv: Vec<u8> = []
+    let i: u64 = 0
+    while i < schema.nv_len {
+        nv.push(r.draw(256).to_u8())
+        i += 1
+    }
+    nv
+}
+
+fn tc_index(schema: Schema, name: str) -> u64 {
+    let i: u64 = 0
+    while i < schema.settings.len() {
+        if schema.settings[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    assert false
+    0
+}
+
+fn tc_schema_named(name: str) -> Schema {
+    match get_schema_by_name(name) {
+        .Some(schema) => schema,
+        .None => {
+            assert false
+            Schema { name: "", version: 0, nv_len: 0, k_level_raw: .None, settings: [] }
+        }
+    }
+}
+
+fn tc_diff(schema: Schema, want: [i32], got: [i32]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < schema.settings.len() {
+        let w = if i < want.len() { want[i] } else { -999999 }
+        let g = if i < got.len() { got[i] } else { -999998 }
+        if w != g {
+            let msg = schema.settings[i].name.clone()
+            std.text.push(mut msg, ": ")
+            std.text.push_i64(mut msg, w.to_i64())
+            std.text.push(mut msg, " -> ")
+            std.text.push_i64(mut msg, g.to_i64())
+            out.push(msg)
+        }
+        i += 1
+    }
+    out
+}
+
+fn tc_k_block1_raw(name: str, mode: i32, level: i32) -> i32 {
+    let schema = tc_schema_named(name)
+    let nv0: Vec<u8> = []
+    let z: u64 = 0
+    while z < schema.nv_len {
+        nv0.push(0)
+        z += 1
+    }
+    let values = decode_nv_to_settings(schema, nv0)
+    let dm = tc_index(schema, "Detection Mode")
+    let k1 = tc_index(schema, "K Block1 Filter Mode")
+    values.items.set(dm, mode)
+    values.items.set(k1, level)
+    let nv = encode_settings_to_nv(schema, values, .None)
+    let b = schema.settings[k1].fields[0].byte.to_u64()
+    assert ((nv[b].to_u32() >> 4u32) & 7u32) == 0
+    ((nv[b - 1].to_u32() >> 2u32) | ((nv[b].to_u32() & 3u32) << 6u32)).to_i32()
+}
+
+test "settings codec: schema setting names are unique" {
+    let schemas = schemas()
+    let si: u64 = 0
+    while si < schemas.len() {
+        let schema = schemas[si]
+        let i: u64 = 0
+        while i < schema.settings.len() {
+            let j = i + 1
+            while j < schema.settings.len() {
+                assert schema.settings[i].name != schema.settings[j].name
+                j += 1
+            }
+            i += 1
+        }
+        si += 1
+    }
+}
+
+test "settings codec: read/write/read roundtrip on random NV blocks" {
+    let schemas = schemas()
+    let si: u64 = 0
+    while si < schemas.len() {
+        let schema = schemas[si]
+        let rng = TcRng.new()
+        let t: u64 = 0
+        while t < 300 {
+            let nv = rng.nv(schema)
+            let read = decode_nv_to_settings(schema, nv)
+            let encoded = encode_settings_to_nv(schema, read, .Some(nv))
+            let again = decode_nv_to_settings(schema, encoded)
+            assert tc_diff(schema, read, again).is_empty()
+            t += 1
+        }
+        si += 1
+    }
+}
+
+test "settings codec: preset values roundtrip in every detection mode" {
+    let schemas = schemas()
+    let presets = presets()
+    let pi: u64 = 0
+    while pi < presets.len() {
+        let preset = presets[pi]
+        let si: u64 = 0
+        while si < schemas.len() {
+            let schema = schemas[si]
+            if schema.name.starts_with(preset.schema_prefix) {
+                for pv in preset.values {
+                    let idx = tc_index(schema, pv.name)
+                    assert idx < schema.settings.len()
+                }
+                let dm_idx = tc_index(schema, "Detection Mode")
+                let rng = TcRng.new()
+                let dm: i32 = 0
+                while dm < 3 {
+                    let nv = rng.nv(schema)
+                    let start = decode_nv_to_settings(schema, nv)
+                    start.items.set(dm_idx, dm)
+                    let applied = apply_preset(schema, start, preset)
+                    let next = applied.0
+                    let back = decode_nv_to_settings(schema, encode_settings_to_nv(schema, next, .Some(nv)))
+                    assert tc_diff(schema, next, back).is_empty()
+                    dm += 1
+                }
+            }
+            si += 1
+        }
+        pi += 1
+    }
+}
+
+test "settings codec: every K block level roundtrips in every detection mode" {
+    let schemas = schemas()
+    let si: u64 = 0
+    while si < schemas.len() {
+        let schema = schemas[si]
+        if schema.k_level_raw.is_some() {
+            let dm_idx = tc_index(schema, "Detection Mode")
+            let mode_count: u64 = 0
+            for s in schema.settings {
+                if s.k_level {
+                    mode_count += 1
+                }
+            }
+            assert mode_count > 0
+            let rng = TcRng.new()
+            let dm_values = schema.settings[dm_idx].options.values
+            for mode in dm_values {
+                let i: u64 = 0
+                while i < schema.settings.len() {
+                    let setting = schema.settings[i]
+                    if setting.k_level {
+                        for level in setting.options.values {
+                            if level >= 8 {
+                                let nv = rng.nv(schema)
+                                let values = decode_nv_to_settings(schema, nv)
+                                values.items.set(dm_idx, mode)
+                                values.items.set(i, level)
+                                let back = decode_nv_to_settings(schema, encode_settings_to_nv(schema, values, .Some(nv)))
+                                assert back[i] == level
+                            }
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        si += 1
+    }
+}
+
+test "settings codec: K block raw strength table matches Uniden R Series Tool v2.27" {
+    assert tc_k_block1_raw("R4_v142", 0, 11) == 0x6f
+    assert tc_k_block1_raw("R4_v142", 3, 11) == 0x4a
+    assert tc_k_block1_raw("R8_v144", 0, 8) == 0x60
+    assert tc_k_block1_raw("R8W_v142", 1, 23) == 0xff
+    assert tc_k_block1_raw("Unknown3_v100", 2, 12) == 0x63
+}
+
+test "settings codec: R7 encodings match tool v2.27" {
+    let r7 = tc_schema_named("R7_v151")
+    let nv0: Vec<u8> = []
+    let z: u64 = 0
+    while z < r7.nv_len {
+        nv0.push(0)
+        z += 1
+    }
+    let values = decode_nv_to_settings(r7, nv0)
+    let dm = tc_index(r7, "Detection Mode")
+    let k1 = tc_index(r7, "K Block1 Filter Mode")
+    values.items.set(dm, 2)
+    values.items.set(k1, 12)
+    let nv = encode_settings_to_nv(r7, values, .None)
+
+    // Advanced clears byte 11 bit 6.
+    assert (nv[11].to_u32() & 0x40u32) == 0
+    // Level 2.5 in Advanced stores raw strength 0x63 in K block 1 (bytes 56..59).
+    assert ((nv[59].to_u32() >> 4u32) & 0x07u32) == 0
+    assert ((nv[58].to_u32() >> 2u32) | ((nv[59].to_u32() & 0x03u32) << 6u32)) == 0x63
+
+    // The firmware leaves the City/Highway bit set while Advanced.
+    let b8 = nv[8].to_u32() | 0x08u32
+    nv.items.set(8, b8.to_u8())
+    assert decode_nv_to_settings(r7, nv)[dm] == 2
+}

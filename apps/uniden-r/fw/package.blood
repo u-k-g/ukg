@@ -1,0 +1,7 @@
+/// Pure Blood firmware, USET, ZIP and detector math (ported from uniden-core Rust).
+Package {
+    name: "uniden.fw"
+    src: "."
+    caps: []
+    test_caps: []
+}

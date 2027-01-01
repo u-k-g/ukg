@@ -1,0 +1,176 @@
+/// Detector protocol state machines (pure Blood, transport-agnostic).
+///
+/// All operations are driven by `Action` values. The UI executes one action,
+/// feeds the `Result<Vec<u8>, str>` to `resume`, and emits `Step.effects`
+/// after each step. No wall clock or transport implementation lives here.
+namespace uniden.protocol
+
+pub const DEFAULT_TIMEOUT_MS: u32 = 3000u32
+
+/// Raw transport action produced by the state machine.
+///
+/// Map to the bridge as:
+/// - Open { baud } -> device.open([baud:u32 LE])
+/// - SetBaud { baud } -> device.set_baud([baud:u32 LE])
+/// - Write { bytes } -> device.write(bytes)
+/// - ReadExact { len, timeout_ms } -> device.read_exact([len:u32 LE, timeout_ms:u32 LE])
+/// - Flush -> device.flush()
+/// - Drain -> device.drain() (bytes in Ok reply)
+/// - Close -> device.close()
+/// - Sleep { ms } -> a JS timer, then Ok([])
+@derive(Eq, Show)
+pub enum Action {
+    Open { baud: u32 }
+    SetBaud { baud: u32 }
+    Write { bytes: Vec<u8> }
+    ReadExact { len: u32, timeout_ms: u32 }
+    Flush
+    Drain
+    Close
+    Sleep { ms: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum VoiceIc {
+    Nu
+    La1
+    La2
+}
+
+/// Progressive detector information. Unset fields are `.None`.
+@derive(Eq, Show)
+pub struct DeviceInfo {
+    pub model_id: u32
+    pub model_name: str
+    pub fw_slug: str
+    pub supports_bt: bool
+    pub supports_wifi: bool
+    pub old_gps_db_key: u32
+    pub version_ui: u32
+    pub version_dsp: Option<u32>
+    pub version_gps: Option<u32>
+    pub version_sound: Option<u32>
+    pub voice_ic: Option<VoiceIc>
+    pub version_gps_db: Option<u32>
+    pub version_ble: Option<u32>
+}
+
+@derive(Eq, Show)
+pub struct FlashProgress {
+    pub stage: str
+    pub current_block: u32
+    pub total_blocks: u32
+    pub percent: u32
+}
+
+/// Persistent transport/session flags carried between operations.
+@derive(Copy, Eq, Show)
+pub struct ProtocolState {
+    pub is_usb_c: bool
+    pub is_open: bool
+    pub in_session: bool
+}
+
+pub fn ProtocolState.new(is_usb_c: bool, is_open: bool) -> ProtocolState {
+    ProtocolState { is_usb_c: is_usb_c, is_open: is_open, in_session: false }
+}
+
+/// Outputs produced alongside an action or final result.
+@derive(Eq, Show)
+pub enum Effect {
+    Log(str)
+    DeviceInfo(DeviceInfo)
+    FlashProgress(FlashProgress)
+    Status(str)
+}
+
+/// Successful result of a high-level operation.
+@derive(Eq, Show)
+pub enum OpResult {
+    EnterDownloadMode
+    DeviceInfo(DeviceInfo)
+    UserSettings(Vec<u8>)
+    WriteUserSettings
+    WifiInfo(str)
+    WriteWifiInfo
+    FlashBlock
+}
+
+/// One machine step: usually a running state + action, or a final result.
+pub struct Step {
+    pub state: Option<OpState>
+    pub action: Option<Action>
+    pub effects: Vec<Effect>
+    pub result: Option<Result<OpResult, str>>
+    pub protocol: ProtocolState
+}
+
+/// Opaque continuation state. Plain data (no closures); store it in UI state
+/// between actions and pass it back to `resume`.
+pub struct OpState {
+    priv kind: OpKind
+}
+
+priv enum OpKind {
+    Enter(EnterState)
+    ReadInfo(ReadInfoState)
+    ReadBlob(ReadBlobState)
+    WriteBlob(WriteBlobState)
+    Mcu(McuState)
+    Sound(SoundState)
+    GpsDb(GpsDbState)
+}
+
+priv fn running(move kind: OpKind, protocol: ProtocolState, move action: Action, move effects: Vec<Effect>) -> Step {
+    Step {
+        state: .Some(OpState { kind: kind }),
+        action: .Some(action),
+        effects: effects,
+        result: .None,
+        protocol: protocol,
+    }
+}
+
+priv fn finished(protocol: ProtocolState, move result: OpResult, move effects: Vec<Effect>) -> Step {
+    Step {
+        state: .None,
+        action: .None,
+        effects: effects,
+        result: .Some(.Ok(result)),
+        protocol: protocol,
+    }
+}
+
+priv fn failed(protocol: ProtocolState, message: str, move effects: Vec<Effect>) -> Step {
+    Step {
+        state: .None,
+        action: .None,
+        effects: effects,
+        result: .Some(.Err(message.clone())),
+        protocol: protocol,
+    }
+}
+
+priv fn no_effects() -> Vec<Effect> {
+    Vec.with_capacity<Effect>(0u64)
+}
+
+priv fn one_effect(move e: Effect) -> Vec<Effect> {
+    let out = Vec.with_capacity<Effect>(1u64)
+    out.push(e)
+    out
+}
+
+/// Feed the result of the previously emitted action back into the machine.
+pub fn resume(move state: OpState, move result: Result<Vec<u8>, str>) -> Step {
+    let kind = state.kind
+    match kind {
+        OpKind.Enter(s) => resume_enter(move s, move result),
+        OpKind.ReadInfo(s) => resume_read_info(move s, move result),
+        OpKind.ReadBlob(s) => resume_read_blob(move s, move result),
+        OpKind.WriteBlob(s) => resume_write_blob(move s, move result),
+        OpKind.Mcu(s) => resume_mcu(move s, move result),
+        OpKind.Sound(s) => resume_sound(move s, move result),
+        OpKind.GpsDb(s) => resume_gps_db(move s, move result),
+    }
+}

@@ -1,0 +1,15 @@
+/// Browser UI island for the Uniden R Series tool (blood-web).
+Package {
+    name: "uniden.app"
+    src: "."
+    entry: "uniden.app.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "uniden.core" }
+        Dep { name: "uniden.fw" }
+        Dep { name: "uniden.protocol" }
+        Dep { name: "web" }
+    ]
+}

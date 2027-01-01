@@ -1,0 +1,99 @@
+namespace uniden
+
+/// Look up a model metadata row by its numeric model ID.
+pub fn get_model_meta(model_id: u32) -> Option<ModelMeta> {
+    for m in move model_rows() {
+        if m.id == model_id {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+/// Alias for get_model_meta: model metadata for a model ID.
+pub fn model_meta(model_id: u32) -> Option<ModelMeta> {
+    get_model_meta(model_id)
+}
+
+/// The full MODELS table, in original order.
+pub fn model_metas() -> Vec<ModelMeta> {
+    model_rows()
+}
+
+/// All schemas in SCHEMAS order.
+pub fn schemas() -> Vec<Schema> {
+    [
+        build_r1(),
+        build_r3(),
+        build_r4(),
+        build_r4nz(),
+        build_r4w(),
+        build_r7(),
+        build_r8(),
+        build_r8nz(),
+        build_r8w(),
+        build_unknown3(),
+    ]
+}
+
+/// Build the schema with this exact name, if known.
+pub fn get_schema_by_name(name: str) -> Option<Schema> {
+    if name == "R1_v160" {
+        .Some(build_r1())
+    } else if name == "R3_v161" {
+        .Some(build_r3())
+    } else if name == "R4_v142" {
+        .Some(build_r4())
+    } else if name == "R4NZ_v128" {
+        .Some(build_r4nz())
+    } else if name == "R4W_v127" {
+        .Some(build_r4w())
+    } else if name == "R7_v151" {
+        .Some(build_r7())
+    } else if name == "R8_v144" {
+        .Some(build_r8())
+    } else if name == "R8NZ_v126" {
+        .Some(build_r8nz())
+    } else if name == "R8W_v142" {
+        .Some(build_r8w())
+    } else if name == "Unknown3_v100" {
+        .Some(build_unknown3())
+    } else {
+        .None
+    }
+}
+
+/// Schema for a model metadata row's latest-firmware layout, if any.
+pub fn schema_for_meta(meta: ModelMeta) -> Option<Schema> {
+    if meta.schema_name is .Some(name) {
+        get_schema_by_name(name)
+    } else {
+        .None
+    }
+}
+
+/// Schema for a model ID's latest-firmware layout, if any.
+pub fn schema_model_meta(model_id: u32) -> Option<Schema> {
+    match get_model_meta(model_id) {
+        .Some(meta) => schema_for_meta(meta),
+        .None => .None,
+    }
+}
+
+/// Settings layout for a detector, or why it has none.
+pub fn schema_for_device(model_id: u32, version_ui: i32) -> SchemaMatch {
+    match get_model_meta(model_id) {
+        .None => SchemaMatch.UnknownModel,
+        .Some(meta) => match meta.schema_name {
+            .None => SchemaMatch.UnknownModel,
+            .Some(name) => match get_schema_by_name(name) {
+                .None => SchemaMatch.UnknownModel,
+                .Some(schema) => if version_ui < schema.version {
+                    SchemaMatch.OldFirmware(schema)
+                } else {
+                    SchemaMatch.Ok(schema)
+                },
+            },
+        },
+    }
+}

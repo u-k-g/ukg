@@ -101,11 +101,19 @@ jobs:
           node apps/stake-printer/build.cjs
           node apps/stake-printer/stake-printer.test.cjs
 
-      - name: Check Uniden R core and app
+      - name: Check Uniden R app (Blood + Thorn)
         run: |
-          cargo test --manifest-path apps/uniden-r/uniden-core/Cargo.toml
-          node apps/uniden-r/build.cjs
-          node apps/uniden-r/uniden-r.test.cjs
+          if ! command -v thorn >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            curl -fsSL "https://github.com/anomalyco/thorn/releases/download/v0.3.14/thorn-linux-x64" -o "$HOME/.local/bin/thorn"
+            echo "adc8cb8776a4b6b0e89a45877e699a56830f9635839ae3b11b2ae635d2cf9e57  $HOME/.local/bin/thorn" | sha256sum -c -
+            chmod +x "$HOME/.local/bin/thorn"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
+          bun run --cwd apps/uniden-r check
+          bun run --cwd apps/uniden-r test
+          bun run --cwd apps/uniden-r build
 
       - name: Check JADENS printer app
         working-directory: apps/jadens-printer

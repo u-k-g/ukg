@@ -1,0 +1,832 @@
+namespace uniden.protocol
+
+// ---------------------------------------------------------------------------
+// Scripted fake transport for tests
+// ---------------------------------------------------------------------------
+
+struct Fake {
+    opens: Vec<u32>,
+    set_bauds: Vec<u32>,
+    writes: Vec<Vec<u8>>,
+    write_count: u64,
+    fail_writes: Vec<u64>,
+    read_replies: Vec<Result<Vec<u8>, str>>,
+    read_index: u64,
+    read_requests: Vec<(u32, u32)>,
+    drain_replies: Vec<Vec<u8>>,
+    drain_count: u64,
+    flush_count: u64,
+    close_count: u64,
+    sleeps: Vec<u32>,
+}
+
+fn Fake.new() -> Fake {
+    Fake {
+        opens: [],
+        set_bauds: [],
+        writes: [],
+        write_count: 0u64,
+        fail_writes: [],
+        read_replies: [],
+        read_index: 0u64,
+        read_requests: [],
+        drain_replies: [],
+        drain_count: 0u64,
+        flush_count: 0u64,
+        close_count: 0u64,
+        sleeps: [],
+    }
+}
+
+fn Fake.read_bytes(mut f: Fake, bytes: [u8]) {
+    f.read_replies.push(.Ok(std.slice.to_vec(bytes)))
+}
+
+fn Fake.read_error(mut f: Fake, msg: str) {
+    f.read_replies.push(.Err(msg.clone()))
+}
+
+fn Fake.read_token(mut f: Fake, token: str) {
+    f.read_replies.push(.Ok(std.bytes.of_str(token)))
+}
+
+fn Fake.read_ack(mut f: Fake) {
+    f.read_replies.push(.Ok([0x06u8].to_vec()))
+}
+
+fn Fake.drain_bytes(mut f: Fake, bytes: [u8]) {
+    f.drain_replies.push(std.slice.to_vec(bytes))
+}
+
+fn Fake.fail_write_at(mut f: Fake, index: u64) {
+    f.fail_writes.push(index)
+}
+
+struct Run {
+    result: Result<OpResult, str>,
+    effects: Vec<Effect>,
+    fake: Fake,
+    protocol: ProtocolState,
+    steps: u64,
+}
+
+fn fake_apply(mut f: Fake, move action: Action) -> Result<Vec<u8>, str> {
+    match action {
+        Action.Open { baud } => {
+            f.opens.push(baud)
+            .Ok([])
+        },
+        Action.SetBaud { baud } => {
+            f.set_bauds.push(baud)
+            .Ok([])
+        },
+        Action.Write { bytes } => {
+            let idx = f.write_count
+            f.write_count += 1u64
+            f.writes.push(bytes)
+            if f.fail_writes.contains(idx) {
+                .Err("write failed")
+            } else {
+                .Ok([])
+            }
+        },
+        Action.ReadExact { len, timeout_ms } => {
+            f.read_requests.push((len, timeout_ms))
+            let idx = f.read_index
+            f.read_index += 1u64
+            if idx < f.read_replies.len() {
+                f.read_replies[idx].clone()
+            } else {
+                .Err("unexpected ReadExact in test script")
+            }
+        },
+        Action.Drain => {
+            let idx = f.drain_count
+            f.drain_count += 1u64
+            if idx < f.drain_replies.len() {
+                .Ok(f.drain_replies[idx].clone())
+            } else {
+                .Ok(Vec.with_capacity<u8>(0u64))
+            }
+        },
+        Action.Flush => {
+            f.flush_count += 1u64
+            .Ok([])
+        },
+        Action.Close => {
+            f.close_count += 1u64
+            .Ok([])
+        },
+        Action.Sleep { ms } => {
+            f.sleeps.push(ms)
+            .Ok([])
+        },
+    }
+}
+
+fn drive(move step: Step, move fake: Fake) -> Run {
+    let f = fake
+    let cur = step
+    let effects: Vec<Effect> = []
+    let steps = 0u64
+    loop {
+        steps += 1u64
+        assert steps < 200000u64
+        let Step { state, action, effects: cur_fx, result, protocol } = move cur
+        for e in move cur_fx {
+            effects.push(e)
+        }
+        match action {
+            .Some(act) => {
+                let rep = fake_apply(mut f, move act)
+                match state {
+                    .Some(st) => {
+                        cur = resume(move st, move rep)
+                    },
+                    .None => {
+                        return Run {
+                            result: .Err("missing state for action".clone()),
+                            effects: effects,
+                            fake: f,
+                            protocol: protocol,
+                            steps: steps,
+                        }
+                    },
+                }
+            },
+            .None => {
+                let res: Result<OpResult, str> = match result {
+                    .Some(r) => r,
+                    .None => .Err("missing result".clone()),
+                }
+                return Run {
+                    result: res,
+                    effects: effects,
+                    fake: f,
+                    protocol: protocol,
+                    steps: steps,
+                }
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+fn usbc_state() -> ProtocolState {
+    ProtocolState { is_usb_c: true, is_open: true, in_session: true }
+}
+
+fn usbc_fresh() -> ProtocolState {
+    ProtocolState { is_usb_c: true, is_open: false, in_session: false }
+}
+
+fn beacon_state(is_open: bool, in_session: bool) -> ProtocolState {
+    ProtocolState { is_usb_c: false, is_open: is_open, in_session: in_session }
+}
+
+fn u16_bytes(value: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_byte((value & 0xffu32).to_u8())
+    out.push_byte(((value >> 8u32) & 0xffu32).to_u8())
+    out
+}
+
+fn u32_bytes(value: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_byte((value & 0xffu32).to_u8())
+    out.push_byte(((value >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((value >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((value >> 24u32) & 0xffu32).to_u8())
+    out
+}
+
+fn Fake.read_vec(mut f: Fake, move bytes: Vec<u8>) {
+    f.read_replies.push(.Ok(bytes))
+}
+
+fn read_u16_le_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1u64].to_u32() << 8u32)
+}
+
+fn read_u32_le_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1u64].to_u32() << 8u32)
+        | (bytes[at + 2u64].to_u32() << 16u32)
+        | (bytes[at + 3u64].to_u32() << 24u32)
+}
+
+fn flash_progresses(effects: [Effect]) -> Vec<FlashProgress> {
+    let out: Vec<FlashProgress> = []
+    for e in effects {
+        if e is Effect.FlashProgress(p) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+fn log_messages(effects: [Effect]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in effects {
+        if e is Effect.Log(msg) {
+            out.push(msg.clone())
+        }
+    }
+    out
+}
+
+fn device_infos(effects: [Effect]) -> Vec<DeviceInfo> {
+    let out: Vec<DeviceInfo> = []
+    for e in effects {
+        if e is Effect.DeviceInfo(info) {
+            out.push(info.clone())
+        }
+    }
+    out
+}
+
+fn packed_swv(model_id: u32, version_ui: u32) -> u32 {
+    ((model_id & 0x3fu32) << 10u32) | (version_ui & 0x3ffu32)
+}
+
+// Push the action script for one readVersionField transaction on a USB-C
+// connection with in_session = true (or false; USB-C sync never beacons).
+fn Fake.version_field(mut f: Fake, cmd: str, data: [u8]) {
+    // sync: flush, write SYN, read SYN
+    // expect DAT token, write ACK, read data, write data, read ACK, write END, read ACK
+    f.read_token("SYN")
+    f.read_token("DAT")
+    f.read_replies.push(.Ok(std.slice.to_vec(data)))
+    f.read_ack()
+    f.read_ack()
+}
+
+fn make_block(kind: u32, label: str, offset: u32, length: u32, version: u32, extra: u32) -> uniden.fw.FirmwareBlock {
+    uniden.fw.FirmwareBlock {
+        offset: offset,
+        length: length,
+        kind: kind,
+        label: label.clone(),
+        model_id: 0u32,
+        version: version,
+        extra: extra,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// enter_download_mode: USB-C and beacon
+// ---------------------------------------------------------------------------
+
+test "usbc enter download mode magic echo loop" {
+    let pr = usbc_fresh()
+    let step = start_enter_download_mode(pr, 3000u32)
+    assert step.action.is_some()
+    let fake = Fake.new()
+    fake.read_bytes([0xbb, 0x45, 0x76])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.protocol.in_session
+    assert run.protocol.is_open
+    assert run.fake.opens.len() == 1u64 && run.fake.opens[0] == 230400u32
+    assert run.fake.flush_count == 2u64
+    assert run.fake.writes.len() == 1u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), [0xbbu8, 0x45, 0x76])
+    assert run.fake.read_requests.len() == 1u64
+    assert run.fake.read_requests[0].0 == 3u32 && run.fake.read_requests[0].1 == 200u32
+}
+
+test "usbc enter download mode retries echo and times out by try count" {
+    // timeout 400ms = two 200ms read attempts.
+    let pr = usbc_fresh()
+    let step = start_enter_download_mode(pr, 400u32)
+    let fake = Fake.new()
+    fake.read_error("timeout one")
+    fake.read_error("timeout two")
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Timed out entering USB-C download mode (230400 baud)",
+        _ => assert false,
+    }
+    assert run.fake.writes.len() == 2u64
+    assert run.fake.read_requests.len() == 2u64
+    assert run.fake.read_requests[0] == (3u32, 200u32)
+    assert run.fake.read_requests[1] == (3u32, 200u32)
+    assert !run.protocol.in_session
+}
+
+test "usbc enter download mode retries after wrong echo" {
+    let pr = usbc_fresh()
+    let step = start_enter_download_mode(pr, 3000u32)
+    let fake = Fake.new()
+    fake.read_bytes([0x00, 0x00, 0x00])
+    fake.read_bytes([0xbb, 0x45, 0x76])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.fake.writes.len() == 2u64
+    assert run.fake.flush_count == 2u64
+}
+
+test "beacon enter download mode requires two consecutive 0xFD" {
+    let pr = beacon_state(false, false)
+    let step = start_enter_download_mode(pr, 3000u32)
+    let fake = Fake.new()
+    fake.read_bytes([0xfd])
+    fake.read_bytes([0x00]) // resets consecutive count
+    fake.read_bytes([0xfd])
+    fake.read_bytes([0xfd])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.fake.opens.len() == 1u64 && run.fake.opens[0] == 4800u32
+    assert run.fake.set_bauds.len() == 1u64 && run.fake.set_bauds[0] == 115200u32
+    assert run.fake.sleeps.len() == 1u64 && run.fake.sleeps[0] == 10u32
+    assert run.fake.flush_count == 2u64
+    assert run.fake.read_requests.len() == 4u64
+    let idx = run.fake.writes.len() - 1u64
+    assert std.slice.eq(run.fake.writes[idx].view_of(), [0xfeu8, 0xfeu8, 0xfeu8, 0xfeu8])
+    assert run.protocol.in_session && run.protocol.is_open
+}
+
+test "beacon uses set baud when transport already open" {
+    let pr = beacon_state(true, false)
+    let step = start_enter_download_mode(pr, 3000u32)
+    let fake = Fake.new()
+    fake.read_bytes([0xfd])
+    fake.read_bytes([0xfd])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.fake.opens.is_empty()
+    assert run.fake.set_bauds.len() == 2u64
+    assert run.fake.set_bauds[0] == 4800u32 && run.fake.set_bauds[1] == 115200u32
+}
+
+test "beacon timeout uses 500ms attempts and keeps count across read errors" {
+    let pr = beacon_state(true, false)
+    // 1500ms virtual budget = 3 read attempts of 500ms. First read 0xFD, then
+    // two read timeouts; the timeout does not reset the consecutive count, but
+    // no second FD arrives, so the handshake times out.
+    let step = start_enter_download_mode(pr, 1500u32)
+    let fake = Fake.new()
+    fake.read_bytes([0xfd])
+    fake.read_error("Timeout waiting for 1 bytes (received 0)")
+    fake.read_error("Timeout waiting for 1 bytes (received 0)")
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Timed out waiting for detector beacon (0xFD at 4800 baud)",
+        _ => assert false,
+    }
+    assert run.fake.read_requests.len() == 3u64
+    assert run.fake.read_requests[0].1 == 500u32
+    assert run.fake.read_requests[2].1 == 500u32
+    assert !run.protocol.in_session
+}
+
+fn packet_with_checksum(bytes: [u8]) -> Vec<u8> {
+    let out = std.slice.to_vec(bytes)
+    let cs = uniden.fw.xor_checksum(bytes)
+    out.push_byte(cs)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// read_device_info
+// ---------------------------------------------------------------------------
+
+test "read device info R4 full progressive decode" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", [0x8eu8, 0x38u8])
+    fake.version_field("VDF", [100u8, 0u8])
+    fake.version_field("VSF", [7u8, 0u8])
+    fake.version_field("VBD", [0xf5u8, 0xfdu8, 0x34u8, 0x01u8])
+    fake.version_field("VVR", [0x7bu8, 0x54u8])
+    fake.version_field("VLE", [5u8, 0u8])
+    let run = drive(step, fake)
+    let info = match run.result {
+        .Ok(OpResult.DeviceInfo(i)) => i,
+        _ => {
+            assert false
+            empty_test_info()
+        },
+    }
+    let want = DeviceInfo {
+        model_id: 14u32,
+        model_name: "R4",
+        fw_slug: "R4",
+        supports_bt: true,
+        supports_wifi: false,
+        old_gps_db_key: 0u32,
+        version_ui: 142u32,
+        version_dsp: .Some(100u32),
+        version_gps: .Some(7u32),
+        version_sound: .Some(123u32),
+        voice_ic: .Some(VoiceIc.La1),
+        version_gps_db: .Some(20250101u32),
+        version_ble: .Some(5u32),
+    }
+    assert info == want
+    assert log_messages(run.effects.view_of()).is_empty()
+    let partials = device_infos(run.effects.view_of())
+    assert partials.len() == 6u64
+    assert partials[0].version_dsp.is_none()
+    assert partials[1].version_dsp == .Some(100u32)
+    assert partials[1].version_gps.is_none()
+    assert partials[2].version_gps == .Some(7u32)
+    assert partials[3].version_gps_db == .Some(20250101u32)
+    assert partials[4].voice_ic == .Some(VoiceIc.La1)
+    assert partials[4].version_sound == .Some(123u32)
+    assert partials[5].version_ble == .Some(5u32)
+    assert run.fake.read_requests.len() == 30u64
+    assert !run.protocol.in_session
+}
+
+test "read device info model 1 skips GPS fields and BLE" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", u16_bytes(packed_swv(1u32, 160u32)).view_of())
+    fake.version_field("VDF", [1u8, 0u8])
+    fake.version_field("VVR", [55u8, 0u8])
+    let run = drive(step, fake)
+    let info = match run.result {
+        .Ok(OpResult.DeviceInfo(i)) => i,
+        _ => {
+            assert false
+            empty_test_info()
+        },
+    }
+    assert info.model_id == 1u32
+    assert info.model_name == "R1"
+    assert info.fw_slug == "R1"
+    assert info.supports_bt == false
+    assert info.version_gps.is_none()
+    assert info.version_gps_db.is_none()
+    assert info.version_ble.is_none()
+    assert info.version_dsp == .Some(1u32)
+    assert info.version_sound == .Some(55u32)
+    assert info.voice_ic == .Some(VoiceIc.Nu)
+    assert log_messages(run.effects.view_of()).is_empty()
+    assert device_infos(run.effects.view_of()).len() == 3u64
+    assert run.fake.read_requests.len() == 15u64
+}
+
+test "read device info VRR voice IC LA2 and out of range VBD" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", u16_bytes(packed_swv(0x12u32, 144u32)).view_of())
+    fake.version_field("VDF", [9u8, 0u8])
+    fake.version_field("VSF", [8u8, 0u8])
+    let oor = u32_bytes(99991232u32)
+    fake.version_field("VBD", oor.view_of())
+    fake.version_field("VVR", u16_bytes(0xa800u32 | 77u32).view_of())
+    // R8 (0x12) supports BT, so VLE follows.
+    fake.version_field("VLE", [3u8, 0u8])
+    let run = drive(step, fake)
+    let info = match run.result {
+        .Ok(OpResult.DeviceInfo(i)) => i,
+        _ => {
+            assert false
+            empty_test_info()
+        },
+    }
+    assert info.voice_ic == .Some(VoiceIc.La2)
+    assert info.version_sound == .Some(77u32)
+    assert info.version_gps_db.is_none()
+    // VBD out of range does not emit a partial: initial, VDF, VSF, VVR, VLE = 5.
+    assert device_infos(run.effects.view_of()).len() == 5u64
+}
+
+test "read device info uses fallback name for unknown model" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", u16_bytes(packed_swv(0x02u32, 5u32)).view_of())
+    fake.version_field("VDF", [2u8, 0u8])
+    fake.version_field("VSF", [3u8, 0u8])
+    fake.version_field("VBD", u32_bytes(0u32).view_of())
+    fake.version_field("VVR", [4u8, 0u8])
+    let run = drive(step, fake)
+    let info = match run.result {
+        .Ok(OpResult.DeviceInfo(i)) => i,
+        _ => {
+            assert false
+            empty_test_info()
+        },
+    }
+    assert info.model_id == 2u32
+    assert info.model_name == "Model 0x2"
+    assert info.fw_slug == ""
+    assert info.supports_bt == false
+    assert info.supports_wifi == false
+    assert info.version_ble.is_none()
+}
+
+test "read device info logs per-command failure and drains mismatch" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", u16_bytes(packed_swv(1u32, 160u32)).view_of())
+    fake.read_token("SYN")
+    fake.read_token("BAD")
+    fake.drain_bytes([0x11u8, 0x22u8])
+    fake.version_field("VVR", [55u8, 0u8])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.DeviceInfo(_)) => {},
+        _ => assert false,
+    }
+    let logs = log_messages(run.effects.view_of())
+    assert logs.len() == 1u64
+    assert logs[0] == "VDF failed: Expected DAT, got 42 41 44 then 11 22"
+    assert device_infos(run.effects.view_of()).len() == 2u64
+}
+
+test "read device info SWV failure propagates token mismatch error" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("NOP")
+    fake.drain_bytes([0x33u8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Expected DAT, got 4e 4f 50 then 33",
+        _ => assert false,
+    }
+    assert run.effects.is_empty()
+    assert !run.protocol.in_session
+}
+
+test "read device info VVR timeout logs and finishes" {
+    let pr = usbc_state()
+    let step = start_read_device_info(pr)
+    let fake = Fake.new()
+    fake.version_field("SWV", u16_bytes(packed_swv(1u32, 160u32)).view_of())
+    fake.version_field("VDF", [1u8, 0u8])
+    fake.read_token("SYN")
+    fake.read_error("Timeout waiting for 3 bytes (received 0)")
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.DeviceInfo(i)) => {
+            assert i.version_sound.is_none()
+            assert i.voice_ic.is_none()
+        },
+        _ => assert false,
+    }
+    let logs = log_messages(run.effects.view_of())
+    assert logs.len() == 1u64
+    assert logs[0] == "VVR failed: Timeout waiting for 3 bytes (received 0)"
+}
+
+// ---------------------------------------------------------------------------
+// read_user_settings / write_user_settings
+// ---------------------------------------------------------------------------
+
+test "read user settings happy path and framing" {
+    let pr = usbc_state()
+    let step = start_read_user_settings(pr)
+    let payload: [u8; 4] = [0x10u8, 0x20u8, 0x30u8, 0x40u8]
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_vec(u16_bytes(4u32))
+    fake.read_vec(packet_with_checksum(payload))
+    fake.read_token("END")
+    let run = drive(step, fake)
+    let bytes = match run.result {
+        .Ok(OpResult.UserSettings(b)) => b,
+        _ => {
+            assert false
+            Vec.with_capacity<u8>(0u64)
+        },
+    }
+    assert std.slice.eq(bytes.view_of(), payload)
+    assert !run.protocol.in_session
+    assert run.effects.is_empty()
+    assert run.fake.writes.len() == 7u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"SYN")
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"USR")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [0x06u8])
+    assert std.slice.eq(run.fake.writes[5].view_of(), b"END")
+    assert std.slice.eq(run.fake.writes[6].view_of(), b"END")
+}
+
+test "read user settings checksum mismatch message" {
+    let pr = usbc_state()
+    let step = start_read_user_settings(pr)
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_vec(u16_bytes(3u32))
+    // payload [1,2,3] has xor 0, but rx = 0xff.
+    fake.read_bytes([0x01u8, 0x02u8, 0x03u8, 0xffu8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "USR checksum mismatch (got 0xff, expected 0x0)",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    assert run.fake.writes.len() == 4u64
+}
+
+test "read user settings DAT token mismatch drains and fails" {
+    let pr = usbc_state()
+    let step = start_read_user_settings(pr)
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_bytes([0x58u8, 0x58u8, 0x58u8])
+    fake.drain_bytes([0xaau8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Expected DAT, got 58 58 58 then aa",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+}
+
+test "write user settings happy path writes length packet checksum and END" {
+    let pr = usbc_state()
+    let step = start_write_user_settings(pr, [0x01u8, 0x02u8, 0x03u8])
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_ack()
+    fake.read_ack()
+    fake.read_ack()
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.WriteUserSettings) => {},
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    assert run.fake.writes.len() == 5u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"SYN")
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"USW")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [0x03u8, 0x00u8])
+    assert std.slice.eq(run.fake.writes[3].view_of(), [0x01u8, 0x02u8, 0x03u8, 0x00u8])
+    assert std.slice.eq(run.fake.writes[4].view_of(), b"END")
+}
+
+test "write user settings ack mismatch drains and formats message" {
+    let pr = usbc_state()
+    let step = start_write_user_settings(pr, [0x01u8, 0x02u8, 0x03u8])
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_bytes([0x00u8])
+    fake.drain_bytes([0x55u8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Expected ACK (06), got 00 then 55",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+}
+
+// ---------------------------------------------------------------------------
+// read_wifi_info / write_wifi_info
+// ---------------------------------------------------------------------------
+
+test "read wifi info strips trailing NULs and checks checksum" {
+    let pr = usbc_state()
+    let step = start_read_wifi_info(pr)
+    let payload: [u8; 9] = [72u8, 111u8, 109u8, 101u8, 78u8, 101u8, 116u8, 0u8, 0u8]
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_vec(u16_bytes(9u32))
+    fake.read_vec(packet_with_checksum(payload))
+    fake.read_token("END")
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.WifiInfo(s)) => assert s == "HomeNet",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"LEG")
+}
+
+test "read wifi info checksum mismatch and END token mismatch" {
+    let pr = usbc_state()
+    let step = start_read_wifi_info(pr)
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_vec(u16_bytes(3u32))
+    let payload: [u8; 3] = [97u8, 98u8, 99u8]
+    let bad = uniden.fw.xor_checksum(payload) ^ 1u8
+    fake.read_bytes([97u8, 98u8, 99u8, bad])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "LEG checksum mismatch",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+
+    let step2 = start_read_wifi_info(usbc_state())
+    let fake2 = Fake.new()
+    fake2.read_token("SYN")
+    fake2.read_token("DAT")
+    fake2.read_vec(u16_bytes(3u32))
+    fake2.read_vec(packet_with_checksum(payload))
+    fake2.read_token("XYZ")
+    fake2.drain_bytes([0x01u8])
+    let run2 = drive(step2, fake2)
+    match run2.result {
+        .Err(msg) => assert msg == "Expected END, got 58 59 5a then 01",
+        _ => assert false,
+    }
+    assert !run2.protocol.in_session
+}
+
+test "write wifi info happy path sends two null-terminated checksummed segments" {
+    let pr = usbc_state()
+    let step = start_write_wifi_info(pr, "Net", "pw")
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    // len ack, payload ack, len ack, payload ack, END ack
+    fake.read_ack()
+    fake.read_ack()
+    fake.read_ack()
+    fake.read_ack()
+    fake.read_ack()
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.WriteWifiInfo) => {},
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+    let seg1: [u8; 4] = [78u8, 101u8, 116u8, 0u8]
+    let seg2: [u8; 3] = [112u8, 119u8, 0u8]
+    let pkt1 = packet_with_checksum(seg1)
+    let pkt2 = packet_with_checksum(seg2)
+    assert run.fake.writes.len() == 7u64
+    assert std.slice.eq(run.fake.writes[0].view_of(), b"SYN")
+    assert std.slice.eq(run.fake.writes[1].view_of(), b"LES")
+    assert std.slice.eq(run.fake.writes[2].view_of(), [4u8, 0u8])
+    assert std.slice.eq(run.fake.writes[3].view_of(), pkt1.view_of())
+    assert std.slice.eq(run.fake.writes[4].view_of(), [3u8, 0u8])
+    assert std.slice.eq(run.fake.writes[5].view_of(), pkt2.view_of())
+    assert std.slice.eq(run.fake.writes[6].view_of(), b"END")
+}
+
+test "write wifi info payload ack mismatch drains" {
+    let pr = usbc_state()
+    let step = start_write_wifi_info(pr, "Net", "pw")
+    let fake = Fake.new()
+    fake.read_token("SYN")
+    fake.read_token("DAT")
+    fake.read_ack()
+    fake.read_bytes([0x07u8])
+    fake.drain_bytes([0x99u8, 0x88u8])
+    let run = drive(step, fake)
+    match run.result {
+        .Err(msg) => assert msg == "Expected ACK (06), got 07 then 99 88",
+        _ => assert false,
+    }
+    assert !run.protocol.in_session
+}
+
+priv fn empty_test_info() -> DeviceInfo {
+    DeviceInfo {
+        model_id: 0u32,
+        model_name: "",
+        fw_slug: "",
+        supports_bt: false,
+        supports_wifi: false,
+        old_gps_db_key: 0u32,
+        version_ui: 0u32,
+        version_dsp: .None,
+        version_gps: .None,
+        version_sound: .None,
+        voice_ic: .None,
+        version_gps_db: .None,
+        version_ble: .None,
+    }
+}
+priv fn require_storable_type<T: std.Storable>() {}
+
+test "protocol state values satisfy std.Storable" {
+    require_storable_type<ProtocolState>()
+    require_storable_type<OpState>()
+    require_storable_type<Action>()
+    require_storable_type<Effect>()
+    require_storable_type<OpResult>()
+}

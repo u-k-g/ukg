@@ -1,0 +1,649 @@
+namespace uniden.app
+
+fn draw_chevron_icon(mut v: web.View<Msg>) {
+    v.el("svg", web.Attrs {}) { v =>
+        v.attr("width", "12")
+        v.attr("height", "12")
+        v.attr("viewBox", "0 0 12 12")
+        v.attr("fill", "none")
+        v.attr("aria-hidden", "true")
+        v.el("path", web.Attrs {}) { v =>
+            v.attr("d", "M2.5 4.25L6 7.75L9.5 4.25")
+            v.attr("stroke", "currentColor")
+            v.attr("stroke-width", "1.75")
+            v.attr("stroke-linecap", "square")
+        }
+    }
+}
+
+fn draw_upload_icon(mut v: web.View<Msg>) {
+    v.el("svg", web.Attrs {}) { v =>
+        v.attr("width", "15")
+        v.attr("height", "15")
+        v.attr("viewBox", "0 0 16 16")
+        v.attr("fill", "none")
+        v.attr("aria-hidden", "true")
+        v.el("path", web.Attrs {}) { v =>
+            v.attr("d", "M8 11V2.5M8 2.5L4.5 6M8 2.5L11.5 6M2.5 11.5V13.5H13.5V11.5")
+            v.attr("stroke", "currentColor")
+            v.attr("stroke-width", "1.5")
+            v.attr("stroke-linecap", "square")
+        }
+    }
+}
+
+fn draw_info_icon(mut v: web.View<Msg>) {
+    v.el("svg", web.Attrs {}) { v =>
+        v.attr("width", "14")
+        v.attr("height", "14")
+        v.attr("viewBox", "0 0 16 16")
+        v.attr("fill", "none")
+        v.attr("aria-hidden", "true")
+        v.el("circle", web.Attrs {}) { v =>
+            v.attr("cx", "8")
+            v.attr("cy", "8")
+            v.attr("r", "6")
+            v.attr("stroke", "currentColor")
+            v.attr("stroke-width", "1.35")
+        }
+        v.el("path", web.Attrs {}) { v =>
+            v.attr("d", "M8 7.2v3.6")
+            v.attr("stroke", "currentColor")
+            v.attr("stroke-width", "1.4")
+            v.attr("stroke-linecap", "round")
+        }
+        v.el("circle", web.Attrs {}) { v =>
+            v.attr("cx", "8")
+            v.attr("cy", "4.9")
+            v.attr("r", "0.85")
+            v.attr("fill", "currentColor")
+        }
+    }
+}
+
+fn draw_revert_icon(mut v: web.View<Msg>) {
+    v.el("svg", web.Attrs {}) { v =>
+        v.attr("width", "13")
+        v.attr("height", "13")
+        v.attr("viewBox", "0 0 16 16")
+        v.attr("fill", "none")
+        v.attr("aria-hidden", "true")
+        v.el("path", web.Attrs {}) { v =>
+            v.attr("d", "M6 3.5L2.5 7L6 10.5M3 7H10C12.2 7 13.5 8.3 13.5 10.25C13.5 12.2 12.2 13.5 10 13.5H7.5")
+            v.attr("stroke", "currentColor")
+            v.attr("stroke-width", "1.5")
+            v.attr("stroke-linecap", "square")
+        }
+    }
+}
+
+fn draw_topbar(s: State, mut v: web.View<Msg>) {
+    v.header(web.Attrs { class: "topbar" }) { v =>
+        v.div(web.Attrs { class: "brand" }) { v =>
+            v.h1 { v => v.text("Uniden R Series Tool") }
+            v.cls_text("span", "brand-domain", "r.ukg.one")
+        }
+        v.div(web.Attrs { class: "actions" }) { v =>
+            v.el("div", web.Attrs { class: "split-btn" }) { v =>
+                v.on(web.POINTER_DOWN, web.Listen { stop: true }) { _ev =>
+                    if s.connect_menu_open { .Some(.CloseConnectMenu) } else { .None }
+                }
+                let connected = s.connected_label is .Some(_)
+                let main_cls = if connected { "split-btn-main" } else { "primary split-btn-main" }
+                let toggle_cls = if connected { "split-btn-toggle" } else { "primary split-btn-toggle" }
+                let mode_supported = match s.connect_mode {
+                    .WebUsb => s.has_web_usb,
+                    .WebSerial => s.has_web_serial,
+                }
+                let main_disabled = s.busy || !mode_supported
+                let main_label = if connected { "Reconnect" } else { "Connect" }
+                v.button("connect-main", main_label, .Connect, web.ButtonOptions {
+                    class: main_cls,
+                    disabled: main_disabled,
+                })
+                v.el("button", web.Attrs { key: "connect-toggle", class: toggle_cls, disabled: s.busy }) { v =>
+                    v.attr("type", "button")
+                    v.attr("aria-label", "Connection options")
+                    v.attr("aria-expanded", if s.connect_menu_open { "true" } else { "false" })
+                    v.on_click(.ToggleConnectMenu)
+                    draw_chevron_icon(mut v)
+                }
+                if s.connect_menu_open {
+                    v.el("div", web.Attrs { class: "split-menu", role: "menu" }) { v =>
+                        v.el("button", web.Attrs { role: "menuitem", disabled: !s.has_web_usb }) { v =>
+                            v.attr("type", "button")
+                            v.on_click(.SelectWebUsb)
+                            v.span { v => v.text("WebUSB") }
+                            if s.connect_mode is .WebUsb {
+                                v.cls_text("span", "mono muted", "default")
+                            }
+                        }
+                        v.el("button", web.Attrs { role: "menuitem", disabled: !s.has_web_serial }) { v =>
+                            v.attr("type", "button")
+                            v.on_click(.SelectWebSerial)
+                            v.span { v => v.text("Web Serial") }
+                            if s.connect_mode is .WebSerial {
+                                v.cls_text("span", "mono muted", "default")
+                            }
+                        }
+                        match s.connected_label {
+                            .Some(_) => {
+                                v.el("button", web.Attrs { role: "menuitem", class: "danger-item" }) { v =>
+                                    v.attr("type", "button")
+                                    v.on_click(.Disconnect)
+                                    v.span { v => v.text("Disconnect") }
+                                }
+                            }
+                            .None => (),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_version_parts(s: State, keys: [u8], mut v: web.View<Msg>, latest: bool) {
+    let last_key: u8 = if keys.is_empty() { 255u8 } else { keys[keys.len() - 1u64] }
+    for ki in 0..keys.len() {
+        let key = keys[ki]
+        let shown = if latest { s.latest_pacer.shown } else { s.current_pacer.shown }
+        let value = version_get(shown, key)
+        let text = version_text(key, value, keys)
+        let style = "animation-duration: ${fade_ms(text)}ms"
+        let title = part_title(key)
+        let kname = version_key_name(key)
+        let cls = if value is .None {
+            "ver-part pending"
+        } else if latest {
+            let latest_raw = version_get(s.latest_summary, key)
+            let device_raw = version_get(device_versions(s.device_info), key)
+            let outdated = match (latest_raw, device_raw) {
+                (.Some(l), .Some(d)) => l > d,
+                _ => false,
+            }
+            if outdated { "ver-part outdated" } else { "ver-part" }
+        } else {
+            "ver-part"
+        }
+        v.el("span", web.Attrs { key: kname }) { v =>
+            v.attr("class", cls)
+            v.attr("title", title)
+            v.attr("style", style)
+            v.text(text)
+        }
+    }
+}
+
+fn draw_hero(s: State, mut v: web.View<Msg>) {
+    v.section(web.Attrs { class: "hero-card", label: "Detector overview" }) { v =>
+        let img_cls = if s.connected_label is .Some(_) { "detector-img" } else { "detector-img dimmed" }
+        let image_src = hero_image(s)
+        let alt = "Uniden ${hero_alt(s)}"
+        let model_name = hero_model_name(s)
+        v.div(web.Attrs { class: "detector-stage" }) { v =>
+            v.el("img", web.Attrs { class: img_cls }) { v =>
+                v.attr("src", image_src)
+                v.attr("alt", alt)
+                v.attr("width", "210")
+                v.attr("height", "140")
+            }
+        }
+        v.div(web.Attrs { class: "hero-info" }) { v =>
+            v.div(web.Attrs { class: "hero-head" }) { v =>
+                v.div(web.Attrs { class: "hero-title" }) { v =>
+                    v.h2 { v => v.text("Uniden ${model_name}") }
+                    if s.checking_latest {
+                        v.cls_text("span", "state-tag", "Checking...")
+                    }
+                }
+            }
+            v.div(web.Attrs { class: "version-compare", label: "Firmware version comparison" }) { v =>
+                let keys = version_keys_for_state(s)
+                v.div(web.Attrs { class: "ver-row" }) { v =>
+                    v.cls_text("span", "ver-label", "Current")
+                    v.cls_text("span", "ver-colon", ":")
+                    v.span(web.Attrs { class: "ver-seq" }) { v =>
+                        draw_version_parts(s, keys, mut v, false)
+                    }
+                }
+                v.void_tag("hr", "ver-divider")
+                v.div(web.Attrs { class: "ver-row" }) { v =>
+                    v.cls_text("span", "ver-label", "Latest")
+                    v.cls_text("span", "ver-colon", ":")
+                    v.span(web.Attrs { class: "ver-seq" }) { v =>
+                        draw_version_parts(s, keys, mut v, true)
+                    }
+                }
+            }
+            v.div(web.Attrs { class: "status-line" }) { v =>
+                v.span { v => v.text(s.status_msg) }
+            }
+        }
+    }
+}
+
+fn draw_nav_tabs(s: State, mut v: web.View<Msg>) {
+    v.nav(web.Attrs { class: "nav-tabs", label: "Tool sections" }) { v =>
+        let update_cls = if s.main_tab is .Update { "nav-tab active" } else { "nav-tab" }
+        let settings_cls = if s.main_tab is .Settings { "nav-tab active" } else { "nav-tab" }
+        let wifi_cls = if s.main_tab is .Wifi { "nav-tab active" } else { "nav-tab" }
+        let log_cls = if s.main_tab is .Log { "nav-tab active" } else { "nav-tab" }
+        v.button("tab-update", "Update", .SetMainTab(.Update), web.ButtonOptions { class: update_cls })
+        v.button("tab-settings", "User Settings", .SetMainTab(.Settings), web.ButtonOptions { class: settings_cls })
+        if has_wifi_for(s.device_info) {
+            v.button("tab-wifi", "Wi-Fi", .SetMainTab(.Wifi), web.ButtonOptions { class: wifi_cls })
+        }
+        let log_label = "Log (${s.logs.len()})"
+        v.button("tab-log", log_label, .SetMainTab(.Log), web.ButtonOptions { class: log_cls })
+    }
+}
+
+fn draw_update_panel(s: State, mut v: web.View<Msg>) {
+    v.section(web.Attrs { class: "panel" }) { v =>
+        v.div(web.Attrs { class: "toolbar" }) { v =>
+            v.div(web.Attrs { class: "actions" }) { v =>
+                match s.fw_file_name {
+                    .Some(name) => v.cls_text("span", "mono muted", name),
+                    .None => (),
+                }
+                let show_download_controls = match s.device_info {
+                    .None => true,
+                    .Some(d) => d.fw_slug.is_empty(),
+                }
+                if show_download_controls {
+                    v.select(web.Attrs { disabled: s.busy }) { v =>
+                        v.on_change { move val => .SetFwSlug(move val) }
+                        for slug in DOWNLOAD_SLUGS {
+                            v.option(slug, slug, slug == s.fw_slug)
+                        }
+                    }
+                    let fetch_label = "Fetch Latest ${s.fw_slug} [uniden.info]"
+                    v.button("fetch-latest", fetch_label, .FetchLatest, web.ButtonOptions {
+                        disabled: s.busy || s.checking_latest,
+                    })
+                }
+            }
+            v.el("label", web.Attrs {
+                class: "file-btn",
+                title: "Open local .zip or .bin",
+                label: "Open local .zip or .bin",
+            }) { v =>
+                let input_key = "firmware-file-${s.fw_file_gen}"
+                v.el("input", web.Attrs { key: input_key, id: "firmware-file", hidden: true }) { v =>
+                    v.attr("type", "file")
+                    v.attr("accept", ".bin,.zip")
+                    v.on(web.CHANGE) { _ev => .Some(.FwFilePick) }
+                }
+                draw_upload_icon(mut v)
+            }
+        }
+        if s.fw_blocks.is_empty() {
+            v.div(web.Attrs { class: "empty-hint" }) { v =>
+                v.text("Connect your detector to auto-fetch the latest Uniden release, or open a local ")
+                v.code { v => v.text(".zip") }
+                v.text(" / ")
+                v.code { v => v.text(".bin") }
+                v.text(" file.")
+            }
+        } else {
+            v.div(web.Attrs { class: "table-scroll" }) { v =>
+                v.table(web.Attrs { class: "settings-grid fw-grid" }) { v =>
+                    v.thead { v =>
+                        v.tr { v =>
+                            v.th { v => v.text("Flash") }
+                            v.th { v => v.text("Component") }
+                            v.th { v => v.text("Version / Date") }
+                            v.th { v => v.text("Size") }
+                            v.th { v => v.text("Offset") }
+                        }
+                    }
+                    v.tbody { v =>
+                        for i in 0..s.fw_blocks.len() {
+                            let blk = s.fw_blocks[i]
+                            let row_key = "fw-row-${i}"
+                            let checked = i < s.selected_blocks.len() && s.selected_blocks[i]
+                            let version_str = if blk.version > 10000u32 {
+                                format_slash_date(.Some(blk.version.to_i32()))
+                            } else {
+                                "${blk.version}"
+                            }
+                            let size_str = "${group_thousands(blk.length.to_u64())} B"
+                            let offset_str = "0x${format_hex_u32(blk.offset)}"
+                            v.el("tr", web.Attrs { key: row_key }) { v =>
+                                v.td { v =>
+                                    v.checkbox("", "", checked) { on => .ToggleFwBlock(i, on) }
+                                }
+                                v.td(web.Attrs { class: "setting-name" }) { v => v.text(blk.label) }
+                                v.td(web.Attrs { class: "mono" }) { v => v.text(version_str) }
+                                v.td(web.Attrs { class: "mono" }) { v => v.text(size_str) }
+                                v.td(web.Attrs { class: "mono" }) { v => v.text(offset_str) }
+                            }
+                        }
+                    }
+                }
+            }
+            match s.flash_progress {
+                .Some(p) => {
+                    let width = "width: ${p.percent}%"
+                    let text = "${p.stage}: block ${p.current_block} / ${p.total_blocks} (${p.percent}%)"
+                    v.div { v =>
+                        v.div(web.Attrs { class: "progress-wrap" }) { v =>
+                            v.div(web.Attrs { class: "progress-fill" }) { v =>
+                                v.attr("style", width)
+                            }
+                        }
+                        v.cls_text("div", "progress-text", text)
+                    }
+                }
+                .None => (),
+            }
+            v.div(web.Attrs { class: "actions" }) { v =>
+                v.button("start-update", "Start Update", .StartUpdate, web.ButtonOptions {
+                    class: "primary",
+                    disabled: s.busy || s.connected_label is .None,
+                })
+            }
+        }
+    }
+}
+
+fn schema_has_tab(schema: uniden.Schema, tab_id: str) -> bool {
+    for i in 0..schema.settings.len() {
+        if schema.settings[i].tab == tab_id { return true }
+    }
+    false
+}
+
+fn draw_settings_panel(s: State, mut v: web.View<Msg>) {
+    let hero = hero_model_name(s)
+    let mods = modified_count(s)
+    let schema = s.schema
+    v.section(web.Attrs { class: "panel settings-panel" }) { v =>
+        v.div(web.Attrs { class: "toolbar" }) { v =>
+            v.div(web.Attrs { class: "actions" }) { v =>
+                if s.device_info is .None {
+                    v.select(web.Attrs { disabled: s.busy }) { v =>
+                        v.on_change { move val => .SetSchema(move val) }
+                        for item in s.schema_options {
+                            let label = "${item.name} (${item.nv_len}B)"
+                            v.option(item.name, label, item.name == s.schema_name)
+                        }
+                    }
+                }
+                let load_label = "Load from ${hero}"
+                v.button("load-settings", load_label, .LoadSettings, web.ButtonOptions {
+                    disabled: s.busy || s.connected_label is .None,
+                })
+                let write_label = if mods > 0u64 {
+                    "Write to ${hero} (${mods})"
+                } else {
+                    "Write to ${hero}"
+                }
+                v.button("save-settings", write_label, .SaveSettings, web.ButtonOptions {
+                    class: "primary",
+                    disabled: s.busy || s.connected_label is .None,
+                })
+            }
+            v.div(web.Attrs { class: "actions" }) { v =>
+                v.el("label", web.Attrs { class: "file-btn" }) { v =>
+                    let input_key = "import-file-${s.import_file_gen}"
+                    v.el("input", web.Attrs { key: input_key, id: "import-settings-file", hidden: true }) { v =>
+                        v.attr("type", "file")
+                        v.attr("accept", ".bin")
+                        v.on(web.CHANGE) { _ev => .Some(.ImportPick) }
+                    }
+                    v.text("Import")
+                }
+                v.button("export-settings", "Export", .ExportSettings, web.ButtonOptions { disabled: s.busy })
+            }
+        }
+
+        if !s.presets.is_empty() || has_timezone_menu(s.schema) {
+            v.div(web.Attrs { class: "toolbar" }) { v =>
+                v.div(web.Attrs { class: "actions" }) { v =>
+                    if !s.presets.is_empty() {
+                        v.cls_text("span", "mono muted", "Preset")
+                        v.select(web.Attrs { disabled: s.busy }) { v =>
+                            v.on_change { move val => .SetPreset(move val) }
+                            match s.device_settings_values {
+                                .Some(_) => {
+                                    let on_dev_label = "On ${hero}"
+                                    v.option("", on_dev_label, s.selected_preset_id.is_empty())
+                                }
+                                .None => (),
+                            }
+                            if s.selected_preset_id == "custom" {
+                                v.option("custom", "Custom", true)
+                            }
+                            for preset in s.presets {
+                                let selected = preset.id == s.selected_preset_id
+                                v.option(preset.id, preset.label, selected)
+                            }
+                        }
+                        v.link("https://github.com/u-k-g/ukg/blob/master/apps/uniden-r/PRESETS.md", web.Attrs {
+                            class: "link-btn icon-btn",
+                            title: "Preset notes on GitHub",
+                            label: "Preset notes on GitHub",
+                        }) { v =>
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noopener noreferrer")
+                            draw_info_icon(mut v)
+                        }
+                    }
+                }
+                if has_timezone_menu(s.schema) {
+                    v.el("label", web.Attrs { class: "tz-toggle" }) { v =>
+                        v.checkbox("", "", s.auto_timezone) { on => .ToggleAutoTimezone(on) }
+                        v.span { v => v.text("Auto Timezone") }
+                        let tz_label = "(${s.timezone.label})"
+                        v.cls_text("span", "mono muted", tz_label)
+                    }
+                }
+            }
+        }
+
+        v.div(web.Attrs { class: "sub-tabs-bar" }) { v =>
+            v.div(web.Attrs { class: "sub-tabs" }) { v =>
+                if s.search_query.trim().is_empty() {
+                    for tab in s.tabs {
+                        if schema_has_tab(schema, tab.id) {
+                            let diff = modified_count_for_tab(s, tab.id)
+                            let cls = if s.settings_tab == tab.id { "sub-tab active" } else { "sub-tab" }
+                            v.el("button", web.Attrs { class: cls }) { v =>
+                                v.attr("type", "button")
+                                let tab_id = tab.id.clone()
+                                v.on_click(.SetSettingsTab(tab_id))
+                                v.text(tab.label)
+                                if diff > 0u64 {
+                                    let diff_text = " (${diff})"
+                                    v.cls_text("span", "tab-diff-count", diff_text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.el("input", web.Attrs {}) { v =>
+                v.attr("type", "search")
+                v.attr("placeholder", "Search...")
+                v.value(s.search_query)
+                v.on(web.INPUT) { ev => .Some(.SetSearch(ev.value.clone())) }
+            }
+        }
+
+        v.table(web.Attrs { class: "settings-grid" }) { v =>
+            v.thead { v =>
+                v.tr { v =>
+                    v.th { v => v.text("Setting") }
+                    v.th { v => v.text("Value") }
+                }
+            }
+            v.tbody { v =>
+                let q = std.text.ascii_lower_str(s.search_query.trim())
+                for idx in 0..s.schema.settings.len() {
+                    let menu = s.schema.settings[idx]
+                    let visible = if !q.is_empty() {
+                        std.text.ascii_lower_str(menu.name).contains(q) ||
+                        std.text.ascii_lower_str(menu.description).contains(q)
+                    } else {
+                        menu.tab == s.settings_tab
+                    }
+                    if !visible { continue }
+                    let modified = is_setting_modified(s, idx)
+                    let row_key = "setting-row-${idx}"
+                    let row_cls = if modified { "setting-modified" } else { "" }
+                    v.el("tr", web.Attrs { key: row_key, class: row_cls }) { v =>
+                        v.td { v =>
+                            v.cls_text("div", "setting-name", menu.name)
+                            if !menu.description.is_empty() {
+                                v.cls_text("div", "setting-desc", menu.description)
+                            }
+                        }
+                        v.td(web.Attrs { class: "setting-ctrl" }) { v =>
+                            v.div(web.Attrs { class: "setting-ctrl-inner" }) { v =>
+                                let cur_val: i32 = if idx < s.settings_values.len() { s.settings_values[idx] } else { 0i32 }
+                                let opts = uniden.get_active_options(s.schema, menu, s.settings_values)
+                                v.select(web.Attrs {}) { v =>
+                                    v.on_change { move val => .SetSetting(idx, std.num.parse_i32(val) ?? 0i32) }
+                                    for j in 0..opts.values.len() {
+                                        let ov = opts.values[j]
+                                        let oval = "${ov}"
+                                        let olabel: str = if j < opts.labels.len() {
+                                            opts.labels[j].clone()
+                                        } else {
+                                            "${ov}"
+                                        }
+                                        v.option(oval, olabel, ov == cur_val)
+                                    }
+                                }
+                                if modified {
+                                    let dv = device_value_label(s, idx)
+                                    let title = "Revert to ${hero}: ${dv}"
+                                    let aria = "Revert ${menu.name} to ${hero} value (${dv})"
+                                    let bkey = "revert-${idx}"
+                                    v.button_with(bkey, .RevertSetting(idx), web.ButtonOptions {
+                                        class: "revert-btn",
+                                        title: title,
+                                        label: aria,
+                                    }) { v =>
+                                        draw_revert_icon(mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_wifi_panel(s: State, mut v: web.View<Msg>) {
+    let hero = hero_model_name(s)
+    v.section(web.Attrs { class: "panel" }) { v =>
+        v.div(web.Attrs { class: "muted" }) { v =>
+            v.text("Wi-Fi credentials use the ")
+            v.code { v => v.text("LEG") }
+            v.text(" / ")
+            v.code { v => v.text("LES") }
+            v.text(" protocol (R4w / R8w).")
+        }
+        v.div(web.Attrs { class: "wifi-form" }) { v =>
+            v.div(web.Attrs { class: "actions" }) { v =>
+                v.button("wifi-read", "Read Wi-Fi Status", .ReadWifi, web.ButtonOptions {
+                    disabled: s.busy || s.connected_label is .None,
+                })
+            }
+            if !s.wifi_current.is_empty() {
+                let current_text = "Device reported: ${s.wifi_current}"
+                v.cls_text("div", "mono", current_text)
+            }
+            v.div(web.Attrs { class: "field" }) { v =>
+                v.el("label", web.Attrs {}) { v =>
+                    v.attr("for", "wifi-ssid")
+                    v.text("SSID")
+                }
+                v.el("input", web.Attrs { id: "wifi-ssid" }) { v =>
+                    v.attr("type", "text")
+                    v.value(s.wifi_ssid)
+                    v.attr("placeholder", "Network name")
+                    v.on(web.INPUT) { ev => .Some(.SetWifiSsid(ev.value.clone())) }
+                }
+            }
+            v.div(web.Attrs { class: "field" }) { v =>
+                v.el("label", web.Attrs {}) { v =>
+                    v.attr("for", "wifi-pass")
+                    v.text("Password")
+                }
+                let ptype = if s.show_pass { "text" } else { "password" }
+                v.el("input", web.Attrs { id: "wifi-pass" }) { v =>
+                    v.attr("type", ptype)
+                    v.value(s.wifi_pass)
+                    v.attr("placeholder", "Wi-Fi password")
+                    v.on(web.INPUT) { ev => .Some(.SetWifiPass(ev.value.clone())) }
+                }
+            }
+            v.div(web.Attrs { class: "actions" }) { v =>
+                let toggle_label = if s.show_pass { "Hide Password" } else { "Show Password" }
+                v.button("wifi-show-pass", toggle_label, .ToggleShowPass)
+                let save_label = "Save Wi-Fi to ${hero}"
+                v.button("wifi-save", save_label, .SaveWifi, web.ButtonOptions {
+                    class: "primary",
+                    disabled: s.busy || s.connected_label is .None || s.wifi_ssid.is_empty(),
+                })
+            }
+        }
+    }
+}
+
+fn draw_log_panel(s: State, mut v: web.View<Msg>) {
+    v.section(web.Attrs { class: "panel" }) { v =>
+        v.div(web.Attrs { class: "toolbar" }) { v =>
+            v.cls_text("span", "mono muted", "Session log")
+            v.button("clear-logs", "Clear", .ClearLogs)
+        }
+        let log_text = if s.logs.is_empty() {
+            "(empty)"
+        } else {
+            std.text.join(s.logs, "\n")
+        }
+        v.pre(web.Attrs { class: "log-box" }) { v =>
+            v.text(log_text)
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.el("div", web.Attrs { class: "shell" }) { v =>
+        v.on(web.POINTER_DOWN) { _ev =>
+            if s.connect_menu_open { .Some(.CloseConnectMenu) } else { .None }
+        }
+        draw_topbar(s, mut v)
+        draw_hero(s, mut v)
+        match s.error_msg {
+            .Some(msg) => {
+                v.el("div", web.Attrs { class: "error-banner", role: "alert" }) { v =>
+                    v.text(msg)
+                }
+            }
+            .None => (),
+        }
+        draw_nav_tabs(s, mut v)
+        match s.main_tab {
+            .Update => draw_update_panel(s, mut v),
+            .Settings => {
+                match s.settings_unsupported {
+                    .Some(msg) => {
+                        v.section(web.Attrs { class: "panel" }) { v =>
+                            v.p { v => v.text(msg) }
+                        }
+                    }
+                    .None => draw_settings_panel(s, mut v),
+                }
+            }
+            .Wifi => draw_wifi_panel(s, mut v),
+            .Log => draw_log_panel(s, mut v),
+        }
+    }
+}

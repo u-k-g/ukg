@@ -1,0 +1,620 @@
+namespace uniden.protocol
+
+// ---------------------------------------------------------------------------
+// Protocol constants (match src/protocol.ts)
+// ---------------------------------------------------------------------------
+
+priv const ACK_BYTE: u8 = 0x06u8
+priv const BEACON_BYTE: u8 = 0xfdu8
+priv const BEACON_ACK_BYTES: [u8; 4] = [0xfeu8, 0xfeu8, 0xfeu8, 0xfeu8]
+priv const USBC_MAGIC_BYTES: [u8; 3] = [0xbbu8, 0x45u8, 0x76u8]
+priv const CMD_DATA: str = "DAT"
+priv const CMD_READY: str = "RDY"
+priv const CMD_READY_ALT: str = "RDA"
+priv const BEACON_TIMEOUT_MESSAGE: str = "Timed out waiting for detector beacon (0xFD at 4800 baud)"
+priv const USBC_TIMEOUT_MESSAGE: str = "Timed out entering USB-C download mode (230400 baud)"
+
+priv fn vec_of(bytes: [u8]) -> Vec<u8> {
+    std.slice.to_vec(bytes)
+}
+
+priv fn ack_bytes() -> Vec<u8> {
+    vec_of([ACK_BYTE])
+}
+
+priv fn beacon_ack_bytes() -> Vec<u8> {
+    vec_of(BEACON_ACK_BYTES)
+}
+
+priv fn usbc_magic_bytes() -> Vec<u8> {
+    vec_of(USBC_MAGIC_BYTES)
+}
+
+priv fn min_u32(a: u32, b: u32) -> u32 {
+    if a < b { a } else { b }
+}
+
+priv fn u16_le_value(bytes: [u8]) -> u32 {
+    bytes[0].to_u32() | (bytes[1].to_u32() << 8u32)
+}
+
+priv fn u32_le_value(bytes: [u8]) -> u32 {
+    bytes[0].to_u32()
+        | (bytes[1].to_u32() << 8u32)
+        | (bytes[2].to_u32() << 16u32)
+        | (bytes[3].to_u32() << 24u32)
+}
+
+priv fn u16_le_vec(value: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(2u64)
+    out.push_byte((value & 0xffu32).to_u8())
+    out.push_byte(((value >> 8u32) & 0xffu32).to_u8())
+    out
+}
+
+priv fn u32_le_vec(value: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(4u64)
+    out.push_byte((value & 0xffu32).to_u8())
+    out.push_byte(((value >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((value >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((value >> 24u32) & 0xffu32).to_u8())
+    out
+}
+
+priv fn bytes_equal(a: [u8], b: [u8]) -> bool {
+    std.slice.eq(a, b)
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+// Lower-case two-digit space-separated hex, matching src/protocol.ts hex().
+priv fn hex_bytes(bytes: [u8]) -> str {
+    let s = ""
+    let i = 0u64
+    while i < bytes.len() {
+        if i > 0u64 {
+            s.push_byte(32u8)
+        }
+        let b = bytes[i]
+        s.push_byte(hex_digit(b >> 4u8))
+        s.push_byte(hex_digit(b & 0x0fu8))
+        i += 1u64
+    }
+    s
+}
+
+// Lower-case hex with no leading zero, matching JS Number.toString(16) for a byte.
+priv fn hex_byte_short(b: u8) -> str {
+    let s = ""
+    let hi = b >> 4u8
+    if hi != 0u8 {
+        s.push_byte(hex_digit(hi))
+    }
+    s.push_byte(hex_digit(b & 0x0fu8))
+    s
+}
+
+priv fn expected_ack_message(raw: [u8], rest: [u8]) -> str {
+    let s = "Expected ACK (06), got "
+    s.push(hex_bytes(raw))
+    if rest.len() > 0u64 {
+        s.push(" then ")
+        s.push(hex_bytes(rest))
+    }
+    s
+}
+
+priv fn expected_token_message(expected: str, raw: [u8], rest: [u8]) -> str {
+    let s = "Expected "
+    s.push(expected)
+    s.push(", got ")
+    s.push(hex_bytes(raw))
+    if rest.len() > 0u64 {
+        s.push(" then ")
+        s.push(hex_bytes(rest))
+    }
+    s
+}
+
+priv fn with_prefix(prefix: str, suffix: str) -> str {
+    let s = ""
+    s.push(prefix)
+    s.push(suffix)
+    s
+}
+
+priv fn with_u64(prefix: str, value: u64, suffix: str) -> str {
+    let s = ""
+    s.push(prefix)
+    std.text.push_u64(mut s, value)
+    s.push(suffix)
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Beacon handshake (0xFD x2 at 4800, answer FE FE FE FE, 10ms, 115200)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum BeaconPhase {
+    AwaitOpenOrBaud
+    AwaitFlushPre
+    AwaitRead
+    AwaitWriteAck
+    AwaitSleep
+    AwaitSetBaudFinal
+    AwaitFlushPost
+}
+
+@derive(Copy, Eq, Show)
+priv struct BeaconState {
+    pub phase: BeaconPhase
+    pub remaining_ms: u32
+    pub beacons: u32
+    pub read_timeout_ms: u32
+}
+
+priv enum Progress {
+    Action(Action)
+    Done
+    Failed(str)
+}
+
+priv fn beacon_start(move proto: ProtocolState, timeout_ms: u32) -> (BeaconState, Action) {
+    let phase = BeaconPhase.AwaitOpenOrBaud
+    let action = if proto.is_open {
+        Action.SetBaud { baud: 4800u32 }
+    } else {
+        Action.Open { baud: 4800u32 }
+    }
+    (BeaconState { phase: phase, remaining_ms: timeout_ms, beacons: 0u32, read_timeout_ms: 0u32 }, action)
+}
+
+priv fn beacon_queue_read(b: BeaconState) -> (BeaconState, Progress) {
+    let nb = b
+    if nb.remaining_ms == 0u32 {
+        return (nb, Progress.Failed(BEACON_TIMEOUT_MESSAGE))
+    }
+    let rt = min_u32(500u32, nb.remaining_ms)
+    nb.read_timeout_ms = rt
+    nb.phase = BeaconPhase.AwaitRead
+    (nb, Progress.Action(Action.ReadExact { len: 1u32, timeout_ms: rt }))
+}
+
+priv fn beacon_resume(move st: BeaconState, move proto: ProtocolState, move result: Result<Vec<u8>, str>) -> (BeaconState, ProtocolState, Progress) {
+    let b = st
+    let p = proto
+    let phase = b.phase
+    match phase {
+        BeaconPhase.AwaitOpenOrBaud => {
+            match result {
+                .Ok(_) => {
+                    p.is_open = true
+                    b.phase = BeaconPhase.AwaitFlushPre
+                    (b, p, Progress.Action(Action.Flush))
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+        BeaconPhase.AwaitFlushPre => {
+            match result {
+                .Ok(_) => {
+                    let (nb, prog) = beacon_queue_read(b)
+                    (nb, p, prog)
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+        BeaconPhase.AwaitRead => {
+            let rt = b.read_timeout_ms
+            b.remaining_ms = if b.remaining_ms > rt { b.remaining_ms - rt } else { 0u32 }
+            match result {
+                .Ok(bytes) => {
+                    let is_beacon = bytes.len() > 0u64 && bytes[0] == BEACON_BYTE
+                    b.beacons = if is_beacon { b.beacons + 1u32 } else { 0u32 }
+                    if b.beacons >= 2u32 {
+                        b.phase = BeaconPhase.AwaitWriteAck
+                        (b, p, Progress.Action(Action.Write { bytes: beacon_ack_bytes() }))
+                    } else {
+                        let (nb, prog) = beacon_queue_read(b)
+                        (nb, p, prog)
+                    }
+                },
+                .Err(_) => {
+                    // A read timeout leaves the consecutive-beacon count unchanged.
+                    let (nb, prog) = beacon_queue_read(b)
+                    (nb, p, prog)
+                },
+            }
+        },
+        BeaconPhase.AwaitWriteAck => {
+            match result {
+                .Ok(_) => {
+                    b.phase = BeaconPhase.AwaitSleep
+                    (b, p, Progress.Action(Action.Sleep { ms: 10u32 }))
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+        BeaconPhase.AwaitSleep => {
+            match result {
+                .Ok(_) => {
+                    b.phase = BeaconPhase.AwaitSetBaudFinal
+                    (b, p, Progress.Action(Action.SetBaud { baud: 115200u32 }))
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+        BeaconPhase.AwaitSetBaudFinal => {
+            match result {
+                .Ok(_) => {
+                    p.is_open = true
+                    b.phase = BeaconPhase.AwaitFlushPost
+                    (b, p, Progress.Action(Action.Flush))
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+        BeaconPhase.AwaitFlushPost => {
+            match result {
+                .Ok(_) => {
+                    let nb = b
+                    (nb, p, Progress.Done)
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sync(timeoutMs = 500): beginSession, flush, write SYN, expect SYN
+// Retries once for non-USB-C after a SYN token failure.
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum SyncPhase {
+    Beacon(BeaconState)
+    FlushPre
+    WriteSyn
+    ReadSynToken
+    DrainSynToken
+}
+
+priv struct SyncState {
+    pub phase: SyncPhase
+    pub attempt: u32
+    pub timeout_ms: u32
+    pub raw: Vec<u8>
+}
+
+// Returns the next action for a started sync.
+priv fn sync_start(move proto: ProtocolState, timeout_ms: u32) -> (SyncState, Action) {
+    let st = SyncState { phase: SyncPhase.FlushPre, attempt: 0u32, timeout_ms: timeout_ms, raw: vec_of([]) }
+    if !proto.in_session && !proto.is_usb_c {
+        let (b, action) = beacon_start(proto, 2500u32)
+        let s = SyncState { phase: SyncPhase.Beacon(b), attempt: 0u32, timeout_ms: timeout_ms, raw: vec_of([]) }
+        (s, action)
+    } else {
+        (st, Action.Flush)
+    }
+}
+
+priv fn sync_after_token_failure(move st: SyncState, move proto: ProtocolState, move message: str) -> (SyncState, ProtocolState, Progress) {
+    let s = st
+    let p = proto
+    p.in_session = false
+    if s.attempt >= 1u32 || p.is_usb_c {
+        return (s, p, Progress.Failed(message))
+    }
+    s.attempt += 1u32
+    if !p.in_session && !p.is_usb_c {
+        let (b, action) = beacon_start(p, 2500u32)
+        s.phase = SyncPhase.Beacon(b)
+        (s, p, Progress.Action(action))
+    } else {
+        s.phase = SyncPhase.FlushPre
+        (s, p, Progress.Action(Action.Flush))
+    }
+}
+
+priv fn sync_resume(move st: SyncState, move proto: ProtocolState, move result: Result<Vec<u8>, str>) -> (SyncState, ProtocolState, Progress) {
+    let s = st
+    let p = proto
+    let phase = s.phase
+    match phase {
+        SyncPhase.Beacon(b) => {
+            let (b2, p2, prog) = beacon_resume(b, p, result)
+            match prog {
+                Progress.Action(action) => {
+                    s.phase = SyncPhase.Beacon(b2)
+                    (s, p2, Progress.Action(action))
+                },
+                Progress.Failed(msg) => {
+                    s.phase = SyncPhase.Beacon(b2)
+                    (s, p2, Progress.Failed(msg))
+                },
+                Progress.Done => {
+                    p = p2
+                    p.in_session = true
+                    s.phase = SyncPhase.FlushPre
+                    (s, p, Progress.Action(Action.Flush))
+                },
+            }
+        },
+        SyncPhase.FlushPre => {
+            match result {
+                .Ok(_) => {
+                    s.phase = SyncPhase.WriteSyn
+                    (s, p, Progress.Action(Action.Write { bytes: vec_of(b"SYN") }))
+                },
+                .Err(msg) => (s, p, Progress.Failed(msg)),
+            }
+        },
+        SyncPhase.WriteSyn => {
+            match result {
+                .Ok(_) => {
+                    s.phase = SyncPhase.ReadSynToken
+                    (s, p, Progress.Action(Action.ReadExact { len: 3u32, timeout_ms: s.timeout_ms }))
+                },
+                .Err(msg) => {
+                    // write(CMD_SYN) is outside the sync try/catch: no retry.
+                    (s, p, Progress.Failed(msg))
+                },
+            }
+        },
+        SyncPhase.ReadSynToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes)
+                    if text == "SYN" {
+                        (s, p, Progress.Done)
+                    } else {
+                        s.raw = bytes
+                        s.phase = SyncPhase.DrainSynToken
+                        (s, p, Progress.Action(Action.Drain))
+                    }
+                },
+                .Err(msg) => sync_after_token_failure(s, p, msg),
+            }
+        },
+        SyncPhase.DrainSynToken => {
+            let rest = match result {
+                .Ok(bytes) => bytes,
+                .Err(_) => vec_of([]),
+            }
+            let msg = expected_token_message("SYN", s.raw.view_of(), rest.view_of())
+            sync_after_token_failure(s, p, msg)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version field transaction: sync, cmd, expect DAT, read len, write data,
+// expect ACK, write END, expect ACK. Always clears in_session in finally.
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum VersionFieldPhase {
+    Syncing
+    WriteCmd
+    ReadDatToken
+    DrainDatToken
+    WriteAckAfterDat
+    ReadData
+    WriteData
+    ReadAckAfterData
+    DrainAckAfterData
+    WriteEnd
+    ReadAckAfterEnd
+    DrainAckAfterEnd
+}
+
+priv struct VersionFieldState {
+    pub cmd: str
+    pub len: u32
+    pub dat_timeout_ms: u32
+    pub data: Vec<u8>
+    pub raw: Vec<u8>
+    pub sync: SyncState
+    pub phase: VersionFieldPhase
+}
+
+priv enum FieldProgress {
+    Action(Action)
+    Done(u32)
+    Failed(str)
+}
+
+priv fn version_field_start(move proto: ProtocolState, cmd: str, len: u32, dat_timeout_ms: u32) -> (VersionFieldState, Action) {
+    let (sync, action) = sync_start(proto, 500u32)
+    (VersionFieldState {
+        cmd: cmd.clone(),
+        len: len,
+        dat_timeout_ms: dat_timeout_ms,
+        data: vec_of([]),
+        raw: vec_of([]),
+        sync: sync,
+        phase: VersionFieldPhase.Syncing,
+    }, action)
+}
+
+priv fn version_field_resume(move st: VersionFieldState, move proto: ProtocolState, move result: Result<Vec<u8>, str>) -> (VersionFieldState, ProtocolState, FieldProgress) {
+    let s = st
+    let p = proto
+    let phase = s.phase
+    match phase {
+        VersionFieldPhase.Syncing => {
+            let sync = s.sync
+            let (sync2, p2, prog) = sync_resume(move sync, p, result)
+            s.sync = sync2
+            p = p2
+            match prog {
+                Progress.Action(action) => {
+                    s.phase = VersionFieldPhase.Syncing
+                    (s, p, FieldProgress.Action(action))
+                },
+                Progress.Done => {
+                    s.phase = VersionFieldPhase.WriteCmd
+                    (s, p, FieldProgress.Action(Action.Write { bytes: std.bytes.of_str(s.cmd) }))
+                },
+                Progress.Failed(msg) => {
+                    p.in_session = false
+                    s.phase = VersionFieldPhase.WriteCmd
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.WriteCmd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = VersionFieldPhase.ReadDatToken
+                    (s, p, FieldProgress.Action(Action.ReadExact { len: 3u32, timeout_ms: s.dat_timeout_ms }))
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.ReadDatToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == CMD_DATA {
+                        s.phase = VersionFieldPhase.WriteAckAfterDat
+                        (s, p, FieldProgress.Action(Action.Write { bytes: ack_bytes() }))
+                    } else {
+                        s.raw = bytes
+                        s.phase = VersionFieldPhase.DrainDatToken
+                        (s, p, FieldProgress.Action(Action.Drain))
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.DrainDatToken => {
+            let rest = match result {
+                .Ok(bytes) => bytes,
+                .Err(_) => vec_of([]),
+            }
+            let msg = expected_token_message(CMD_DATA, s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            (s, p, FieldProgress.Failed(msg))
+        },
+        VersionFieldPhase.WriteAckAfterDat => {
+            match result {
+                .Ok(_) => {
+                    s.phase = VersionFieldPhase.ReadData
+                    (s, p, FieldProgress.Action(Action.ReadExact { len: s.len, timeout_ms: 500u32 }))
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.ReadData => {
+            match result {
+                .Ok(bytes) => {
+                    let send = bytes.clone()
+                    s.data = bytes
+                    s.phase = VersionFieldPhase.WriteData
+                    (s, p, FieldProgress.Action(Action.Write { bytes: send }))
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.WriteData => {
+            match result {
+                .Ok(_) => {
+                    s.phase = VersionFieldPhase.ReadAckAfterData
+                    (s, p, FieldProgress.Action(Action.ReadExact { len: 1u32, timeout_ms: 500u32 }))
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.ReadAckAfterData => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        s.phase = VersionFieldPhase.WriteEnd
+                        (s, p, FieldProgress.Action(Action.Write { bytes: vec_of(b"END") }))
+                    } else {
+                        s.raw = bytes
+                        s.phase = VersionFieldPhase.DrainAckAfterData
+                        (s, p, FieldProgress.Action(Action.Drain))
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.DrainAckAfterData => {
+            let rest = match result {
+                .Ok(bytes) => bytes,
+                .Err(_) => vec_of([]),
+            }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            (s, p, FieldProgress.Failed(msg))
+        },
+        VersionFieldPhase.WriteEnd => {
+            match result {
+                .Ok(_) => {
+                    s.phase = VersionFieldPhase.ReadAckAfterEnd
+                    (s, p, FieldProgress.Action(Action.ReadExact { len: 1u32, timeout_ms: 500u32 }))
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.ReadAckAfterEnd => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        p.in_session = false
+                        let value = if s.len == 4u32 {
+                            u32_le_value(s.data.view_of())
+                        } else {
+                            u16_le_value(s.data.view_of())
+                        }
+                        (s, p, FieldProgress.Done(value))
+                    } else {
+                        s.raw = bytes
+                        s.phase = VersionFieldPhase.DrainAckAfterEnd
+                        (s, p, FieldProgress.Action(Action.Drain))
+                    }
+                },
+                .Err(msg) => {
+                    p.in_session = false
+                    (s, p, FieldProgress.Failed(msg))
+                },
+            }
+        },
+        VersionFieldPhase.DrainAckAfterEnd => {
+            let rest = match result {
+                .Ok(bytes) => bytes,
+                .Err(_) => vec_of([]),
+            }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            p.in_session = false
+            (s, p, FieldProgress.Failed(msg))
+        },
+    }
+}

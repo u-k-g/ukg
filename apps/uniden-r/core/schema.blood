@@ -1,0 +1,145 @@
+namespace uniden
+
+/// Settings-tab IDs and labels, in the order shown by the app.
+pub struct TabInfo {
+    pub id: str
+    pub label: str
+}
+
+/// Speed or distance setting whose options change with the detector's speed unit.
+@derive(Copy, Eq, Show)
+pub enum Unit {
+    Speed
+    Distance
+}
+
+/// One choice list: parallel values and labels, in display order.
+pub struct Options {
+    pub values: Vec<i32>
+    pub labels: Vec<str>
+}
+
+/// One explicit value mapping for a bit field (source value -> stored bits).
+pub struct FieldMap {
+    pub from: i32
+    pub to: i32
+}
+
+/// A bit field inside one NV byte. An empty map means the bits store the value itself.
+pub struct Field {
+    pub byte: u32
+    pub shift: u32
+    pub width: u32
+    pub map: Vec<FieldMap>
+}
+
+/// One user setting.
+pub struct Setting {
+    pub name: str
+    pub tab: str
+    pub description: str
+    pub options: Options
+    pub unit: Option<Unit>
+    pub metric_options: Option<Options>
+    pub fields: Vec<Field>
+    /// Value is offset plus the fields' bits concatenated, first field lowest.
+    pub offset: Option<i32>
+    /// K block filter mode: levels 8..23 store mode bits 0 and raw strength via Schema.k_level_raw.
+    pub k_level: bool
+}
+
+/// K block level (8, 9, ...) to raw strength: [City, any other Detection Mode].
+pub struct KLevelRaw {
+    pub city: Vec<i32>
+    pub other: Vec<i32>
+}
+
+/// A generated firmware settings layout and its NV block size.
+pub struct Schema {
+    pub name: str
+    /// Lowest UI firmware version (x100) this layout applies to.
+    pub version: i32
+    pub nv_len: u64
+    pub k_level_raw: Option<KLevelRaw>
+    pub settings: Vec<Setting>
+}
+
+/// Model row from Uniden R Series Tool v2.27. schema_name is the latest firmware layout.
+pub struct ModelMeta {
+    pub id: u32
+    pub name: str
+    /// Download slug on uniden.info, empty for regional variants.
+    pub fw_slug: str
+    pub bt: bool
+    pub wifi: bool
+    pub old_gps_db_key: u32
+    pub schema_name: Option<str>
+}
+
+/// The layout for a detector, or why it has none.
+pub enum SchemaMatch {
+    Ok(Schema)
+    OldFirmware(Schema)
+    UnknownModel
+}
+
+/// One prescribed setting value in a preset.
+pub struct PresetValue {
+    pub name: str
+    pub value: i32
+}
+
+/// A named set of setting values for schemas whose name starts with schema_prefix.
+pub struct SettingsPreset {
+    pub id: str
+    pub label: str
+    pub description: str
+    pub schema_prefix: str
+    pub values: Vec<PresetValue>
+}
+
+/// Minimum K block level whose raw strength is stored in the spare K block bits.
+pub const K_LEVEL_MIN: i32 = 8
+
+priv fn range_options(from: i32, to: i32) -> Options {
+    let values: Vec<i32> = []
+    let labels: Vec<str> = []
+    if from <= to {
+        let v = from
+        while v <= to {
+            values.push(v)
+            let s = ""
+            std.text.push_i64(mut s, v.to_i64())
+            labels.push(s)
+            v += 1
+        }
+    }
+    Options { values: values, labels: labels }
+}
+
+/// Frequency option list: every MHz from..to inclusive, labelled with its number.
+pub fn Options.range(from: i32, to: i32) -> Options {
+    range_options(from, to)
+}
+
+/// Frequency setting: options are every MHz from..to, stored as an offset from from.
+pub fn Setting.frequency(
+    name: str,
+    tab: str,
+    from: i32,
+    to: i32,
+    fields: [Field],
+    description: str,
+) -> Setting {
+    Setting {
+        name: name.clone(),
+        tab: tab.clone(),
+        description: description.clone(),
+        options: range_options(from, to),
+        unit: .None,
+        metric_options: .None,
+        fields: fields.to_vec(),
+        offset: .Some(from),
+        k_level: false,
+    }
+}

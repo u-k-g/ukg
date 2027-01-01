@@ -1,0 +1,305 @@
+/// Cloudflare Worker for the Uniden R-series firmware lookup and download API.
+namespace uniden.worker
+
+priv const USER_AGENT: str = "Uniden-R-Series-WebTool/1.0"
+priv const LATEST_PATH: str = "/api/uniden/latest"
+priv const FILE_PREFIX: str = "/api/uniden/file/"
+priv const PHASE_IDLE: u32 = 0u32
+priv const PHASE_LATEST: u32 = 1u32
+priv const PHASE_FILE: u32 = 2u32
+// The JavaScript host buffers Call.Fetch responses in memory. 4 MiB covers the
+// Uniden HTML listing; 16 MiB covers the release ZIPs (currently about 5 MiB)
+// with room to grow, while staying well inside the Worker memory limit.
+priv const MAX_HTML_BYTES: u32 = 4_194_304u32
+priv const MAX_FILE_BYTES: u32 = 16_777_216u32
+
+priv struct WorkerState {
+    phase: u32
+    model: str
+    filename: str
+}
+
+priv fn idle_state() -> WorkerState {
+    WorkerState { phase: PHASE_IDLE, model: "", filename: "" }
+}
+
+priv fn allowed_model(model: str) -> bool {
+    model == "R1" || model == "R3" || model == "R4" || model == "R4W"
+        || model == "R7" || model == "R8" || model == "R8W"
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else { .None }
+}
+
+/// application/x-www-form-urlencoded decoding: '+' is space, valid %XX is a byte,
+/// malformed escapes stay literal, and invalid UTF-8 becomes U+FFFD (like URLSearchParams).
+priv fn decode_component(src: str) -> str {
+    let bytes = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == 43u8 {
+            bytes.push(32u8)
+            i += 1u64
+        } else if b == 37u8 && i + 2u64 < src.len() {
+            let hi = hex_digit(src.byte(i + 1u64))
+            let lo = hex_digit(src.byte(i + 2u64))
+            let value: Option<u8> = match (hi, lo) {
+                (.Some(h), .Some(l)) => .Some(h * 16u8 + l),
+                _ => .None,
+            }
+            match value {
+                .Some(v) => {
+                    bytes.push(v)
+                    i += 3u64
+                }
+                .None => {
+                    bytes.push(b)
+                    i += 1u64
+                }
+            }
+        } else {
+            bytes.push(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// First value of a query parameter, decoded like URLSearchParams.get.
+priv fn query_param(query: str, name: str) -> Option<str> {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= query.len() {
+        let at_end = i == query.len()
+        if at_end || query.byte(i) == 38u8 {
+            let seg_end = i
+            let eq: u64 = seg_end
+            let j = start
+            while j < seg_end {
+                if query.byte(j) == 61u8 {
+                    eq = j
+                    break
+                }
+                j += 1u64
+            }
+            let key_end = if eq < seg_end { eq } else { seg_end }
+            let key = decode_component(query[start..key_end])
+            if key == name {
+                let value = if eq < seg_end {
+                    decode_component(query[(eq + 1u64)..seg_end])
+                } else {
+                    ""
+                }
+                return .Some(value)
+            }
+            if at_end { break }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Validates FILE_RE and returns its YYYYMMDD capture group when it matches.
+priv fn filename_date(filename: str) -> Option<str> {
+    let slugs: [str; 7] = ["R1", "R3", "R4", "R4W", "R7", "R8", "R8W"]
+    for slug in slugs {
+        if filename.len() == slug.len() + 13u64 && std.text.starts_with(filename, slug) {
+            if filename.byte(slug.len()) == 95u8 {
+                let ok = true
+                let k: u64 = 0u64
+                while k < 8u64 {
+                    let b = filename.byte(slug.len() + 1u64 + k)
+                    if b < 48u8 || b > 57u8 { ok = false }
+                    k += 1u64
+                }
+                let zip_at = slug.len() + 9u64
+                if ok
+                    && filename.byte(zip_at) == 46u8
+                    && filename.byte(zip_at + 1u64) == 122u8
+                    && filename.byte(zip_at + 2u64) == 105u8
+                    && filename.byte(zip_at + 3u64) == 112u8
+                {
+                    let date_start = slug.len() + 1u64
+                    return .Some(filename[date_start..date_start + 8u64].clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn hex_lower_byte(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+/// Escapes a string for a JSON string literal the way JSON.stringify does.
+priv fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 || b == 92u8 || b < 32u8 {
+            out.push_str(s[start..i])
+            if b == 34u8 { out.push_str("\\\"") }
+            else if b == 92u8 { out.push_str("\\\\") }
+            else if b == 8u8 { out.push_str("\\b") }
+            else if b == 9u8 { out.push_str("\\t") }
+            else if b == 10u8 { out.push_str("\\n") }
+            else if b == 12u8 { out.push_str("\\f") }
+            else if b == 13u8 { out.push_str("\\r") }
+            else {
+                out.push_str("\\u00")
+                out.push_byte(hex_lower_byte(b / 16u8))
+                out.push_byte(hex_lower_byte(b % 16u8))
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < s.len() { out.push_str(s[start..s.len()]) }
+    out.into_str_lossy()
+}
+
+priv fn json_error_body(message: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(message.len() + 16u64)
+    out.push_str("{\"error\":\"")
+    out.push_str(json_escape(message))
+    out.push_str("\"}")
+    out.into_str_lossy()
+}
+
+priv fn latest_success_body(model: str, filename: str, date: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"model\":\"")
+    out.push_str(model)
+    out.push_str("\",\"filename\":\"")
+    out.push_str(filename)
+    out.push_str("\",\"date\":\"")
+    out.push_str(date)
+    out.push_str("\",\"downloadUrl\":\"/api/uniden/file/")
+    out.push_str(filename)
+    out.push_str("\"}")
+    out.into_str_lossy()
+}
+
+priv fn json_reply(status: u16, body: str) -> web.worker.Reply {
+    let r = web.worker.Reply.json(status, body)
+    web.worker.Reply.with_header(move r, "cache-control", "no-store")
+}
+
+priv fn error_step(status: u16, message: str) -> web.worker.Step {
+    web.worker.Step.reply(json_reply(status, json_error_body(message)))
+}
+
+/// First 12 UTF-16 code units of the lossy-decoded UTF-8 tail, matching JS String.slice.
+priv fn take_12_chars(body: [u8], start: u64) -> str {
+    let tail = std.text.from_utf8_lossy(body[start..body.len()])
+    let out = std.bytes.Bytes.with_capacity(16u64)
+    let units: u64 = 0u64
+    for c: u32 in tail.chars() {
+        let width: u64 = if c > 65535u32 { 2u64 } else { 1u64 }
+        if units + width > 12u64 { break }
+        let _ = out.push_scalar(c)
+        units += width
+    }
+    out.into_str_lossy()
+}
+
+priv fn fetch_options(url: str, max_bytes: u32) -> web.worker.Call {
+    .Fetch(web.worker.FetchOptions {
+        method: "GET",
+        url: url.clone(),
+        headers: [web.worker.Header.new("user-agent", USER_AGENT)],
+        body: [],
+        timeout_ms: 0u32,
+        max_bytes,
+        cache_ttl_s: 0u32,
+    })
+}
+
+priv fn on_fetch(move ev: web.worker.FetchEvent) -> (WorkerState, web.worker.Step) {
+    if ev.method == "GET" {
+        if ev.path == LATEST_PATH {
+            let model = std.text.upper(query_param(ev.query, "model") ?? "")
+            if !allowed_model(model) {
+                return (idle_state(), error_step(400u16, "Unsupported model slug: ${model}"))
+            }
+            let url = "https://www.uniden.info/download/index.cfm?s=${model}"
+            let state = WorkerState { phase: PHASE_LATEST, model: model.clone(), filename: "" }
+            return (state, web.worker.Step.call(fetch_options(url, MAX_HTML_BYTES)))
+        }
+        if std.text.starts_with(ev.path, FILE_PREFIX) {
+            let filename = ev.path[FILE_PREFIX.len()..].clone()
+            if filename_date(filename).is_none() {
+                return (idle_state(), error_step(400u16, "Invalid firmware filename"))
+            }
+            let url = "https://www.uniden.info/download/files/${filename}"
+            let state = WorkerState { phase: PHASE_FILE, model: "", filename: filename.clone() }
+            return (state, web.worker.Step.call(fetch_options(url, MAX_FILE_BYTES)))
+        }
+    }
+    let asset: web.worker.Reply = .Asset {
+        path_override: "",
+        headers: [],
+        cache_immutable_if_v: false,
+        noindex: false,
+    }
+    (idle_state(), web.worker.Step.reply(asset))
+}
+
+priv fn on_resume(mut st: WorkerState, move outcome: web.worker.Outcome) -> web.worker.Step {
+    match outcome {
+        .Fetch(res) => {
+            if st.phase == PHASE_LATEST {
+                if res.status < 200u16 || res.status > 299u16 {
+                    return error_step(502u16, "Uniden returned HTTP ${res.status}")
+                }
+                let html = res.body
+                let marker = "./files/${st.model}_"
+                let idx = std.bytes.find(html, 0u64, html.len(), marker)
+                if idx == html.len() {
+                    return error_step(404u16, "No release zip found for ${st.model}")
+                }
+                let suffix = take_12_chars(html, idx + marker.len())
+                let filename = "${st.model}_${suffix}"
+                match filename_date(filename) {
+                    .None => error_step(502u16, "Unexpected filename format: ${filename}"),
+                    .Some(date) => web.worker.Step.reply(json_reply(
+                        200u16,
+                        latest_success_body(st.model, filename, date),
+                    )),
+                }
+            } else if st.phase == PHASE_FILE {
+                if res.status < 200u16 || res.status > 299u16
+                    || res.status == 204u16 || res.status == 205u16
+                {
+                    return error_step(502u16, "Uniden download failed (HTTP ${res.status})")
+                }
+                let disposition = "attachment; filename=\"${st.filename}\""
+                let hs: Vec<web.worker.Header> = [
+                    web.worker.Header.new("content-type", "application/zip"),
+                    web.worker.Header.new("content-disposition", disposition),
+                    web.worker.Header.new("cache-control", "public, max-age=3600"),
+                ]
+                let reply: web.worker.Reply = .Http { status: 200u16, headers: hs, body: res.body }
+                web.worker.Step.reply(reply)
+            } else {
+                error_step(500u16, "Unexpected worker state")
+            }
+        }
+        _ => error_step(500u16, "Unexpected worker outcome"),
+    }
+}
+
+@export("bw_worker_call")
+pub fn bw_worker_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    let worker = web.worker.Handler.new(on_fetch, on_resume)
+    web.worker.dispatch(worker, op, h, arg, input, mut out)
+}

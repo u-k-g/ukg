@@ -1,0 +1,1244 @@
+namespace uniden.protocol
+
+// ---------------------------------------------------------------------------
+// Flash dispatch and payload slicing
+// ---------------------------------------------------------------------------
+
+priv fn payload_slice(full_bin: [u8], offset: u32, length: u32) -> Vec<u8> {
+    let total = full_bin.len()
+    let start_raw = offset.to_u64()
+    let start = if start_raw < total { start_raw } else { total }
+    let end_raw = start_raw + length.to_u64()
+    let end = if end_raw < total { end_raw } else { total }
+    if end <= start {
+        vec_of([])
+    } else {
+        std.slice.to_vec(full_bin[start..end])
+    }
+}
+
+priv fn progress_percent(current: u32, total: u32) -> u32 {
+    if total == 0u32 {
+        return 0u32
+    }
+    let num = current.to_u64() * 200u64 + total.to_u64()
+    let den = total.to_u64() * 2u64
+    (num / den).to_u32()
+}
+
+priv fn progress_effect(stage: str, current: u32, total: u32) -> Effect {
+    Effect.FlashProgress(FlashProgress {
+        stage: stage.clone(),
+        current_block: current,
+        total_blocks: total,
+        percent: progress_percent(current, total),
+    })
+}
+
+pub fn start_flash_firmware_block(
+    protocol: ProtocolState,
+    full_bin: [u8],
+    block: uniden.fw.FirmwareBlock,
+    device: DeviceInfo,
+) -> Step {
+    let payload = payload_slice(full_bin, block.offset, block.length)
+    let kind = block.kind
+    if kind == uniden.fw.KIND_SOUND_LEGACY
+        || kind == uniden.fw.KIND_ST_SOUND
+        || kind == uniden.fw.KIND_SU_SOUND
+    {
+        return start_sound_db(protocol, move payload, block.label)
+    }
+    if kind == uniden.fw.KIND_GPSDB_LEGACY || kind == uniden.fw.KIND_GPSDB_AES {
+        let is_aes = kind == uniden.fw.KIND_GPSDB_AES
+        return start_gps_db(
+            protocol,
+            move payload,
+            is_aes,
+            block.extra & 0xffffu32,
+            block.version,
+            device.old_gps_db_key,
+            block.label,
+        )
+    }
+    let target = McuTarget.Ui
+    if kind == uniden.fw.KIND_UI_LEGACY
+        || kind == uniden.fw.KIND_ST_UI
+        || kind == uniden.fw.KIND_N2_UI
+    {
+        target = McuTarget.Ui
+    } else if kind == uniden.fw.KIND_DSP_LEGACY
+        || kind == uniden.fw.KIND_ST_DSP
+        || kind == uniden.fw.KIND_N2_DSP
+        || kind == uniden.fw.KIND_N3_DSP
+    {
+        target = McuTarget.Dsp
+    } else if kind == uniden.fw.KIND_GPS_LEGACY
+        || kind == uniden.fw.KIND_ST_GPS
+        || kind == uniden.fw.KIND_N2_GPS
+        || kind == uniden.fw.KIND_N3_GPS
+    {
+        target = McuTarget.Gps
+    } else if kind == uniden.fw.KIND_BLE {
+        target = McuTarget.Ble
+    } else {
+        return failed(protocol, with_prefix("Unsupported firmware block kind: ", block.label), no_effects())
+    }
+    start_mcu(protocol, target, move payload, block.label)
+}
+
+// ---------------------------------------------------------------------------
+// MCU block flashing (UI / DSP / GPS / BLE)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum McuTarget {
+    Ui
+    Dsp
+    Gps
+    Ble
+}
+
+@derive(Copy, Eq, Show)
+priv enum McuPhase {
+    Syncing
+    WriteSetup
+    WriteHdr
+    ReadHdrEcho
+    WriteAckHdr
+    WriteClr
+    ReadAckClr
+    DrainAckClr
+    WriteAckClr
+    ReadAckReady
+    DrainAckReady
+    WriteIndex
+    ReadAckIndex
+    DrainAckIndex
+    WriteChunk
+    ReadAckChunk
+    DrainAckChunk
+    WriteEnd
+    ReadAckEnd
+    DrainAckEnd
+    SleepFinal
+}
+
+priv struct McuState {
+    pub protocol: ProtocolState
+    pub stage: str
+    pub target: McuTarget
+    pub payload: Vec<u8>
+    pub block_size: u32
+    pub total_blocks: u32
+    pub index: u32
+    pub retry: u32
+    pub setup: Vec<Vec<u8>>
+    pub setup_index: u32
+    pub header: Vec<u8>
+    pub idx: Vec<u8>
+    pub chunk: Vec<u8>
+    pub raw: Vec<u8>
+    pub sync: SyncState
+    pub phase: McuPhase
+}
+
+priv fn setup_command(cmd: [u8]) -> Vec<u8> {
+    vec_of(cmd)
+}
+
+priv fn start_mcu(protocol: ProtocolState, target: McuTarget, move payload: Vec<u8>, stage: str) -> Step {
+    let block_size = if target == McuTarget.Ble { 1024u32 } else { 512u32 }
+    let bs = block_size.to_u64()
+    let plen = payload.len()
+    let total_blocks = ((plen + bs - 1u64) / bs).to_u32()
+    let hdr = Vec.with_capacity<u8>(4u64)
+    hdr.push_byte(0u8)
+    hdr.push_byte(0u8)
+    hdr.push_byte((total_blocks & 0xffu32).to_u8())
+    hdr.push_byte(((total_blocks >> 8u32) & 0xffu32).to_u8())
+    let setup = Vec.with_capacity<Vec<u8>>(2u64)
+    match target {
+        McuTarget.Ui => setup.push(setup_command(b"UWS")),
+        McuTarget.Dsp => setup.push(setup_command(b"DSW")),
+        McuTarget.Gps => {
+            setup.push(setup_command(b"FSW"))
+            setup.push(setup_command(b"DSW"))
+        },
+        McuTarget.Ble => setup.push(setup_command(b"LEW")),
+    }
+    let (sync, action) = sync_start(protocol, 500u32)
+    let st = McuState {
+        protocol: protocol,
+        stage: stage.clone(),
+        target: target,
+        payload: payload,
+        block_size: block_size,
+        total_blocks: total_blocks,
+        index: 0u32,
+        retry: 0u32,
+        setup: setup,
+        setup_index: 0u32,
+        header: hdr,
+        idx: vec_of([]),
+        chunk: vec_of([]),
+        raw: vec_of([]),
+        sync: sync,
+        phase: McuPhase.Syncing,
+    }
+    running(OpKind.Mcu(st), protocol, action, no_effects())
+}
+
+priv fn mcu_prepare_block(move st: McuState) -> (McuState, Action) {
+    let s = st
+    let bs = s.block_size.to_u64()
+    let start = s.index.to_u64() * bs
+    let end_candidate = start + bs
+    let plen = s.payload.len()
+    let end = if end_candidate < plen { end_candidate } else { plen }
+    let chunk = Vec.with_capacity<u8>(bs + 1u64)
+    if start < plen {
+        chunk.push_bytes(s.payload.view_of()[start..end])
+    }
+    while chunk.len() < bs {
+        chunk.push_byte(0xffu8)
+    }
+    let cs = uniden.fw.xor_checksum(chunk.view_of()[0..bs])
+    chunk.push_byte(cs)
+    s.chunk = chunk
+    s.idx = vec_of([(s.index & 0xffu32).to_u8(), ((s.index >> 8u32) & 0xffu32).to_u8()])
+    s.phase = McuPhase.WriteIndex
+    let action = Action.Write { bytes: s.idx.clone() }
+    (s, action)
+}
+
+priv fn mcu_block_failure(move st: McuState, p: ProtocolState) -> Step {
+    let s = st
+    if s.retry >= 3u32 {
+        let msg = ""
+        msg.push(s.stage.clone())
+        msg.push(" failed on block ")
+        std.text.push_u64(mut msg, s.index.to_u64())
+        msg.push("/")
+        std.text.push_u64(mut msg, s.total_blocks.to_u64())
+        return failed(p, msg, no_effects())
+    }
+    s.retry += 1u32
+    s.phase = McuPhase.WriteIndex
+    let action = Action.Write { bytes: s.idx.clone() }
+    running(OpKind.Mcu(s), p, action, no_effects())
+}
+
+priv fn mcu_enter_blocks(move s: McuState, p: ProtocolState, move fx: Vec<Effect>) -> Step {
+    if s.total_blocks == 0u32 {
+        s.phase = McuPhase.WriteEnd
+        s.protocol = p
+        return running(OpKind.Mcu(s), p, Action.Write { bytes: vec_of(b"END") }, fx)
+    }
+    s.index = 0u32
+    s.retry = 0u32
+    let (ns, action) = mcu_prepare_block(move s)
+    running(OpKind.Mcu(ns), p, action, fx)
+}
+
+priv fn resume_mcu(move st: McuState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        McuPhase.Syncing => {
+            let sync = s.sync
+            let (sync2, p2, prog) = sync_resume(move sync, p, result)
+            s.sync = sync2
+            p = p2
+            match prog {
+                Progress.Action(action) => {
+                    s.protocol = p
+                    s.phase = McuPhase.Syncing
+                    running(OpKind.Mcu(s), p, action, no_effects())
+                },
+                Progress.Done => {
+                    s.protocol = p
+                    s.setup_index = 0u32
+                    s.phase = McuPhase.WriteSetup
+                    let action = Action.Write { bytes: s.setup[0].clone() }
+                    running(OpKind.Mcu(s), p, action, no_effects())
+                },
+                Progress.Failed(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.WriteSetup => {
+            match result {
+                .Ok(_) => {
+                    let next = s.setup_index + 1u32
+                    if next.to_u64() < s.setup.len() {
+                        s.setup_index = next
+                        s.protocol = p
+                        s.phase = McuPhase.WriteSetup
+                        let action = Action.Write { bytes: s.setup[next.to_u64()].clone() }
+                        running(OpKind.Mcu(s), p, action, no_effects())
+                    } else {
+                        s.protocol = p
+                        s.phase = McuPhase.WriteHdr
+                        let action = Action.Write { bytes: s.header.clone() }
+                        running(OpKind.Mcu(s), p, action, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.WriteHdr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadHdrEcho
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 4u32, timeout_ms: 1500u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.ReadHdrEcho => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes_equal(s.header.view_of(), bytes.view_of()) {
+                        s.protocol = p
+                        s.phase = McuPhase.WriteAckHdr
+                        running(OpKind.Mcu(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        failed(p, with_prefix(s.stage, " block count echo mismatch"), no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.WriteAckHdr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    if s.target == McuTarget.Ble {
+                        s.phase = McuPhase.WriteClr
+                        running(OpKind.Mcu(s), p, Action.Write { bytes: vec_of(b"CLR") }, no_effects())
+                    } else {
+                        s.phase = McuPhase.ReadAckReady
+                        running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 5000u32 }, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.WriteClr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadAckClr
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 15000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.ReadAckClr => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        s.protocol = p
+                        s.phase = McuPhase.WriteAckClr
+                        running(OpKind.Mcu(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = McuPhase.DrainAckClr
+                        running(OpKind.Mcu(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.DrainAckClr => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        McuPhase.WriteAckClr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadAckReady
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 5000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.ReadAckReady => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        mcu_enter_blocks(move s, p, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = McuPhase.DrainAckReady
+                        running(OpKind.Mcu(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.DrainAckReady => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        McuPhase.WriteIndex => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadAckIndex
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(_) => mcu_block_failure(s, p),
+            }
+        },
+        McuPhase.ReadAckIndex => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        s.protocol = p
+                        s.phase = McuPhase.WriteChunk
+                        let action = Action.Write { bytes: s.chunk.clone() }
+                        running(OpKind.Mcu(s), p, action, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = McuPhase.DrainAckIndex
+                        running(OpKind.Mcu(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(_) => mcu_block_failure(s, p),
+            }
+        },
+        McuPhase.DrainAckIndex => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            mcu_block_failure(s, p)
+        },
+        McuPhase.WriteChunk => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadAckChunk
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(_) => mcu_block_failure(s, p),
+            }
+        },
+        McuPhase.ReadAckChunk => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        let current = s.index + 1u32
+                        let fx = no_effects()
+                        if s.index % 4u32 == 0u32 || current == s.total_blocks {
+                            fx.push(progress_effect(s.stage, current, s.total_blocks))
+                        }
+                        if current < s.total_blocks {
+                            s.index = current
+                            s.retry = 0u32
+                            let (ns, action) = mcu_prepare_block(move s)
+                            running(OpKind.Mcu(ns), p, action, fx)
+                        } else {
+                            s.protocol = p
+                            s.phase = McuPhase.WriteEnd
+                            running(OpKind.Mcu(s), p, Action.Write { bytes: vec_of(b"END") }, fx)
+                        }
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = McuPhase.DrainAckChunk
+                        running(OpKind.Mcu(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(_) => mcu_block_failure(s, p),
+            }
+        },
+        McuPhase.DrainAckChunk => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            mcu_block_failure(s, p)
+        },
+        McuPhase.WriteEnd => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = McuPhase.ReadAckEnd
+                    running(OpKind.Mcu(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.ReadAckEnd => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        p.in_session = false
+                        s.protocol = p
+                        s.phase = McuPhase.SleepFinal
+                        running(OpKind.Mcu(s), p, Action.Sleep { ms: 500u32 }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = McuPhase.DrainAckEnd
+                        running(OpKind.Mcu(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        McuPhase.DrainAckEnd => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        McuPhase.SleepFinal => {
+            match result {
+                .Ok(_) => finished(p, OpResult.FlashBlock, no_effects()),
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sound DB flashing (oldModelDecode key 0xE1, 1024-byte blocks)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum SoundPhase {
+    Beacon(BeaconState)
+    WriteVwu
+    ReadSynToken
+    DrainSynToken
+    WriteSyn
+    ReadRdyToken
+    DrainRdyToken
+    WriteCount
+    ReadCountEcho
+    WriteAckAfterEcho
+    ReadAckReady
+    DrainAckReady
+    WritePacket
+    ReadAckBlock
+    DrainAckBlock
+    WriteEnd
+    ReadAckEnd
+    DrainAckEnd
+}
+
+priv struct SoundState {
+    pub protocol: ProtocolState
+    pub stage: str
+    pub payload: Vec<u8>
+    pub total_blocks: u32
+    pub index: u32
+    pub packet: Vec<u8>
+    pub raw: Vec<u8>
+    pub phase: SoundPhase
+}
+
+priv fn start_sound_db(protocol: ProtocolState, move payload: Vec<u8>, stage: str) -> Step {
+    let total_blocks = (payload.len() / 1024u64).to_u32()
+    if !protocol.in_session && !protocol.is_usb_c {
+        let (b, action) = beacon_start(protocol, 2500u32)
+        let st = SoundState {
+            protocol: protocol,
+            stage: stage.clone(),
+            payload: payload,
+            total_blocks: total_blocks,
+            index: 0u32,
+            packet: vec_of([]),
+            raw: vec_of([]),
+            phase: SoundPhase.Beacon(b),
+        }
+        running(OpKind.Sound(st), protocol, action, no_effects())
+    } else {
+        let st = SoundState {
+            protocol: protocol,
+            stage: stage.clone(),
+            payload: payload,
+            total_blocks: total_blocks,
+            index: 0u32,
+            packet: vec_of([]),
+            raw: vec_of([]),
+            phase: SoundPhase.WriteVwu,
+        }
+        running(OpKind.Sound(st), protocol, Action.Write { bytes: vec_of(b"VWU") }, no_effects())
+    }
+}
+
+priv fn sound_prepare_packet(move st: SoundState) -> (SoundState, Action) {
+    let s = st
+    let start = s.index.to_u64() * 1024u64
+    let end = start + 1024u64
+    let slice = s.payload.view_of()[start..end]
+    let decoded = uniden.fw.old_model_decode(0xe1u8, slice)
+    let cs = uniden.fw.xor_checksum(decoded.view_of())
+    let pkt = Vec.with_capacity<u8>(1025u64)
+    pkt.push_bytes(decoded.view_of())
+    pkt.push_byte(cs)
+    s.packet = pkt
+    s.phase = SoundPhase.WritePacket
+    let action = Action.Write { bytes: s.packet.clone() }
+    (s, action)
+}
+
+priv fn sound_enter_blocks(move s: SoundState, p: ProtocolState) -> Step {
+    if s.total_blocks == 0u32 {
+        s.phase = SoundPhase.WriteEnd
+        s.protocol = p
+        return running(OpKind.Sound(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+    }
+    s.index = 0u32
+    let (ns, action) = sound_prepare_packet(move s)
+    running(OpKind.Sound(ns), p, action, no_effects())
+}
+
+priv fn resume_sound(move st: SoundState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        SoundPhase.Beacon(b) => {
+            let (b2, p2, prog) = beacon_resume(b, p, result)
+            match prog {
+                Progress.Action(action) => {
+                    s.phase = SoundPhase.Beacon(b2)
+                    s.protocol = p2
+                    running(OpKind.Sound(s), p2, action, no_effects())
+                },
+                Progress.Failed(msg) => failed(p2, msg, no_effects()),
+                Progress.Done => {
+                    p = p2
+                    p.in_session = true
+                    s.protocol = p
+                    s.phase = SoundPhase.WriteVwu
+                    running(OpKind.Sound(s), p, Action.Write { bytes: vec_of(b"VWU") }, no_effects())
+                },
+            }
+        },
+        SoundPhase.WriteVwu => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadSynToken
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 3u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadSynToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == "SYN" {
+                        s.protocol = p
+                        s.phase = SoundPhase.WriteSyn
+                        running(OpKind.Sound(s), p, Action.Write { bytes: vec_of(b"SYN") }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = SoundPhase.DrainSynToken
+                        running(OpKind.Sound(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.DrainSynToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message("SYN", s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        SoundPhase.WriteSyn => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadRdyToken
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 3u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadRdyToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == CMD_READY {
+                        let cnt = u16_le_vec(s.total_blocks)
+                        s.protocol = p
+                        s.phase = SoundPhase.WriteCount
+                        running(OpKind.Sound(s), p, Action.Write { bytes: cnt }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = SoundPhase.DrainRdyToken
+                        running(OpKind.Sound(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.DrainRdyToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message(CMD_READY, s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        SoundPhase.WriteCount => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadCountEcho
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 2u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadCountEcho => {
+            match result {
+                .Ok(bytes) => {
+                    let cnt = u16_le_vec(s.total_blocks)
+                    if bytes_equal(bytes.view_of(), cnt.view_of()) {
+                        s.protocol = p
+                        s.phase = SoundPhase.WriteAckAfterEcho
+                        running(OpKind.Sound(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        failed(p, "Sound DB count echo mismatch", no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.WriteAckAfterEcho => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadAckReady
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 1u32, timeout_ms: 10000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadAckReady => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        sound_enter_blocks(move s, p)
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = SoundPhase.DrainAckReady
+                        running(OpKind.Sound(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.DrainAckReady => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        SoundPhase.WritePacket => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadAckBlock
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadAckBlock => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        let current = s.index + 1u32
+                        let fx = no_effects()
+                        if s.index % 8u32 == 0u32 || current == s.total_blocks {
+                            fx.push(progress_effect(s.stage, current, s.total_blocks))
+                        }
+                        if current < s.total_blocks {
+                            s.index = current
+                            let (ns, action) = sound_prepare_packet(move s)
+                            running(OpKind.Sound(ns), p, action, fx)
+                        } else {
+                            s.protocol = p
+                            s.phase = SoundPhase.WriteEnd
+                            running(OpKind.Sound(s), p, Action.Write { bytes: vec_of(b"END") }, fx)
+                        }
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = SoundPhase.DrainAckBlock
+                        running(OpKind.Sound(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.DrainAckBlock => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        SoundPhase.WriteEnd => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = SoundPhase.ReadAckEnd
+                    running(OpKind.Sound(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.ReadAckEnd => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        p.in_session = false
+                        s.protocol = p
+                        finished(p, OpResult.FlashBlock, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = SoundPhase.DrainAckEnd
+                        running(OpKind.Sound(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        SoundPhase.DrainAckEnd => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPS DB flashing (legacy key decode / AES, 128-byte blocks, NDJSON-like framing)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum GpsDbPhase {
+    Beacon(BeaconState)
+    WriteDbw
+    ReadReadyToken
+    WritePoi
+    ReadPoiEcho
+    WriteAckAfterPoi
+    WriteVersion
+    ReadVersionEcho
+    WriteAckAfterVersion
+    WriteCount
+    ReadCountEcho
+    WriteAckAfterCount
+    WriteClr
+    ReadAckClr
+    DrainAckClr
+    WriteEndAfterClr
+    ReadRdyToken
+    DrainRdyToken
+    WritePacket
+    ReadAckBlock
+    DrainAckBlock
+    WriteEndFinal
+    ReadAckEnd
+    DrainAckEnd
+}
+
+priv struct GpsDbState {
+    pub protocol: ProtocolState
+    pub stage: str
+    pub payload: Vec<u8>
+    pub total_blocks: u32
+    pub index: u32
+    pub packet: Vec<u8>
+    pub raw: Vec<u8>
+    pub is_aes: bool
+    pub old_key: u32
+    pub poi_count: u32
+    pub version: u32
+    pub phase: GpsDbPhase
+}
+
+priv fn start_gps_db(
+    protocol: ProtocolState,
+    move payload: Vec<u8>,
+    is_aes: bool,
+    poi_count: u32,
+    version: u32,
+    old_key: u32,
+    stage: str,
+) -> Step {
+    let total_blocks = (payload.len() / 128u64).to_u32()
+    if !protocol.in_session && !protocol.is_usb_c {
+        let (b, action) = beacon_start(protocol, 2500u32)
+        let st = GpsDbState {
+            protocol: protocol,
+            stage: stage.clone(),
+            payload: payload,
+            total_blocks: total_blocks,
+            index: 0u32,
+            packet: vec_of([]),
+            raw: vec_of([]),
+            is_aes: is_aes,
+            old_key: old_key,
+            poi_count: poi_count,
+            version: version,
+            phase: GpsDbPhase.Beacon(b),
+        }
+        running(OpKind.GpsDb(st), protocol, action, no_effects())
+    } else {
+        let st = GpsDbState {
+            protocol: protocol,
+            stage: stage.clone(),
+            payload: payload,
+            total_blocks: total_blocks,
+            index: 0u32,
+            packet: vec_of([]),
+            raw: vec_of([]),
+            is_aes: is_aes,
+            old_key: old_key,
+            poi_count: poi_count,
+            version: version,
+            phase: GpsDbPhase.WriteDbw,
+        }
+        running(OpKind.GpsDb(st), protocol, Action.Write { bytes: vec_of(b"DBW") }, no_effects())
+    }
+}
+
+priv fn gps_prepare_packet(move st: GpsDbState) -> (GpsDbState, Action) {
+    let s = st
+    let start = s.index.to_u64() * 128u64
+    let end = start + 128u64
+    let slice = s.payload.view_of()[start..end]
+    let data = if s.is_aes || s.old_key == 0u32 {
+        std.slice.to_vec(slice)
+    } else {
+        uniden.fw.old_model_decode(s.old_key.to_u8(), slice)
+    }
+    let cs = uniden.fw.xor_checksum(data.view_of())
+    let pkt = Vec.with_capacity<u8>(129u64)
+    pkt.push_bytes(data.view_of())
+    pkt.push_byte(cs)
+    s.packet = pkt
+    s.phase = GpsDbPhase.WritePacket
+    let action = Action.Write { bytes: s.packet.clone() }
+    (s, action)
+}
+
+priv fn gps_enter_blocks(move s: GpsDbState, p: ProtocolState) -> Step {
+    if s.total_blocks == 0u32 {
+        s.phase = GpsDbPhase.WriteEndFinal
+        s.protocol = p
+        return running(OpKind.GpsDb(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+    }
+    s.index = 0u32
+    let (ns, action) = gps_prepare_packet(move s)
+    running(OpKind.GpsDb(ns), p, action, no_effects())
+}
+
+priv fn resume_gps_db(move st: GpsDbState, move result: Result<Vec<u8>, str>) -> Step {
+    let s = st
+    let p = s.protocol
+    let phase = s.phase
+    match phase {
+        GpsDbPhase.Beacon(b) => {
+            let (b2, p2, prog) = beacon_resume(b, p, result)
+            match prog {
+                Progress.Action(action) => {
+                    s.phase = GpsDbPhase.Beacon(b2)
+                    s.protocol = p2
+                    running(OpKind.GpsDb(s), p2, action, no_effects())
+                },
+                Progress.Failed(msg) => failed(p2, msg, no_effects()),
+                Progress.Done => {
+                    p = p2
+                    p.in_session = true
+                    s.protocol = p
+                    s.phase = GpsDbPhase.WriteDbw
+                    running(OpKind.GpsDb(s), p, Action.Write { bytes: vec_of(b"DBW") }, no_effects())
+                },
+            }
+        },
+        GpsDbPhase.WriteDbw => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadReadyToken
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 3u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadReadyToken => {
+            match result {
+                .Ok(bytes) => {
+                    let tok = std.text.from_utf8_lossy(bytes.view_of())
+                    if tok == CMD_READY || tok == CMD_READY_ALT {
+                        let buf = u16_le_vec(s.poi_count)
+                        s.protocol = p
+                        s.phase = GpsDbPhase.WritePoi
+                        running(OpKind.GpsDb(s), p, Action.Write { bytes: buf }, no_effects())
+                    } else {
+                        failed(p, with_prefix("Unexpected GPS DB ready token: ", tok), no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WritePoi => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadPoiEcho
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 2u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadPoiEcho => {
+            match result {
+                .Ok(bytes) => {
+                    let buf = u16_le_vec(s.poi_count)
+                    if bytes_equal(bytes.view_of(), buf.view_of()) {
+                        s.protocol = p
+                        s.phase = GpsDbPhase.WriteAckAfterPoi
+                        running(OpKind.GpsDb(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        failed(p, "GPS DB POI count echo mismatch", no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteAckAfterPoi => {
+            match result {
+                .Ok(_) => {
+                    let buf = u32_le_vec(s.version)
+                    s.protocol = p
+                    s.phase = GpsDbPhase.WriteVersion
+                    running(OpKind.GpsDb(s), p, Action.Write { bytes: buf }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteVersion => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadVersionEcho
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 4u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadVersionEcho => {
+            match result {
+                .Ok(bytes) => {
+                    let buf = u32_le_vec(s.version)
+                    if bytes_equal(bytes.view_of(), buf.view_of()) {
+                        s.protocol = p
+                        s.phase = GpsDbPhase.WriteAckAfterVersion
+                        running(OpKind.GpsDb(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        failed(p, "GPS DB version echo mismatch", no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteAckAfterVersion => {
+            match result {
+                .Ok(_) => {
+                    let buf = u16_le_vec(s.total_blocks)
+                    s.protocol = p
+                    s.phase = GpsDbPhase.WriteCount
+                    running(OpKind.GpsDb(s), p, Action.Write { bytes: buf }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteCount => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadCountEcho
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 2u32, timeout_ms: 1000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadCountEcho => {
+            match result {
+                .Ok(bytes) => {
+                    let buf = u16_le_vec(s.total_blocks)
+                    if bytes_equal(bytes.view_of(), buf.view_of()) {
+                        s.protocol = p
+                        s.phase = GpsDbPhase.WriteAckAfterCount
+                        running(OpKind.GpsDb(s), p, Action.Write { bytes: ack_bytes() }, no_effects())
+                    } else {
+                        failed(p, "GPS DB block count echo mismatch", no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteAckAfterCount => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.WriteClr
+                    running(OpKind.GpsDb(s), p, Action.Write { bytes: vec_of(b"CLR") }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.WriteClr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadAckClr
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 1u32, timeout_ms: 30000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadAckClr => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        s.protocol = p
+                        s.phase = GpsDbPhase.WriteEndAfterClr
+                        running(OpKind.GpsDb(s), p, Action.Write { bytes: vec_of(b"END") }, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = GpsDbPhase.DrainAckClr
+                        running(OpKind.GpsDb(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.DrainAckClr => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        GpsDbPhase.WriteEndAfterClr => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadRdyToken
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 3u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadRdyToken => {
+            match result {
+                .Ok(bytes) => {
+                    let text = std.text.from_utf8_lossy(bytes.view_of())
+                    if text == CMD_READY {
+                        gps_enter_blocks(move s, p)
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = GpsDbPhase.DrainRdyToken
+                        running(OpKind.GpsDb(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.DrainRdyToken => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_token_message(CMD_READY, s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        GpsDbPhase.WritePacket => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadAckBlock
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadAckBlock => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        let current = s.index + 1u32
+                        let fx = no_effects()
+                        if s.index % 32u32 == 0u32 || current == s.total_blocks {
+                            fx.push(progress_effect(s.stage, current, s.total_blocks))
+                        }
+                        if current < s.total_blocks {
+                            s.index = current
+                            let (ns, action) = gps_prepare_packet(move s)
+                            running(OpKind.GpsDb(ns), p, action, fx)
+                        } else {
+                            s.protocol = p
+                            s.phase = GpsDbPhase.WriteEndFinal
+                            running(OpKind.GpsDb(s), p, Action.Write { bytes: vec_of(b"END") }, fx)
+                        }
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = GpsDbPhase.DrainAckBlock
+                        running(OpKind.GpsDb(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.DrainAckBlock => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+        GpsDbPhase.WriteEndFinal => {
+            match result {
+                .Ok(_) => {
+                    s.protocol = p
+                    s.phase = GpsDbPhase.ReadAckEnd
+                    running(OpKind.GpsDb(s), p, Action.ReadExact { len: 1u32, timeout_ms: 2000u32 }, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.ReadAckEnd => {
+            match result {
+                .Ok(bytes) => {
+                    if bytes.len() > 0u64 && bytes[0] == ACK_BYTE {
+                        finished(p, OpResult.FlashBlock, no_effects())
+                    } else {
+                        s.raw = bytes
+                        s.protocol = p
+                        s.phase = GpsDbPhase.DrainAckEnd
+                        running(OpKind.GpsDb(s), p, Action.Drain, no_effects())
+                    }
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        GpsDbPhase.DrainAckEnd => {
+            let rest = match result { .Ok(b) => b, .Err(_) => vec_of([]) }
+            let msg = expected_ack_message(s.raw.view_of(), rest.view_of())
+            failed(p, msg, no_effects())
+        },
+    }
+}
