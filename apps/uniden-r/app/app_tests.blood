@@ -123,7 +123,7 @@ test "initial island renders the original structure" {
     assert html.contains("Firmware version comparison")
     assert html.contains("Plug in your Uniden R Series detector and click Connect.")
     assert html.contains("class=\"nav-tab active\"")
-    assert html.contains("Log (0)")
+    assert html.contains(">Log<")
     assert html.contains("Fetch Latest R7 [uniden.info]")
     assert html.contains("Connect your detector to auto-fetch the latest Uniden release, or open a local <code>.zip</code> / <code>.bin</code> file.")
     assert html.contains("ver-part pending")
