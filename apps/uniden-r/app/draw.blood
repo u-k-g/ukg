@@ -85,9 +85,7 @@ fn draw_topbar(s: State, mut v: web.View<Msg>) {
         }
         v.div(web.Attrs { class: "actions" }) { v =>
             v.el("div", web.Attrs { class: "split-btn" }) { v =>
-                v.on(web.POINTER_DOWN, web.Listen { stop: true }) { _ev =>
-                    if s.connect_menu_open { .Some(.CloseConnectMenu) } else { .None }
-                }
+                v.on(web.POINTER_DOWN, web.Listen { stop: true }) { _ev => .None }
                 let connected = s.connected_label is .Some(_)
                 let main_cls = if connected { "split-btn-main" } else { "primary split-btn-main" }
                 let toggle_cls = if connected { "split-btn-toggle" } else { "primary split-btn-toggle" }

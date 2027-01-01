@@ -29,9 +29,14 @@ test("registers globals and bridge methods", async () => {
 
 test("device.probe reports API availability", async () => {
   setNavigator({});
-  assert.deepEqual(await bridge.call("device.probe", new Uint8Array()), new Uint8Array([0, 0]));
-  setNavigator({ usb: {}, serial: {} });
-  assert.deepEqual(await bridge.call("device.probe", new Uint8Array()), new Uint8Array([1, 1]));
+  assert.deepEqual(
+    (await bridge.call("device.probe", new Uint8Array())).subarray(0, 2),
+    new Uint8Array([0, 0]),
+  );
+  setNavigator({ usb: {}, serial: {}, userAgent: "TestUA/1.0" });
+  const probe = await bridge.call("device.probe", new Uint8Array());
+  assert.deepEqual(probe.subarray(0, 2), new Uint8Array([1, 1]));
+  assert.equal(new TextDecoder().decode(probe.subarray(2)), "TestUA/1.0");
   setNavigator({});
 });
 

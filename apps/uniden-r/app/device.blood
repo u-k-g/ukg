@@ -37,6 +37,7 @@ pub fn ConnectMode.display_name(m: ConnectMode) -> str {
 pub struct ProbeInfo {
     pub has_web_usb: bool
     pub has_web_serial: bool
+    pub user_agent: str
 }
 
 @derive(Eq, Show)
@@ -99,9 +100,15 @@ pub fn decode_probe(data: [u8]) -> Result<ProbeInfo, str> {
     if data.len() < 2u64 {
         return .Err("Invalid device.probe reply".clone())
     }
+    let ua = if data.len() > 2u64 {
+        std.text.from_utf8_lossy(data[2u64..data.len()])
+    } else {
+        "".clone()
+    }
     .Ok(ProbeInfo {
         has_web_usb: data[0u64] != 0u8,
         has_web_serial: data[1u64] != 0u8,
+        user_agent: ua,
     })
 }
 

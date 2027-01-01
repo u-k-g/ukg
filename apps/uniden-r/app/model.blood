@@ -277,8 +277,9 @@ pub fn pace_update(mut p: PacerState, src: VersionSummary, keys: [u8]) {
     if !p.timer_active && p.queue.is_empty() {
         p.wait_ms = 0u32
     }
-    for i in 0..keys.len() {
-        let k = keys[i]
+    let _ = keys
+    for i in 0..6u64 {
+        let k = i.to_u8()
         let sv = version_get(src, k)
         if sv is .None { continue }
         if queue_contains(p.queue, k) { continue }

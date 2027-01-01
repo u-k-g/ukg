@@ -440,22 +440,22 @@ fn handle_phase_result(
                         let label = s.fw_blocks[block_index].label.clone()
                         log_message(mut s, "Finished ${label}.")
                     }
-                    match next_selected_block(s, block_index + 1u64) {
-                        .Some(idx) => {
-                            match make_flash_step(mut s, idx) {
-                                .Some(step) => .Some((.FlashBlock { block_index: idx }, step)),
-                                .None => {
-                                    fail_action(mut s, "Firmware image is no longer loaded.".clone())
-                                    .None
-                                }
+                    let next_pos = s.flash_pos + 1u64
+                    if next_pos < s.flash_indices.len() {
+                        let idx = s.flash_indices[next_pos]
+                        s.flash_pos = next_pos
+                        match make_flash_step(mut s, idx) {
+                            .Some(step) => .Some((.FlashBlock { block_index: idx }, step)),
+                            .None => {
+                                fail_action(mut s, "Firmware image is no longer loaded.".clone())
+                                .None
                             }
                         }
-                        .None => {
-                            s.flash_progress = .None
-                            s.status_msg = "Update complete. Re-reading versions...".clone()
-                            let step = uniden.protocol.start_read_device_info(s.proto_protocol)
-                            .Some((.FlashRefreshInfo, step))
-                        }
+                    } else {
+                        s.flash_progress = .None
+                        s.status_msg = "Update complete. Re-reading versions...".clone()
+                        let step = uniden.protocol.start_read_device_info(s.proto_protocol)
+                        .Some((.FlashRefreshInfo, step))
                     }
                 }
             }
@@ -543,14 +543,22 @@ pub fn start_save_wifi_op(mut s: State, mut c: web.Cmds<Msg>, ssid: str, passwor
 }
 
 pub fn start_flash_selected_op(mut s: State, mut c: web.Cmds<Msg>) {
-    match next_selected_block(s, 0u64) {
-        .None => fail_action(mut s, "Select at least one firmware block to flash.".clone()),
-        .Some(idx) => {
-            match make_flash_step(mut s, idx) {
-                .Some(step) => drive_step(mut s, mut c, .FlashBlock { block_index: idx }, move step),
-                .None => fail_action(mut s, "Firmware image is no longer loaded.".clone()),
-            }
+    let indices: Vec<u64> = []
+    for i in 0..s.fw_blocks.len() {
+        if i < s.selected_blocks.len() && s.selected_blocks[i] {
+            indices.push(i)
         }
+    }
+    if indices.is_empty() {
+        fail_action(mut s, "Select at least one firmware block to flash.".clone())
+        return
+    }
+    s.flash_indices = move indices
+    s.flash_pos = 0u64
+    let idx = s.flash_indices[0u64]
+    match make_flash_step(mut s, idx) {
+        .Some(step) => drive_step(mut s, mut c, .FlashBlock { block_index: idx }, move step),
+        .None => fail_action(mut s, "Firmware image is no longer loaded.".clone()),
     }
 }
 

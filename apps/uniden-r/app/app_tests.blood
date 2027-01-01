@@ -282,3 +282,43 @@ test "wifi tab follows model capability" {
     assert wifi_tab_visible(t.state())
     assert t.render_html().contains(">Wi-Fi<")
 }
+
+test "platform default connect mode follows user agent" {
+    let linux = web.TestApp.new(app(), ())?
+    let linux_probe: Vec<u8> = [1u8, 1u8, 'L', 'i', 'n', 'u', 'x']
+    linux.send(.ProbeReply(.Ok { data: linux_probe }))
+    linux.send(.SavedMode(.None))
+    assert linux.state().connect_mode is .WebSerial
+    let mac = web.TestApp.new(app(), ())?
+    let mac_probe: Vec<u8> = [1u8, 1u8, 'M', 'a', 'c']
+    mac.send(.ProbeReply(.Ok { data: mac_probe }))
+    mac.send(.SavedMode(.None))
+    assert mac.state().connect_mode is .WebUsb
+}
+
+test "disconnect clears busy protocol state" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.ProbeReply(.Ok { data: [1u8, 1u8] }))
+    t.send(.SavedMode(.Some("webusb".clone())))
+    t.send(.Connect)
+    let pick: Vec<u8> = [0u8, 'U', 'S', 'B']
+    t.send(.PickReply(.Ok { data: pick }))
+    assert t.state().busy
+    t.send(.Disconnect)
+    assert !t.state().busy
+    assert t.state().proto_wait_kind == 0u8
+}
+
+test "latest pacer queues hidden BLE part until visible" {
+    let keys = [0u8, 1u8, 2u8, 3u8, 4u8]
+    let p = PacerState.new()
+    let src = VersionSummary { ui: .Some(153), ble: .Some(7), ..empty_versions() }
+    pace_update(mut p, src, keys)
+    assert p.queue.len() == 2u64
+    pace_tick(mut p, src, keys, true)
+    pace_tick(mut p, src, keys, true)
+    assert p.shown.ble is .Some(7)
+    pace_tick(mut p, src, keys, true)
+    pace_tick(mut p, src, keys, true)
+    pace_tick(mut p, src, keys, true)
+}

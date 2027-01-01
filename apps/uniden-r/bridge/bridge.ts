@@ -613,7 +613,15 @@ export async function handleBridgeCall(method: string, payload: Uint8Array): Pro
   switch (method) {
     case "device.probe": {
       expectPayload(method, payload, 0);
-      return new Uint8Array([hasWebUsb() ? 1 : 0, hasWebSerial() ? 1 : 0]);
+      const ua =
+        typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
+          ? te.encode(navigator.userAgent)
+          : EMPTY;
+      const out = new Uint8Array(2 + ua.length);
+      out[0] = hasWebUsb() ? 1 : 0;
+      out[1] = hasWebSerial() ? 1 : 0;
+      out.set(ua, 2);
+      return out;
     }
 
     case "device.pick": {

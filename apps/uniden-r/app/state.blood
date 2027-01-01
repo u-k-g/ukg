@@ -95,6 +95,10 @@ pub struct State {
     pub proto_wait_gen: u64
     pub proto_sleep_ms: u32
     pub proto_req_seq: u64
+
+    pub user_agent: str
+    pub flash_indices: Vec<u64>
+    pub flash_pos: u64
 }
 
 pub enum Msg {
@@ -104,6 +108,7 @@ pub enum Msg {
     SavedModel(Option<str>)
     ReducedMotion(bool)
     Clock(web.ClockEvent)
+    ClockTick
     ShellRect(Option<web.Rect>)
 
     Connect
@@ -236,6 +241,9 @@ pub fn init(move _p: ()) -> State {
         proto_wait_gen: 0u64,
         proto_sleep_ms: 0u32,
         proto_req_seq: 0u64,
+        user_agent: "".clone(),
+        flash_indices: [],
+        flash_pos: 0u64,
     }
 }
 
@@ -430,6 +438,17 @@ pub fn sync_latest_pacing(mut s: State) {
 
 // ── Connection and menu actions ──────────────────────────────────────────────
 
+fn ua_default_connect_mode(s: State) -> ConnectMode {
+    let ua = std.text.ascii_lower_str(s.user_agent)
+    if ua.contains("android") {
+        .WebUsb
+    } else if ua.contains("linux") || ua.contains("windows") {
+        .WebSerial
+    } else {
+        .WebUsb
+    }
+}
+
 pub fn maybe_init_connect_mode(mut s: State) {
     if !s.probe_done || !s.mode_storage_done || s.mode_initialized { return }
     let chosen: ConnectMode = if s.saved_mode is .Some(m) {
@@ -442,16 +461,14 @@ pub fn maybe_init_connect_mode(mut s: State) {
         } else if !s.has_web_usb {
             .WebSerial
         } else {
-            // Linux and Windows kernels normally bind cp210x/cdc_acm, matching
-            // the original user-agent default for those platforms.
-            .WebSerial
+            ua_default_connect_mode(s)
         }
     } else if !s.has_web_serial {
         .WebUsb
     } else if !s.has_web_usb {
         .WebSerial
     } else {
-        .WebSerial
+        ua_default_connect_mode(s)
     }
     s.connect_mode = chosen
     s.mode_initialized = true
@@ -470,6 +487,9 @@ pub fn disconnect_transport(mut s: State, mut c: web.Cmds<Msg>) {
     s.status_msg = "Disconnected.".clone()
     log_message(mut s, "Disconnected.")
     sync_current_pacing(mut s)
+    if s.main_tab is .Wifi && !wifi_tab_visible(s) {
+        s.main_tab = .Update
+    }
 }
 
 pub fn start_connect(mut s: State, mut c: web.Cmds<Msg>, mode: ConnectMode) {
@@ -829,12 +849,11 @@ pub fn file_error_text(e: web.FileError) -> str {
 
 pub fn handle_firmware_files(mut s: State, mut c: web.Cmds<Msg>, res: Result<Vec<web.FileData>, web.FileError>) {
     s.fw_file_gen += 1u64
+    if s.busy { return }
     match res {
         .Err(err) => {
             let msg = file_error_text(err)
-            s.error_msg = .Some(msg.clone())
-            s.status_msg = "Error: ${msg}"
-            log_message(mut s, "ERROR: ${msg}")
+            fail_action(mut s, msg)
         }
         .Ok(files) => {
             if files.is_empty() { return }
@@ -926,12 +945,11 @@ pub fn import_settings_file(mut s: State, name: str, move bytes: Vec<u8>) {
 
 pub fn handle_import_files(mut s: State, res: Result<Vec<web.FileData>, web.FileError>) {
     s.import_file_gen += 1u64
+    if s.busy { return }
     match res {
         .Err(err) => {
             let msg = file_error_text(err)
-            s.error_msg = .Some(msg.clone())
-            s.status_msg = "Error: ${msg}"
-            log_message(mut s, "ERROR: ${msg}")
+            fail_action(mut s, msg)
         }
         .Ok(files) => {
             if files.is_empty() { return }
@@ -1018,6 +1036,7 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.storage(MODEL_STORAGE_KEY) { move v => .SavedModel(move v) }
     sub.media("(prefers-reduced-motion: reduce)") { on => .ReducedMotion(on) }
     sub.clock("clock") { ev => .Clock(ev) }
+    sub.every("clock-tick", std.time.millis(1000), .ClockTick)
     sub.measured("shell") { r => .ShellRect(r.clone()) }
     sub.files("fw-file") { move r => .FwFiles(move r) }
     sub.files("import-file") { move r => .ImportFiles(move r) }
@@ -1057,6 +1076,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                         .Ok(p) => {
                             s.has_web_usb = p.has_web_usb
                             s.has_web_serial = p.has_web_serial
+                            s.user_agent = p.user_agent.clone()
                         }
                         .Err(_) => (),
                     }
@@ -1106,6 +1126,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         }
         .ReducedMotion(on) => s.reduce_motion = on,
         .Clock(ev) => s.clock_ms = ev.epoch_ms,
+        .ClockTick => { c.clock("clock") },
         .ShellRect(r) => s.shell_rect = r,
 
         .Connect => start_connect(mut s, mut c, s.connect_mode),
@@ -1129,6 +1150,11 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .Disconnect => {
             s.connect_menu_open = false
             disconnect_transport(mut s, mut c)
+            s.busy = false
+            s.checking_latest = false
+            s.pending = .None
+            s.meta_req = .None
+            s.zip_req = .None
         }
         .EscapeKey => s.connect_menu_open = false,
         .WindowPointerDown(ev) => {
@@ -1156,7 +1182,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         }
         .FetchLatest => start_fetch_latest_button(mut s, mut c),
         .FwFilePick => {
-            c.read_files("fw-file", web.Target.Select("#firmware-file"), web.ReadFilesOptions { max_bytes: 64_000_000u64 })
+            if !s.busy {
+                c.read_files("fw-file", web.Target.Select("#firmware-file"), web.ReadFilesOptions { max_bytes: 64_000_000u64 })
+            }
         }
         .FwFiles(res) => handle_firmware_files(mut s, mut c, res),
         .ToggleFwBlock(idx, checked) => {
@@ -1185,7 +1213,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .LoadSettings => load_settings_from_detector(mut s, mut c),
         .SaveSettings => save_settings_to_detector(mut s, mut c),
         .ImportPick => {
-            c.read_files("import-file", web.Target.Select("#import-settings-file"), web.ReadFilesOptions { max_bytes: 10_485_760u64 })
+            if !s.busy {
+                c.read_files("import-file", web.Target.Select("#import-settings-file"), web.ReadFilesOptions { max_bytes: 10_485_760u64 })
+            }
         }
         .ImportFiles(res) => handle_import_files(mut s, res),
         .ExportSettings => export_settings_bin(mut s, mut c),
