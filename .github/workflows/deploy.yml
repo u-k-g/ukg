@@ -111,6 +111,7 @@ jobs:
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.local/bin:$PATH"
           fi
+          unset BLOOD_BIN BLOOD_CC BLOOD_WASM_LD BLOOD_TOOLCHAIN
           bun run --cwd apps/uniden-r check
           bun run --cwd apps/uniden-r test
           bun run --cwd apps/uniden-r build
