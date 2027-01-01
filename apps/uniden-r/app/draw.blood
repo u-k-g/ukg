@@ -231,7 +231,7 @@ fn draw_nav_tabs(s: State, mut v: web.View<Msg>) {
         let log_cls = if s.main_tab is .Log { "nav-tab active" } else { "nav-tab" }
         v.button("tab-update", "Update", .SetMainTab(.Update), web.ButtonOptions { class: update_cls })
         v.button("tab-settings", "User Settings", .SetMainTab(.Settings), web.ButtonOptions { class: settings_cls })
-        if has_wifi_for(s.device_info) {
+        if wifi_tab_visible(s) {
             v.button("tab-wifi", "Wi-Fi", .SetMainTab(.Wifi), web.ButtonOptions { class: wifi_cls })
         }
         let log_label = "Log (${s.logs.len()})"

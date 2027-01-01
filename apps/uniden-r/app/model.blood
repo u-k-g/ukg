@@ -236,6 +236,7 @@ pub struct PacerState {
     pub queue: Vec<u8>
     pub wait_ms: u32
     pub timer_active: bool
+    pub timer_seq: u64
 }
 
 pub fn PacerState.new() -> PacerState {
@@ -244,6 +245,7 @@ pub fn PacerState.new() -> PacerState {
         queue: [],
         wait_ms: 0u32,
         timer_active: false,
+        timer_seq: 0u64,
     }
 }
 
@@ -263,6 +265,7 @@ fn queue_contains(q: [u8], key: u8) -> bool {
 
 fn pace_pump(mut p: PacerState) {
     if p.timer_active || p.queue.is_empty() { return }
+    p.timer_seq += 1u64
     p.timer_active = true
 }
 

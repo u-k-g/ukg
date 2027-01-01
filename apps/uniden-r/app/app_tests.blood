@@ -36,12 +36,13 @@ test "paced versions reveal parts one at a time with 175ms per char handoff" {
     let src = VersionSummary { ui: .Some(142), dsp: .Some(10), ..empty_versions() }
     pace_update(mut p, src, keys)
     assert p.timer_active && p.queue.len() == 2u64 && p.wait_ms == 0u32
+    assert p.timer_seq == 1u64
     assert p.shown.ui is .None
     pace_tick(mut p, src, keys, false)
     assert p.shown.ui is .Some(142)
     assert p.queue.len() == 1u64
     assert p.wait_ms == 56u32 * 4u32
-    assert p.timer_active
+    assert p.timer_active && p.timer_seq == 2u64
     pace_tick(mut p, src, keys, false)
     assert p.shown.dsp is .Some(10)
     assert p.queue.is_empty() && !p.timer_active
@@ -271,4 +272,13 @@ test "saved connect mode chooses default" {
     assert t.state().connect_mode is .WebUsb
     t.send(.ToggleConnectMenu)
     assert t.render_html().contains(">default<")
+}
+
+test "wifi tab follows model capability" {
+    let t = web.TestApp.new(app(), ())?
+    assert !wifi_tab_visible(t.state())
+    assert !t.render_html().contains(">Wi-Fi<")
+    t.send(.SetFwSlug("R8W".clone()))
+    assert wifi_tab_visible(t.state())
+    assert t.render_html().contains(">Wi-Fi<")
 }

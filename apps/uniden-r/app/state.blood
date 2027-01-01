@@ -276,6 +276,13 @@ pub fn has_wifi_for(info: Option<DeviceInfo>) -> bool {
     }
 }
 
+pub fn wifi_tab_visible(s: State) -> bool {
+    match s.device_info {
+        .Some(d) => d.supports_wifi,
+        .None => s.fw_slug == "R4W" || s.fw_slug == "R8W",
+    }
+}
+
 pub fn version_keys_for_state(s: State) -> Vec<u8> {
     version_keys_for(has_gps_for(s.device_info), has_ble_for(s.device_info))
 }
@@ -521,6 +528,9 @@ pub fn switch_offline_schema(mut s: State, name: str) {
                 s.fw_slug = slug
             }
             s.schema = sc
+            if !wifi_tab_visible(s) && s.main_tab is .Wifi {
+                s.main_tab = .Update
+            }
         }
     }
 }
@@ -1026,10 +1036,12 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
         sub.response(id) { move res => .ZipResponse(move res) }
     }
     if s.current_pacer.timer_active {
-        sub.after("current-pace", std.time.millis(s.current_pacer.wait_ms.to_i64()), .CurrentPaceTick)
+        let key = "current-pace-${s.current_pacer.timer_seq}"
+        sub.after(key, std.time.millis(s.current_pacer.wait_ms.to_i64()), .CurrentPaceTick)
     }
     if s.latest_pacer.timer_active {
-        sub.after("latest-pace", std.time.millis(s.latest_pacer.wait_ms.to_i64()), .LatestPaceTick)
+        let key = "latest-pace-${s.latest_pacer.timer_seq}"
+        sub.after(key, std.time.millis(s.latest_pacer.wait_ms.to_i64()), .LatestPaceTick)
     }
     if s.connect_menu_open {
         sub.window_pointer_down { ev => .WindowPointerDown(ev.clone()) }
