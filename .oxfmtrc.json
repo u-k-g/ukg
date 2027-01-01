@@ -11,7 +11,6 @@
     "apps/jadens-printer/index.html",
     "apps/jadens-printer/sw.js",
     "pnpm-lock.yaml",
-    "index.html",
     "apps/stake-printer/index.html",
     "apps/stake-printer/*.cjs",
     "apps/stake-printer/sw.js",
@@ -30,6 +29,11 @@
     "apps/uniden-r/worker/gen/**",
     "apps/uniden-r/bridge/dist/**",
     "apps/uniden-r/.blood/**",
-    "apps/hoa/**"
+    "apps/hoa/**",
+    "vendor/**",
+    "target/**",
+    ".blood/**",
+    "fonts/**",
+    "resume/*.typ"
   ]
 }

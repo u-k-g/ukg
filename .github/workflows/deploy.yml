@@ -20,9 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Nix
-        uses: DeterminateSystems/determinate-nix-action@v3
-
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -41,6 +38,17 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Install Thorn
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/anomalyco/thorn/releases/download/v0.3.14/thorn-linux-x64" -o "$HOME/.local/bin/thorn"
+          echo "adc8cb8776a4b6b0e89a45877e699a56830f9635839ae3b11b2ae635d2cf9e57  $HOME/.local/bin/thorn" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/thorn"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Check printer core and app
         run: |
           node apps/stake-printer/build.cjs
@@ -48,33 +56,21 @@ jobs:
 
       - name: Check Uniden R app (Blood + Thorn)
         run: |
-          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          fi
-          if ! command -v thorn >/dev/null 2>&1; then
-            mkdir -p "$HOME/.local/bin"
-            curl -fsSL "https://github.com/anomalyco/thorn/releases/download/v0.3.14/thorn-linux-x64" -o "$HOME/.local/bin/thorn"
-            echo "adc8cb8776a4b6b0e89a45877e699a56830f9635839ae3b11b2ae635d2cf9e57  $HOME/.local/bin/thorn" | sha256sum -c -
-            chmod +x "$HOME/.local/bin/thorn"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.local/bin:$PATH"
-          fi
           unset BLOOD_BIN BLOOD_CC BLOOD_WASM_LD BLOOD_TOOLCHAIN
           bun run --cwd apps/uniden-r check
           bun run --cwd apps/uniden-r test
           bun run --cwd apps/uniden-r build
 
-      - name: Check flake
-        run: nix flake check
-
-      - name: Check Alchemy program
+      - name: Check site and resume (Blood + Thorn + Typst)
         run: |
+          unset BLOOD_BIN BLOOD_CC BLOOD_WASM_LD BLOOD_TOOLCHAIN
           pnpm check
           pnpm lint
           pnpm fmt:check
+          pnpm build
 
       - name: Deploy to Cloudflare
-        run: nix run .#deploy
+        run: pnpm run deploy
         env:
           ALCHEMY_PASSWORD: ${{ secrets.ALCHEMY_PASSWORD }}
           ALCHEMY_STATE_TOKEN: ${{ secrets.ALCHEMY_STATE_TOKEN }}

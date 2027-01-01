@@ -13,7 +13,7 @@ const app = await alchemy("ukg", {
 
 const site = await Website("site", {
   name: "ukg-one",
-  build: "nix build .#site --out-link dist",
+  build: "pnpm run build",
   assets: {
     directory: "./dist",
     html_handling: "auto-trailing-slash",
@@ -24,7 +24,7 @@ const site = await Website("site", {
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 /index.html
   Cache-Control: public, max-age=0, must-revalidate, no-transform
-/fonts/*
+/assets/*
   Cache-Control: public, max-age=31536000, immutable
 /resume.pdf
   Cache-Control: public, max-age=0, must-revalidate, no-transform`,

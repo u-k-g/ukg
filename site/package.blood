@@ -1,0 +1,12 @@
+/// Static site builder for ukg.one.
+Package {
+    name: "ukg.site"
+    src: "."
+    entry: "ukg.site.main"
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "web.build", caps: [.Fs, .Stdio] }
+    ]
+}

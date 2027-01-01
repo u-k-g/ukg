@@ -7,6 +7,7 @@ const types = {
   ".html": "text/html; charset=utf-8",
   ".woff2": "font/woff2",
   ".pdf": "application/pdf",
+  ".svg": "image/svg+xml",
 };
 const server = http.createServer(async (request, response) => {
   if (!["GET", "HEAD"].includes(request.method)) {

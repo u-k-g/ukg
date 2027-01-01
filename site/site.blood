@@ -1,0 +1,140 @@
+/// Builds the static ukg.one site with blood-web `web.build`.
+namespace ukg.site
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln(build("dist")?)
+    }
+}
+
+priv fn project_item(mut v: web.View<()>, href: str, title: str, date: str) {
+    v.div(class: "project-item") { v =>
+        v.div(class: "project-title") { v =>
+            v.span(class: "project-title-text") { v =>
+                v.link(href) { v =>
+                    v.text(title)
+                }
+            }
+            v.span(class: "project-date") { v =>
+                v.text(date)
+            }
+        }
+    }
+}
+
+priv fn build(out_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let site = web.build.Site.new(out_dir)
+    site.clean = true
+    site.prune = false
+    site.emit_sitemap = false
+    site.emit_robots = false
+    site.emit_cf_headers = false
+    site.emit_manifest = false
+
+    let alagard = site.add_asset("fonts/alagard-latin.woff2", "fonts/alagard-latin.woff2")?
+    let qwigley = site.add_asset("fonts/qwigley-v20-latin.woff2", "fonts/qwigley-v20-latin.woff2")?
+    let departure = site.add_asset(
+        "fonts/departure-mono-v1500-regular.woff2",
+        "fonts/departure-mono-v1500-regular.woff2",
+    )?
+    let favicon = site.add_asset("favicon.svg", "site/favicon.svg")?
+
+    let template = std.sys.Fs.read_text("styles/site.css") ?? ""
+    if template.is_empty() {
+        fail std.sys.io(.Invalid, "styles/site.css")
+    }
+    let css = template
+        .replace("__ALAGARD__", alagard.clone())
+        .replace("__QWIGLEY__", qwigley.clone())
+        .replace("__DEPARTURE__", departure.clone())
+
+    site.add_raw_file("resume.pdf", "target/resume.pdf")?
+
+    let head = web.Head {
+        title: "ukg.",
+        description: "about Uzair Khan Ghori.",
+        canonical: "https://ukg.one",
+        viewport: "width=device-width, initial-scale=1.0",
+        icon: favicon,
+        preload_fonts: [alagard, qwigley, departure],
+        social: web.Social { card: .Summary, site: "@uzairkghori" },
+        more: [web.Head.Tag { kind: "style", attrs: [], body: css }],
+    }
+
+    site.add_page("/", head) { v =>
+        v.main(class: "page") { v =>
+            v.section(class: "hero") { v =>
+                v.h2 { v =>
+                    v.link("https://x.com/uzairkghori") { v =>
+                        v.text("uzair khan ghori.")
+                    }
+                }
+            }
+
+            v.section(class: "content") { v =>
+                v.h4 { v =>
+                    v.text("stuff i've done")
+                }
+                v.div(class: "project-list") { v =>
+                    project_item(
+                        mut v,
+                        "https://www.bluevigil.com/",
+                        "sw + ee at blueVigil",
+                        "[2025-2027]",
+                    )
+                    project_item(
+                        mut v,
+                        "https://github.com/u-k-g/drone-pathgen",
+                        "aerial path gen py lib",
+                        "[2025]",
+                    )
+                    v.div(class: "project-item") { v =>
+                        v.div(class: "project-title") { v =>
+                            v.span(class: "project-title-text") { v =>
+                                v.link("https://x.com/uzairkghori/status/1909378820156555665") { v =>
+                                    v.text("vex robotics")
+                                    v.br()
+                                    v.text("(game playing robots)")
+                                }
+                            }
+                            v.span(class: "project-date") { v =>
+                                v.text("[2024-2025]")
+                            }
+                        }
+                        v.div(class: "project-meta") { v =>
+                            v.text("cad · ")
+                            v.link("https://github.com/u-k-g/monte-carlo-localization") { v =>
+                                v.text("motion control")
+                            }
+                        }
+                    }
+                    project_item(
+                        mut v,
+                        "https://x.com/uzairkghori/status/1851831278523293983",
+                        "built 3d printers",
+                        "[2024]",
+                    )
+                    project_item(
+                        mut v,
+                        "https://github.com/u-k-g/vacNAV",
+                        "voice driven computer use",
+                        "[2024]",
+                    )
+                }
+            }
+
+            v.section(class: "button-wrap") { v =>
+                v.h4 { v =>
+                    v.text("links")
+                }
+                v.div(class: "link-list") { v =>
+                    v.link("resume.pdf") { v => v.text("resume") }
+                    v.link("https://github.com/u-k-g") { v => v.text("github") }
+                    v.link("https://x.com/uzairkghori") { v => v.text("twitter") }
+                    v.link("mailto:uzairghori@proton.me") { v => v.text("email") }
+                }
+            }
+        }
+    }
+    site.build()?.format_table()
+}

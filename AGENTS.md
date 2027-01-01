@@ -74,8 +74,8 @@ The governing qualities are:
 ## Deployments
 
 - Production deployments happen only through the GitHub Actions deploy workflow.
-- Never run deploy commands from a local shell. This includes `pnpm deploy`,
-  `alchemy deploy`, and `nix run .#deploy`.
+- Never run deploy commands from a local shell. This includes `pnpm deploy` and
+  `alchemy deploy`.
 - Local shells intentionally do not have the deployment secrets. Build, test, and
   verify locally, then push to `main` or manually dispatch the GitHub Actions
   workflow to deploy.
@@ -124,7 +124,6 @@ pnpm fmt:check
 pnpm lint
 pnpm check
 pnpm test
-nix flake check
 git diff --check
 ```
 

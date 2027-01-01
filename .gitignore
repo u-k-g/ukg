@@ -4,26 +4,39 @@
 
 !/.github/
 !/.github/workflows/
+!/project.js
+!/thorn.lock
+!/workspace.blood
+!/fonts/
+!/fonts/*.woff2
+!/fonts/*.ttf
+!/site/
+!/site/package.blood
+!/site/site.blood
+!/site/favicon.svg
+!/styles/
+!/styles/site.css
+!/thorn/
+!/thorn/*.js
 !/apps/
 !/apps/stake-printer/
 !/resume/
+!/resume/*.typ
 !/scripts/
+!/scripts/*.ts
 
 !/apps/stake-printer/*.html
-!/resume/*.tex
 
 !/AGENTS.md
 !/README.md
 !/CNAME
 !/alchemy.run.ts
 !/package.json
+!/package.lock
 !/pnpm-lock.yaml
 !/pnpm-workspace.yaml
 !/tsconfig.json
 !/.oxfmtrc.json
-!/flake.lock
-!/flake.nix
-!/index.html
 !/.github/workflows/deploy.yml
 !/apps/stake-printer/README.md
 !/apps/stake-printer/package.json
@@ -41,7 +54,6 @@
 !/apps/stake-printer/printer-core/Cargo.toml
 !/apps/stake-printer/printer-core/src/
 !/apps/stake-printer/printer-core/src/lib.rs
-!/scripts/build-resume.nu
 !/scripts/serve.cjs
 !/apps/ubo-filters/
 !/apps/ubo-filters/filters.txt

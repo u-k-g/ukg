@@ -1,0 +1,10 @@
+// ukg.one site workspace (Blood 0.0.30).
+Workspace {
+    toolchain: "0.0.30"
+    members: [
+        "vendor/blood-web/pkg/web",
+        "vendor/blood-web/pkg/web/runtime",
+        "vendor/blood-web/pkg/web/build",
+        "site",
+    ]
+}
