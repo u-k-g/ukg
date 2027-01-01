@@ -71,6 +71,16 @@ The governing qualities are:
 - Document every unavoidable manual bootstrap step and automate it when a stable
   API becomes available.
 
+## Deployments
+
+- Production deployments happen only through the GitHub Actions deploy workflow.
+- Never run deploy commands from a local shell. This includes `pnpm deploy`,
+  `alchemy deploy`, and `nix run .#deploy`.
+- Local shells intentionally do not have the deployment secrets. Build, test, and
+  verify locally, then push to `main` or manually dispatch the GitHub Actions
+  workflow to deploy.
+- Never use local credentials or ad hoc scripts to deploy a production resource.
+
 ## Nix
 
 - Follow the Nix philosophy: pinned inputs, reproducible builds, explicit
