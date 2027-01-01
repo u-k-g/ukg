@@ -141,6 +141,7 @@ priv fn with_u64(prefix: str, value: u64, suffix: str) -> str {
 priv enum BeaconPhase {
     AwaitOpenOrBaud
     AwaitFlushPre
+    AwaitNow
     AwaitRead
     AwaitWriteAck
     AwaitSleep
@@ -151,7 +152,9 @@ priv enum BeaconPhase {
 @derive(Copy, Eq, Show)
 priv struct BeaconState {
     pub phase: BeaconPhase
-    pub remaining_ms: u32
+    pub timeout_ms: u32
+    pub deadline_ms: u64
+    pub has_deadline: bool
     pub beacons: u32
     pub read_timeout_ms: u32
 }
@@ -162,6 +165,15 @@ priv enum Progress {
     Failed(str)
 }
 
+priv fn read_monotonic_ms(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 8u64 { return .None }
+    let out = 0u64
+    for i in 0..8u64 {
+        out |= bytes[i].to_u64() << (i * 8u64)
+    }
+    .Some(out)
+}
+
 priv fn beacon_start(move proto: ProtocolState, timeout_ms: u32) -> (BeaconState, Action) {
     let phase = BeaconPhase.AwaitOpenOrBaud
     let action = if proto.is_open {
@@ -169,18 +181,20 @@ priv fn beacon_start(move proto: ProtocolState, timeout_ms: u32) -> (BeaconState
     } else {
         Action.Open { baud: 4800u32 }
     }
-    (BeaconState { phase: phase, remaining_ms: timeout_ms, beacons: 0u32, read_timeout_ms: 0u32 }, action)
+    (BeaconState {
+        phase: phase,
+        timeout_ms: timeout_ms,
+        deadline_ms: 0u64,
+        has_deadline: false,
+        beacons: 0u32,
+        read_timeout_ms: 0u32,
+    }, action)
 }
 
-priv fn beacon_queue_read(b: BeaconState) -> (BeaconState, Progress) {
+priv fn beacon_ask_now(b: BeaconState) -> (BeaconState, Progress) {
     let nb = b
-    if nb.remaining_ms == 0u32 {
-        return (nb, Progress.Failed(BEACON_TIMEOUT_MESSAGE))
-    }
-    let rt = min_u32(500u32, nb.remaining_ms)
-    nb.read_timeout_ms = rt
-    nb.phase = BeaconPhase.AwaitRead
-    (nb, Progress.Action(Action.ReadExact { len: 1u32, timeout_ms: rt }))
+    nb.phase = BeaconPhase.AwaitNow
+    (nb, Progress.Action(Action.Now))
 }
 
 priv fn beacon_resume(move st: BeaconState, move proto: ProtocolState, move result: Result<Vec<u8>, str>) -> (BeaconState, ProtocolState, Progress) {
@@ -201,15 +215,38 @@ priv fn beacon_resume(move st: BeaconState, move proto: ProtocolState, move resu
         BeaconPhase.AwaitFlushPre => {
             match result {
                 .Ok(_) => {
-                    let (nb, prog) = beacon_queue_read(b)
+                    let (nb, prog) = beacon_ask_now(b)
                     (nb, p, prog)
                 },
                 .Err(msg) => (b, p, Progress.Failed(msg)),
             }
         },
+        BeaconPhase.AwaitNow => {
+            match result {
+                .Ok(bytes) => {
+                    match read_monotonic_ms(bytes) {
+                        .Some(now) => {
+                            if !b.has_deadline {
+                                b.deadline_ms = now + b.timeout_ms.to_u64()
+                                b.has_deadline = true
+                            }
+                            if now >= b.deadline_ms {
+                                (b, p, Progress.Failed(BEACON_TIMEOUT_MESSAGE))
+                            } else {
+                                let rem = b.deadline_ms - now
+                                let rt = if rem > 500u64 { 500u32 } else { rem.to_u32() }
+                                b.read_timeout_ms = rt
+                                b.phase = BeaconPhase.AwaitRead
+                                (b, p, Progress.Action(Action.ReadExact { len: 1u32, timeout_ms: rt }))
+                            }
+                        },
+                        .None => (b, p, Progress.Failed("Invalid monotonic time reply")),
+                    }
+                },
+                .Err(msg) => (b, p, Progress.Failed(msg)),
+            }
+        },
         BeaconPhase.AwaitRead => {
-            let rt = b.read_timeout_ms
-            b.remaining_ms = if b.remaining_ms > rt { b.remaining_ms - rt } else { 0u32 }
             match result {
                 .Ok(bytes) => {
                     let is_beacon = bytes.len() > 0u64 && bytes[0] == BEACON_BYTE
@@ -218,13 +255,13 @@ priv fn beacon_resume(move st: BeaconState, move proto: ProtocolState, move resu
                         b.phase = BeaconPhase.AwaitWriteAck
                         (b, p, Progress.Action(Action.Write { bytes: beacon_ack_bytes() }))
                     } else {
-                        let (nb, prog) = beacon_queue_read(b)
+                        let (nb, prog) = beacon_ask_now(b)
                         (nb, p, prog)
                     }
                 },
                 .Err(_) => {
                     // A read timeout leaves the consecutive-beacon count unchanged.
-                    let (nb, prog) = beacon_queue_read(b)
+                    let (nb, prog) = beacon_ask_now(b)
                     (nb, p, prog)
                 },
             }

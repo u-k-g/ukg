@@ -2,7 +2,7 @@
 ///
 /// All operations are driven by `Action` values. The UI executes one action,
 /// feeds the `Result<Vec<u8>, str>` to `resume`, and emits `Step.effects`
-/// after each step. No wall clock or transport implementation lives here.
+/// after each step. Monotonic time comes from `Action.Now`; no transport implementation lives here.
 namespace uniden.protocol
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 3000u32
@@ -18,6 +18,7 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 3000u32
 /// - Drain -> device.drain() (bytes in Ok reply)
 /// - Close -> device.close()
 /// - Sleep { ms } -> a JS timer, then Ok([])
+/// - Now -> time.monotonic returning 8 little-endian bytes of milliseconds
 @derive(Eq, Show)
 pub enum Action {
     Open { baud: u32 }
@@ -28,6 +29,8 @@ pub enum Action {
     Drain
     Close
     Sleep { ms: u32 }
+    /// Returns the driver's monotonic millisecond clock as 8 little-endian bytes.
+    Now
 }
 
 @derive(Copy, Eq, Show)

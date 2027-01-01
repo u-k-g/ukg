@@ -168,6 +168,13 @@ fn dispatch_action(mut s: State, mut c: web.Cmds<Msg>, move action: uniden.proto
             let empty: Vec<u8> = []
             c.bridge_call("device.close", bridge_reply_wire_key(raw_key), move empty)
         }
+        .Now => {
+            s.proto_wait_kind = 1u8
+            s.proto_wait_key = raw_key.clone()
+            s.proto_wait_gen = 0u64
+            let empty: Vec<u8> = []
+            c.bridge_call("time.monotonic", bridge_reply_wire_key(raw_key), move empty)
+        }
     }
 }
 

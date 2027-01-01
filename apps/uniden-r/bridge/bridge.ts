@@ -611,6 +611,14 @@ const EMPTY = new Uint8Array(0);
 
 export async function handleBridgeCall(method: string, payload: Uint8Array): Promise<Uint8Array> {
   switch (method) {
+    case "time.monotonic": {
+      expectPayload(method, payload, 0);
+      const now = Math.floor(performance.now());
+      const out = new Uint8Array(8);
+      new DataView(out.buffer).setBigUint64(0, BigInt(now), true);
+      return out;
+    }
+
     case "device.probe": {
       expectPayload(method, payload, 0);
       const ua =

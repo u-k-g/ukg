@@ -9,6 +9,7 @@ priv enum EnterPhase {
     Beacon(BeaconState)
     UsbcOpen
     UsbcFlush
+    UsbcNow
     UsbcWriteMagic
     UsbcReadEcho
     UsbcFinalFlush
@@ -17,8 +18,8 @@ priv enum EnterPhase {
 priv struct EnterState {
     pub protocol: ProtocolState
     pub timeout_ms: u32
-    pub remaining_ms: u32
-    pub read_timeout_ms: u32
+    pub deadline_ms: u64
+    pub has_deadline: bool
     pub phase: EnterPhase
 }
 
@@ -27,8 +28,8 @@ pub fn start_enter_download_mode(protocol: ProtocolState, timeout_ms: u32) -> St
         let st = EnterState {
             protocol: protocol,
             timeout_ms: timeout_ms,
-            remaining_ms: timeout_ms,
-            read_timeout_ms: 0u32,
+            deadline_ms: 0u64,
+            has_deadline: false,
             phase: EnterPhase.UsbcOpen,
         }
         running(OpKind.Enter(st), protocol, Action.Open { baud: 230400u32 }, no_effects())
@@ -37,8 +38,8 @@ pub fn start_enter_download_mode(protocol: ProtocolState, timeout_ms: u32) -> St
         let st = EnterState {
             protocol: protocol,
             timeout_ms: timeout_ms,
-            remaining_ms: timeout_ms,
-            read_timeout_ms: 0u32,
+            deadline_ms: 0u64,
+            has_deadline: false,
             phase: EnterPhase.Beacon(b),
         }
         running(OpKind.Enter(st), protocol, action, no_effects())
@@ -85,11 +86,29 @@ priv fn resume_enter(move st: EnterState, move result: Result<Vec<u8>, str>) -> 
         EnterPhase.UsbcFlush => {
             match result {
                 .Ok(_) => {
-                    if s.remaining_ms == 0u32 {
-                        failed(p, USBC_TIMEOUT_MESSAGE, no_effects())
-                    } else {
-                        s.phase = EnterPhase.UsbcWriteMagic
-                        running(OpKind.Enter(s), p, Action.Write { bytes: usbc_magic_bytes() }, no_effects())
+                    s.phase = EnterPhase.UsbcNow
+                    running(OpKind.Enter(s), p, Action.Now, no_effects())
+                },
+                .Err(msg) => failed(p, msg, no_effects()),
+            }
+        },
+        EnterPhase.UsbcNow => {
+            match result {
+                .Ok(bytes) => {
+                    match read_monotonic_ms(bytes) {
+                        .Some(now) => {
+                            if !s.has_deadline {
+                                s.deadline_ms = now + s.timeout_ms.to_u64()
+                                s.has_deadline = true
+                            }
+                            if now >= s.deadline_ms {
+                                failed(p, USBC_TIMEOUT_MESSAGE, no_effects())
+                            } else {
+                                s.phase = EnterPhase.UsbcWriteMagic
+                                running(OpKind.Enter(s), p, Action.Write { bytes: usbc_magic_bytes() }, no_effects())
+                            }
+                        },
+                        .None => failed(p, "Invalid monotonic time reply", no_effects()),
                     }
                 },
                 .Err(msg) => failed(p, msg, no_effects()),
@@ -98,21 +117,13 @@ priv fn resume_enter(move st: EnterState, move result: Result<Vec<u8>, str>) -> 
         EnterPhase.UsbcWriteMagic => {
             match result {
                 .Ok(_) => {
-                    let rt = min_u32(200u32, s.remaining_ms)
-                    s.read_timeout_ms = rt
                     s.phase = EnterPhase.UsbcReadEcho
-                    running(OpKind.Enter(s), p, Action.ReadExact { len: 3u32, timeout_ms: rt }, no_effects())
+                    running(OpKind.Enter(s), p, Action.ReadExact { len: 3u32, timeout_ms: 200u32 }, no_effects())
                 },
                 .Err(msg) => failed(p, msg, no_effects()),
             }
         },
         EnterPhase.UsbcReadEcho => {
-            let rt = s.read_timeout_ms
-            if s.remaining_ms > rt {
-                s.remaining_ms = s.remaining_ms - rt
-            } else {
-                s.remaining_ms = 0u32
-            }
             let matched = match result {
                 .Ok(bytes) => bytes_equal(bytes.view_of(), USBC_MAGIC_BYTES),
                 .Err(_) => false,
@@ -120,11 +131,9 @@ priv fn resume_enter(move st: EnterState, move result: Result<Vec<u8>, str>) -> 
             if matched {
                 s.phase = EnterPhase.UsbcFinalFlush
                 running(OpKind.Enter(s), p, Action.Flush, no_effects())
-            } else if s.remaining_ms > 0u32 {
-                s.phase = EnterPhase.UsbcWriteMagic
-                running(OpKind.Enter(s), p, Action.Write { bytes: usbc_magic_bytes() }, no_effects())
             } else {
-                failed(p, USBC_TIMEOUT_MESSAGE, no_effects())
+                s.phase = EnterPhase.UsbcNow
+                running(OpKind.Enter(s), p, Action.Now, no_effects())
             }
         },
         EnterPhase.UsbcFinalFlush => {

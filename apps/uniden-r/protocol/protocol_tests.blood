@@ -18,6 +18,7 @@ struct Fake {
     flush_count: u64,
     close_count: u64,
     sleeps: Vec<u32>,
+    now_ms: u64,
 }
 
 fn Fake.new() -> Fake {
@@ -35,6 +36,7 @@ fn Fake.new() -> Fake {
         flush_count: 0u64,
         close_count: 0u64,
         sleeps: [],
+        now_ms: 0u64,
     }
 }
 
@@ -94,11 +96,16 @@ fn fake_apply(mut f: Fake, move action: Action) -> Result<Vec<u8>, str> {
             f.read_requests.push((len, timeout_ms))
             let idx = f.read_index
             f.read_index += 1u64
-            if idx < f.read_replies.len() {
+            let reply: Result<Vec<u8>, str> = if idx < f.read_replies.len() {
                 f.read_replies[idx].clone()
             } else {
                 .Err("unexpected ReadExact in test script")
             }
+            match reply {
+                .Err(_) => { f.now_ms += timeout_ms.to_u64() },
+                .Ok(_) => (),
+            }
+            reply
         },
         Action.Drain => {
             let idx = f.drain_count
@@ -119,7 +126,15 @@ fn fake_apply(mut f: Fake, move action: Action) -> Result<Vec<u8>, str> {
         },
         Action.Sleep { ms } => {
             f.sleeps.push(ms)
+            f.now_ms += ms.to_u64()
             .Ok([])
+        },
+        Action.Now => {
+            let out: Vec<u8> = []
+            for i in 0..8u64 {
+                out.push_byte(((f.now_ms >> (i * 8u64)) & 0xffu64).to_u8())
+            }
+            .Ok(move out)
         },
     }
 }
@@ -374,14 +389,13 @@ test "beacon uses set baud when transport already open" {
     assert run.fake.set_bauds[0] == 4800u32 && run.fake.set_bauds[1] == 115200u32
 }
 
-test "beacon timeout uses 500ms attempts and keeps count across read errors" {
+test "beacon timeout uses wall-clock deadline across read errors" {
     let pr = beacon_state(true, false)
-    // 1500ms virtual budget = 3 read attempts of 500ms. First read 0xFD, then
-    // two read timeouts; the timeout does not reset the consecutive count, but
-    // no second FD arrives, so the handshake times out.
+    // 1500ms deadline: instant 0xFD, then three 500ms read timeouts, then fail.
     let step = start_enter_download_mode(pr, 1500u32)
     let fake = Fake.new()
     fake.read_bytes([0xfd])
+    fake.read_error("Timeout waiting for 1 bytes (received 0)")
     fake.read_error("Timeout waiting for 1 bytes (received 0)")
     fake.read_error("Timeout waiting for 1 bytes (received 0)")
     let run = drive(step, fake)
@@ -389,10 +403,45 @@ test "beacon timeout uses 500ms attempts and keeps count across read errors" {
         .Err(msg) => assert msg == "Timed out waiting for detector beacon (0xFD at 4800 baud)",
         _ => assert false,
     }
-    assert run.fake.read_requests.len() == 3u64
+    assert run.fake.read_requests.len() == 4u64
     assert run.fake.read_requests[0].1 == 500u32
-    assert run.fake.read_requests[2].1 == 500u32
+    assert run.fake.read_requests[3].1 == 500u32
     assert !run.protocol.in_session
+}
+
+test "beacon fast wrong bytes do not consume the deadline" {
+    let pr = beacon_state(true, false)
+    let step = start_enter_download_mode(pr, 100u32)
+    let fake = Fake.new()
+    for _i in 0..12u32 {
+        fake.read_bytes([0x00])
+    }
+    fake.read_bytes([0xfd])
+    fake.read_bytes([0xfd])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.fake.read_requests.len() == 14u64
+    assert run.protocol.in_session
+}
+
+test "usbc fast wrong echoes do not consume the deadline" {
+    let pr = usbc_fresh()
+    let step = start_enter_download_mode(pr, 100u32)
+    let fake = Fake.new()
+    for _i in 0..12u32 {
+        fake.read_bytes([0x00, 0x00, 0x00])
+    }
+    fake.read_bytes([0xbb, 0x45, 0x76])
+    let run = drive(step, fake)
+    match run.result {
+        .Ok(OpResult.EnterDownloadMode) => {},
+        _ => assert false,
+    }
+    assert run.fake.read_requests.len() == 13u64
+    assert run.protocol.in_session
 }
 
 fn packet_with_checksum(bytes: [u8]) -> Vec<u8> {

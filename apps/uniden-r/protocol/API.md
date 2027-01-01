@@ -4,9 +4,10 @@ Pure Blood port of `src/protocol.ts` as transport-agnostic action state machines
 Package `uniden.protocol`, namespace `uniden.protocol`, capabilities `[]`,
 dependencies `uniden.core` and `uniden.fw`.
 
-No async/await, wall clock, or transport object is used inside the package.
-Every operation returns `Action` values. The UI executes one action, feeds its
-`Result<Vec<u8>, str>` back into `resume`, and presents `Step.effects`.
+No async/await or transport object is used inside the package. Monotonic time
+is requested explicitly with `Action.Now`. Every operation returns `Action`
+values. The UI executes one action, feeds its `Result<Vec<u8>, str>` back into
+`resume`, and presents `Step.effects`.
 
 ## Types
 
@@ -23,6 +24,7 @@ pub enum Action {
     Drain
     Close
     Sleep { ms: u32 }
+    Now
 }
 
 @derive(Copy, Eq, Show)
@@ -185,6 +187,7 @@ Map each `Action` to the bridge methods documented in `bridge/API.md`:
 | `Drain`                         | `device.drain`                           | empty                             | queued bytes        |
 | `Close`                         | `device.close`                           | empty                             | empty               |
 | `Sleep { ms }`                  | JS `setTimeout` (`ms`), no bridge method | none                              | empty               |
+| `Now`                           | `time.monotonic`                         | empty                             | u64 monotonic ms LE |
 
 `resume` takes the bridge `BridgeReply.Ok { data }` as `.Ok(data)` and
 `BridgeReply.Err { message }` as `.Err(message)`. `Action.Close` is offered
@@ -265,26 +268,27 @@ cadence, sleeps, and session resets follow `src/protocol.ts`:
     `END` + ACK. Unlike the other flash paths it leaves `in_session` as is
     (typically true after beginSession).
 
-## Timing approximation
+## Timing
 
-There is no wall clock in Blood here. Every `ReadExact` carries the exact
-timeout from `protocol.ts`, and `Sleep` is an action. The two deadline loops
-use a virtual millisecond budget consumed by each read attempt:
+Every `ReadExact` carries the exact timeout from `protocol.ts`, and `Sleep` is
+an action. The two deadline loops in `protocol.ts` use real wall-clock time via
+`Action.Now` (the driver calls `time.monotonic`, returning monotonic
+milliseconds):
 
-- Beacon handshake: each read attempt uses
-  `min(500, remaining_ms)` and debits that amount from `remaining_ms`
-  regardless of whether bytes arrived or the read failed. Default 3000 ms is
-  6 attempts of 500 ms; 2500 ms beginSession timeout is 5 attempts. A read
+- Beacon handshake: after the pre-loop flush, read `Now` once and set
+  `deadline = now + timeout_ms`. Before each read, read `Now`; fail with the
+  beacon timeout message once `now >= deadline`, otherwise read 1 byte with
+  timeout `min(500, deadline - now)`. Fast wrong bytes do not consume the
+  deadline; read timeouts advance the clock by the actual timeout wait. A read
   timeout does not reset the consecutive-0xFD count; a non-0xFD byte does.
-- USB-C download mode: each attempt writes the magic and reads with
-  `min(200, remaining_ms)`, debiting that amount. Default 3000 ms is 15
-  attempts of 200 ms.
+- USB-C download mode: after open and flush, set the deadline the same way.
+  Before each attempt, read `Now` and fail once expired. Each attempt writes the
+  magic and reads 3 bytes with a 200 ms timeout. Fast wrong echoes retry until
+  the real deadline expires.
 
-Original wall-clock loops could perform more attempts if bytes arrived faster
-than the read timeout; the virtual budget is deterministic and depends only on
-attempts and timeouts. All other timeout values (say 1 s, 2 s, 15 s, 30 s),
-sync retry (one retry for non-USB-C only), sync's re-beacon sequence, and MCU's
-four block attempts are exact.
+All other timeout values (1 s, 2 s, 15 s, 30 s), sync retry (one retry for
+non-USB-C only), sync's re-beacon sequence, and MCU's four block attempts match
+`protocol.ts` exactly.
 
 ## State transitions and persistence
 
@@ -300,7 +304,7 @@ and statements do.
 
 `protocol_tests.blood` and `protocol_flash_tests.blood` drive the state
 machines with a scripted `Fake` transport covering happy paths and failure
-branches: USB-C vs beacon entry, beacon timeout/count reset, all version
+branches: USB-C vs beacon entry, wall-clock beacon/USB-C timeout and fast-wrong-byte tests, beacon timeout/count reset, all version
 fields and progressive partials, optional-field failure logs and drain
 formatting, USR/LEG checksums and framing, USW/LES lengths and checksums, ACK
 and token mismatches, sync retry with re-beacon, every firmware kind target,

@@ -51,6 +51,14 @@ test("intl.timezone matches detectBrowserTimezone", async () => {
   assert.match(tz.label, /^GMT[+-]\d+, DST (On|Off)$/);
 });
 
+test("time.monotonic returns little-endian u64 milliseconds", async () => {
+  const a = await bridge.call("time.monotonic", new Uint8Array());
+  const b = await bridge.call("time.monotonic", new Uint8Array());
+  assert.equal(a.length, 8);
+  const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+  assert.ok(view(b) >= view(a));
+});
+
 test("payload and method errors are clear", async () => {
   await assert.rejects(bridge.call("nope", new Uint8Array()), /Unknown bridge method: nope/);
   await assert.rejects(
