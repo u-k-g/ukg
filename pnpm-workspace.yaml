@@ -1,6 +1,5 @@
 packages:
   - apps/*
-  - "!apps/jadens-printer"
   - "!apps/hoa"
   - "!apps/uniden-r"
 

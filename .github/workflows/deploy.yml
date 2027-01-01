@@ -35,7 +35,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version-file: apps/jadens-printer/.bun-version
+          bun-version: "1.3.13"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,15 +63,6 @@ jobs:
           bun run --cwd apps/uniden-r check
           bun run --cwd apps/uniden-r test
           bun run --cwd apps/uniden-r build
-
-      - name: Check JADENS printer app
-        working-directory: apps/jadens-printer
-        run: |
-          bun install --frozen-lockfile
-          bun run check
-          bun test
-          bun run test:model
-          bun run build
 
       - name: Check flake
         run: nix flake check
