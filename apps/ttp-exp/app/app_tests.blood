@@ -1,0 +1,811 @@
+namespace ttp.app
+
+fn t_utf8(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(s)
+    out
+}
+
+fn t_storage_present(raw: str) -> Vec<u8> {
+    let out: Vec<u8> = [1u8]
+    out.push_str(raw)
+    out
+}
+
+fn t_read_u32(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1u64].to_u32() << 8u32)
+        | (data[pos + 2u64].to_u32() << 16u32)
+        | (data[pos + 3u64].to_u32() << 24u32)
+}
+
+fn t_pointer(local_x: f64, local_y: f64, width: f64, height: f64, pointer_id: i32) -> web.PointerEvent {
+    web.PointerEvent {
+        button: 0u8,
+        x: local_x.to_f32(),
+        y: local_y.to_f32(),
+        kind: .Mouse,
+        buttons: 1u16,
+        pointer_id: pointer_id,
+        local_x: local_x.to_f32(),
+        local_y: local_y.to_f32(),
+        width: width.to_f32(),
+        height: height.to_f32(),
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+    }
+}
+
+fn t_tspl_with_bitmap() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("SIZE 4.00,0.25\r\nGAP 0.38,0\r\nSPEED 2\r\nDENSITY 1\r\nDIRECTION 1,0\r\nCLS\r\nBITMAP 128,1,1,1,0,")
+    out.push_byte(0x7Fu8)
+    out.push_str("\r\nPRINT 3,1\r\n")
+    out
+}
+
+fn t_tspl_no_bitmap() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("SIZE 4.00,0.3\r\nBLINE 0.2,0\r\nSPEED 2\r\nDENSITY 1\r\nDIRECTION 1,0\r\nCLS\r\nPRINT 2,1\r\n")
+    out
+}
+
+fn t_file(name: str, bytes: Vec<u8>) -> web.FileData {
+    web.FileData {
+        name: name.clone(),
+        mime: "application/octet-stream".clone(),
+        size: bytes.len(),
+        last_modified_ms: 0i64,
+        bytes: bytes.clone(),
+    }
+}
+
+test "initial html renders the exact stake printer structure and defaults" {
+    let t = web.TestApp.new(app(), ())?
+    let html = t.render_html()
+    assert html.contains("class=\"app\"")
+    assert html.contains("class=\"toasts\"")
+    assert html.contains("aria-label=\"Notifications\"")
+    assert html.contains("class=\"toolbar\"")
+    assert html.contains("aria-label=\"Printer toolbar\"")
+    assert html.contains("id=\"appMenuBtn\"")
+    assert html.contains("class=\"app-menu-trigger\"")
+    assert html.contains("popovertarget=\"appMenu\"")
+    assert html.contains("aria-controls=\"appMenu\"")
+    assert html.contains("aria-expanded=\"false\"")
+    assert html.contains("id=\"connectionDot\"")
+    assert html.contains("data-connected=\"false\"")
+    assert html.contains("id=\"modeGranularBtn\"")
+    assert html.contains("aria-pressed=\"true\"")
+    assert html.contains(">Single<")
+    assert html.contains("id=\"modeListBtn\"")
+    assert html.contains("aria-pressed=\"false\"")
+    assert html.contains(">List<")
+    assert html.contains("id=\"printBtn\"")
+    assert html.contains(">Print<")
+    assert html.contains("id=\"appMenu\"")
+    assert html.contains("class=\"app-menu\"")
+    assert html.contains("popover=\"auto\"")
+    assert html.contains("id=\"importBtn\"")
+    assert html.contains(">Import TSPL<")
+    assert html.contains("id=\"dlBtn\"")
+    assert html.contains(">Export TSPL<")
+    assert html.contains("id=\"connectBtn\"")
+    assert html.contains("id=\"connectLabel\"")
+    assert html.contains(">Connect printer<")
+    assert html.contains("class=\"sheet\"")
+    assert html.contains("class=\"workspace\"")
+    assert html.contains("class=\"form\"")
+    assert html.contains("id=\"granularInputs\"")
+    assert html.contains("id=\"name\"")
+    assert html.contains("id=\"line2\"")
+    assert html.contains("id=\"copies\"")
+    assert html.contains("id=\"listInputs\" hidden")
+    assert html.contains("id=\"listText\"")
+    assert html.contains("id=\"listSummary\"")
+    assert html.contains(">Paste a list to preview the labels.<")
+    assert html.contains("id=\"listErrors\"")
+    assert html.contains("id=\"listLine2\"")
+    assert html.contains("id=\"offsetX\"")
+    assert html.contains("id=\"offsetXUnits\"")
+    assert html.contains("id=\"offsetXIn\"")
+    assert html.contains(">0.6305<")
+    assert html.contains("id=\"offsetY\"")
+    assert html.contains("id=\"offsetYIn\"")
+    assert html.contains(">0.0049<")
+    assert html.contains("id=\"importFile\"")
+    assert html.contains("accept=\".tspl,.tsplk,.prn,.bin,application/octet-stream\"")
+    assert html.contains("id=\"clearImportBtn\"")
+    assert html.contains(">Clear imported bitmap<")
+    assert html.contains("id=\"importStatus\"")
+    assert html.contains("Imported bitmap. Text cannot be recovered from pixels. Clear it to edit text.")
+    assert html.contains("<details")
+    assert html.contains("<summary>Advanced settings</summary>")
+    assert html.contains("id=\"printHeight\"")
+    assert html.contains("id=\"reg\"")
+    assert html.contains("id=\"speed\"")
+    assert html.contains("id=\"gap\"")
+    assert html.contains("id=\"direction\"")
+    assert html.contains("Keep calibrated settings")
+    assert html.contains("Direction 0 (rotate 180\u{00b0})")
+    assert html.contains("id=\"density\"")
+    assert html.contains("Density (0\u{2013}15)")
+    assert html.contains("name=\"alignmentDot\"")
+    assert html.contains("Alignment angle")
+    assert html.contains("name=\"showOffsetGuides\"")
+    assert html.contains("Show offset lines")
+    assert html.contains("id=\"granularPreview\"")
+    assert html.contains("id=\"preview\"")
+    assert html.contains("aria-label=\"Stake label showing the left cut-out and bitmap offset guides\"")
+    assert html.contains("id=\"wireBitmap\"")
+    assert html.contains("id=\"tsplPreview\"")
+    assert html.contains("SIZE 4.00,0.25")
+    assert html.contains("GAP 0.38,0")
+    assert html.contains("PRINT 1,1")
+    assert html.contains("id=\"listPreviews\"") && html.contains("hidden></div>")
+    assert html.contains("aria-label=\"Restore default for X offset\"")
+    assert html.contains("M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6")
+    assert t.state().settings.name == ""
+    assert t.state().settings.offset_x == "128"
+    assert t.state().settings.offset_y == "1"
+    assert t.state().settings.list_line2 == "www.roothappyplants.com"
+    assert t.state().settings.edit_mode == "granular"
+    assert !t.state().connected
+    assert !t.state().printing
+    assert !t.state().connecting
+    assert t.state().raster_cache.is_empty()
+}
+
+test "storage restore decodes saved state, migrates legacy pad keys, and reports corruption" {
+    let t = web.TestApp.new(app(), ())?
+    let saved = "{\"name\":\"Rose\",\"line2\":\"Sub\",\"offsetX\":\"200\",\"offsetY\":\"3\",\"copies\":\"4\",\"printHeight\":\"0.3\",\"reg\":\"bline\",\"gap\":\"0.2\",\"speed\":\"4\",\"density\":\"8\",\"direction\":\"0\",\"editMode\":\"granular\",\"listText\":\"\",\"alignmentDot\":\"1\",\"showOffsetGuides\":\"1\",\"importedBitmap\":{\"stride\":1,\"height\":1,\"bytes\":[127]}}"
+    t.send(.StorageGetReply(.Ok { data: t_storage_present(saved) }))
+    let s = t.state()
+    assert s.storage_loaded
+    assert s.settings.name == "Rose"
+    assert s.settings.line2 == "Sub"
+    assert s.settings.offset_x == "200"
+    assert s.settings.offset_y == "3"
+    assert s.settings.copies == "4"
+    assert s.settings.reg == "bline"
+    assert s.settings.speed == "4"
+    assert s.settings.density == "8"
+    assert s.settings.direction == "0"
+    assert s.alignment_dot && s.show_offset_guides
+    match s.imported_bitmap {
+        .Some(b) => {
+            assert b.stride == 1u32 && b.height == 1u32 && b.bytes[0u64] == 127u8
+        },
+        .None => assert false,
+    }
+    assert s.raster_cache.is_empty()
+    let html = t.render_html()
+    assert html.contains("value=\"Rose\"")
+    assert html.contains("value=\"Sub\"")
+    assert html.contains("value=\"200\"")
+    assert html.contains(">0.9852<")
+    assert html.contains("BITMAP 200,3,")
+
+    let legacy = web.TestApp.new(app(), ())?
+    legacy.send(.StorageGetReply(.Ok { data: t_storage_present("{\"padX\":\"0.5\",\"padY\":\"1\",\"name\":\"Legacy\"}") }))
+    assert legacy.state().settings.offset_x == "102"
+    assert legacy.state().settings.offset_y == "203"
+    assert legacy.state().settings.name == "Legacy"
+    assert legacy.state().raster_cache.len() == 1u64
+    assert cached_bitmap(legacy.state(), "Legacy", "").is_some()
+    let legacy_html = legacy.render_html()
+    assert legacy_html.contains("BITMAP 102,203,")
+    assert legacy_html.contains("binary pixels:")
+
+    let saved_text = web.TestApp.new(app(), ())?
+    saved_text.send(.StorageGetReply(.Ok { data: t_storage_present("{\"name\":\"Restored\",\"line2\":\"Subline\"}") }))
+    assert saved_text.state().raster_cache.len() == 1u64
+    assert cached_bitmap(saved_text.state(), "Restored", "Subline").is_some()
+    let saved_html = saved_text.render_html()
+    assert saved_html.contains("BITMAP 128,1,")
+    assert saved_html.contains("binary pixels:")
+
+    let bad = web.TestApp.new(app(), ())?
+    bad.send(.StorageGetReply(.Ok { data: t_storage_present("{broken json") }))
+    assert bad.state().storage_loaded
+    assert bad.state().settings.name == ""
+    assert bad.state().error_msg == "Could not restore saved settings. Using defaults."
+    let bad_html = bad.render_html()
+    assert bad_html.contains("id=\"errorMessage\"")
+    assert bad_html.contains("Could not restore saved settings. Using defaults.")
+
+    let missing = web.TestApp.new(app(), ())?
+    missing.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert missing.state().storage_loaded
+    assert missing.state().error_msg == ""
+    assert missing.state().settings.offset_x == "128"
+}
+
+test "single mode edits, raster cache fill, reset buttons, alignment and guides update state" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert t.input("name", "Rose")
+    assert t.input("line2", "Pink")
+    assert t.input("copies", "3")
+    assert t.input("offsetX", "250")
+    assert t.input("offsetY", "10")
+    assert t.input("gap", "0.5")
+    assert t.input("printHeight", "0.5")
+    assert t.input("density", "9")
+    let s = t.state()
+    assert s.settings.name == "Rose"
+    assert s.settings.line2 == "Pink"
+    assert s.settings.copies == "3"
+    assert s.settings.offset_x == "250"
+    assert s.settings.offset_y == "10"
+    assert s.settings.gap == "0.5"
+    assert s.settings.print_height == "0.5"
+    assert s.settings.density == "9"
+    assert s.raster_cache.len() == 2u64
+    match cached_bitmap(s, "Rose", "") {
+        .Some(b) => assert b.stride > 0u32 && b.height > 0u32 && b.bytes.len() > 0u64,
+        .None => assert false,
+    }
+    let final_bitmap = cached_bitmap(s, "Rose", "Pink")
+    match final_bitmap {
+        .Some(b) => {
+            assert b.stride > 0u32 && b.height > 0u32 && b.bytes.len() > 0u64
+        },
+        .None => assert false,
+    }
+
+    let html_before = t.render_html()
+    assert html_before.contains("value=\"Rose\"")
+    assert html_before.contains("value=\"250\"")
+    assert html_before.contains("1.2315")
+    assert html_before.contains("PRINT 3,1")
+    assert html_before.contains("BITMAP 250,10,")
+    assert html_before.contains("binary pixels:")
+    assert !html_before.contains("binary pixels: 0 bytes>")
+
+    // Unchanged text does not trigger another raster request.
+    t.send(.SetSetting("copies".clone(), "5".clone()))
+    assert t.state().raster_cache.len() == 2u64
+
+    // Reset restores defaults.
+    assert t.click("reset-offsetX")
+    assert t.state().settings.offset_x == "128"
+    assert t.click("reset-gap")
+    assert t.state().settings.gap == "0.38"
+    assert t.click("reset-reg")
+    assert t.state().settings.reg == "gap"
+
+    // Select change helper is exercised via messages too.
+    t.send(.SetSetting("reg".clone(), "bline".clone()))
+    t.send(.SetSetting("speed".clone(), "4".clone()))
+    t.send(.SetSetting("direction".clone(), "0".clone()))
+    assert t.state().settings.reg == "bline"
+    assert t.state().settings.speed == "4"
+    assert t.state().settings.direction == "0"
+
+    // Alignment and guides checkboxes.
+    assert t.toggle("alignmentDot", true)
+    assert t.state().alignment_dot
+    assert t.toggle("showOffsetGuides", true)
+    assert t.state().show_offset_guides
+    let html_toggles = t.render_html()
+    assert html_toggles.contains("name=\"alignmentDot\"")
+    assert html_toggles.contains("checked")
+    assert t.toggle("showOffsetGuides", false)
+    assert !t.state().show_offset_guides
+
+    // Storage failure surfaces the storage unavailable toast.
+    t.send(.StorageSetReply(.Err { message: "quota".clone() }))
+    assert t.state().error_msg == "Browser storage is unavailable. Changes will not survive refresh."
+    let seq = t.state().error_seq
+    assert t.click("dismissError")
+    assert t.state().error_msg == ""
+    assert t.state().error_seq > seq
+}
+
+test "22-row plant list fixture parses and summarizes" {
+    let fixture = "H. lacunosa \u{2018}Silver Edge\u{2019}            64\nH. lacunosa \u{2018}Silvana\u{2019}                32\nH. walliniana \u{2018}Kinabalu\u{2019}             32\nH. minutiflora                       32\nH. lacunosa \u{2018}Red Leaf\u{2019}               32\nH. lacunosa \u{2018}Asami\u{2019}                  32\nH. bakoensis \u{2018}Albomarginata\u{2019}         64\nH. lacunosa \u{2018}Mint Coin\u{2019}              32\nH. lacunosa \u{2018}Souma\u{2019}                  32\nH. lacunosa \u{2018}Black Silver\u{2019}           64\nH. lacunosa \u{2018}Winter Pandora\u{2019}         96\nH. polyneura \u{2018}Inner Variegated\u{2019}      32\nA. \u{2018}Thai Pink\u{2019}                       40\nH. sp. Buntok                        64\nH. lacunosa \u{2018}Minara\u{2019}                 160\nH. lacunosa \u{2018}Violet\u{2019}                  96\nH. kanyakumariana \u{2018}Inner Variegated\u{2019} 16\nH. walliniana \u{2018}Variegated\u{2019}           32\nH. sp. \u{2018}Mini Coin\u{2019} Borneo Silver     32\nH. lacunosa \u{2018}Variegated\u{2019}             96\nH. sigillatis                        64\nH. \u{2018}Mathilde\u{2019} Gray Fairy             48"
+    let parsed = ttp.core.parse_plant_list(fixture)
+    assert parsed.entries.len() == 22u64
+    assert parsed.total == 1192u32
+    assert parsed.errors.is_empty()
+    assert parsed.entries[0u64].name == "H. lacunosa \u{2018}Silver Edge\u{2019}"
+    assert parsed.entries[0u64].copies == 64u32
+    assert parsed.entries[21u64].name == "H. \u{2018}Mathilde\u{2019} Gray Fairy"
+    assert parsed.entries[21u64].copies == 48u32
+    let s0 = init(())
+    s0.settings.edit_mode = "list".clone()
+    s0.settings.list_text = fixture
+    assert list_summary(s0) == "22 batches \u{00b7} 1,192 labels"
+    assert !list_invalid(s0)
+}
+
+test "list mode renders a 3-row fixture, rasterizes synchronously, and validates rows" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert t.click("modeListBtn")
+    assert t.state().settings.edit_mode == "list"
+    let html_list = t.render_html()
+    assert html_list.contains("class=\"granular-inputs\" hidden")
+    assert !html_list.contains("id=\"listInputs\" hidden")
+    assert html_list.contains("Your parsed labels will appear here.")
+
+    let fixture = "H. lacunosa \u{2018}Silver Edge\u{2019}            64\nH. sp. Buntok                        64\nH. \u{2018}Mathilde\u{2019} Gray Fairy             48"
+    assert t.input("listText", fixture)
+    let s = t.state()
+    assert s.settings.list_text == fixture
+    assert s.raster_cache.len() == 3u64
+    assert cached_bitmap(s, "H. lacunosa \u{2018}Silver Edge\u{2019}", "www.roothappyplants.com").is_some()
+    assert cached_bitmap(s, "H. \u{2018}Mathilde\u{2019} Gray Fairy", "www.roothappyplants.com").is_some()
+    let html = t.render_html()
+    assert html.contains("3 batches")
+    assert html.contains("176 labels")
+    assert html.contains("id=\"batch-canvas-0\"")
+    assert html.contains("id=\"batch-canvas-2\"")
+    assert html.contains("H. sp. Buntok")
+    assert html.contains("48 labels")
+    match current_jobs(s) {
+        .Ok(js) => {
+            assert js.len() == 3u64
+            let first_job = std.text.from_utf8_lossy(js[0u64].bytes.view_of())
+            assert first_job.contains("BITMAP 128,1,")
+            assert first_job.contains("PRINT 64,1")
+            let last_job = std.text.from_utf8_lossy(js[2u64].bytes.view_of())
+            assert last_job.contains("BITMAP 128,1,")
+            assert last_job.contains("PRINT 48,1")
+        },
+        .Err(_) => assert false,
+    }
+
+    // Invalid rows show errors and disable print/export.
+    assert t.input("listText", "BadRow\nRose 0\nTulip 1000\nLily 5")
+    let bad = t.state()
+    let html_bad = t.render_html()
+    assert html_bad.contains("1 batches")
+    assert html_bad.contains("5 labels")
+    assert html_bad.contains("fix 3 invalid rows before printing")
+    assert html_bad.contains("Line 1: End the line with a whole-number quantity, separated by spaces or a tab.")
+    assert html_bad.contains("Line 2: Quantity must be between 1 and 999.")
+    assert html_bad.contains("Line 3: Quantity must be between 1 and 999.")
+    assert list_invalid(bad)
+    assert !t.click("printBtn")
+    assert !t.click("appMenu/dlBtn")
+    t.send(.Export)
+    assert t.state().error_msg == "Fix the list errors before printing or downloading."
+
+    // Empty list summary.
+    assert t.input("listText", "")
+    let empty_html = t.render_html()
+    assert empty_html.contains("Paste a list to preview the labels.")
+    assert empty_html.contains("Your parsed labels will appear here.")
+}
+
+test "TSPL import applies merged settings and bitmap, rejects bad files, and clears imported bitmap" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert t.input("name", "Existing")
+    t.send(.SetSetting("speed".clone(), "5".clone()))
+    let files: Vec<web.FileData> = [t_file("label.tspl", t_tspl_with_bitmap())]
+    t.send(.ImportFiles(.Ok(files)))
+    let s = t.state()
+    assert s.error_msg == ""
+    assert s.settings.name == ""
+    assert s.settings.line2 == ""
+    assert s.settings.reg == "gap"
+    assert s.settings.speed == "2"
+    assert s.settings.density == "1"
+    assert s.settings.direction == "1"
+    assert s.settings.print_height == "0.25"
+    assert s.settings.gap == "0.38"
+    assert s.settings.copies == "3"
+    assert s.settings.offset_x == "128"
+    assert s.settings.offset_y == "1"
+    assert s.settings.edit_mode == "granular"
+    assert s.import_file_gen == 1u64
+    let s = t.state()
+    match s.imported_bitmap {
+        .Some(b) => {
+            assert b.stride == 1u32 && b.height == 1u32 && b.bytes[0u64] == 127u8
+        },
+        .None => assert false,
+    }
+    let html = t.render_html()
+    assert html.contains("id=\"clearImportBtn\"")
+    assert html.contains("id=\"importStatus\"")
+    assert html.contains("BITMAP 128,1,1,1,0,")
+    assert html.contains("value=\"3\"")
+
+    // Import without bitmap clears a previous bitmap and preserves existing offsets.
+    t.send(.SetSetting("offsetX".clone(), "300".clone()))
+    t.send(.SetSetting("offsetY".clone(), "20".clone()))
+    let no_bmp: Vec<web.FileData> = [t_file("plain.tspl", t_tspl_no_bitmap())]
+    t.send(.ImportFiles(.Ok(no_bmp)))
+    let s2 = t.state()
+    assert s2.imported_bitmap.is_none()
+    assert s2.settings.reg == "bline"
+    assert s2.settings.gap == "0.2"
+    assert s2.settings.copies == "2"
+    assert s2.settings.offset_x == "300"
+    assert s2.settings.offset_y == "20"
+
+    // Clear imported bitmap button.
+    let with_bmp: Vec<web.FileData> = [t_file("label.tspl", t_tspl_with_bitmap())]
+    t.send(.ImportFiles(.Ok(with_bmp)))
+    assert t.state().imported_bitmap.is_some()
+    assert t.click("clearImportBtn")
+    assert t.state().imported_bitmap.is_none()
+
+    // Oversized rejection.
+    t.send(.ImportFiles(.Err(.TooLarge { name: "big.tspl".clone(), size: 2000000u64, max: 1048576u64 })))
+    assert t.state().error_msg == "Import failed: TSPL file exceeds 1 MB."
+    assert t.state().import_file_gen == 4u64
+
+    // Unsupported command rejection.
+    let bad_tspl: Vec<web.FileData> = [t_file("bad.tspl", t_utf8("SIZE 4.00,0.25\r\nKILL \"*\"\r\nCLS\r\nPRINT 1,1\r\n"))]
+    t.send(.ImportFiles(.Ok(bad_tspl)))
+    assert t.state().error_msg.contains("Import failed: Unsupported TSPL command:")
+    assert t.state().error_msg.contains("Import a file exported by this app.")
+
+    // Parse failure leaves settings intact.
+    let before = t.state().settings.offset_x.clone()
+    let truncated: Vec<web.FileData> = [t_file("trunc.tspl", t_utf8("SIZE 4.00,0.25\r\nCLS\r\nBITMAP 0,0,2,2,0,abc"))]
+    t.send(.ImportFiles(.Ok(truncated)))
+    assert t.state().error_msg == "Import failed: Bitmap pixel data is truncated."
+    assert t.state().settings.offset_x == before
+}
+
+test "export builds single and list payloads and rejects invalid lists" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert export_filename(t.state()) == "label.tspl"
+    assert t.input("name", "Rose")
+    assert cached_bitmap(t.state(), "Rose", "").is_some()
+    match export_bytes(t.state()) {
+        .Ok(bytes) => {
+            assert bytes.len() > 20u64
+            let text = std.text.from_utf8_lossy(bytes)
+            assert text.contains("SIZE 4.00,0.25")
+            assert text.contains("BITMAP 128,1,")
+            assert text.contains("PRINT 1,1")
+        },
+        .Err(_) => assert false,
+    }
+    let single_ok = current_jobs(t.state())
+    match single_ok {
+        .Ok(jobs) => {
+            assert jobs.len() == 1u64 && jobs[0u64].name == "Rose" && jobs[0u64].copies == 1u32
+            let job_text = std.text.from_utf8_lossy(jobs[0u64].bytes.view_of())
+            assert job_text.contains("BITMAP 128,1,")
+        },
+        .Err(_) => assert false,
+    }
+    t.send(.Export)
+    assert t.state().error_msg == ""
+
+    assert t.click("modeListBtn")
+    assert export_filename(t.state()) == "labels.tspl"
+    assert t.input("listText", "Rose 2\nTulip 3")
+    assert export_filename(t.state()) == "labels.tspl"
+    match export_bytes(t.state()) {
+        .Ok(bytes) => {
+            let text = std.text.from_utf8_lossy(bytes)
+            assert text.contains("BITMAP 128,1,")
+            assert text.contains("PRINT 2,1")
+            assert text.contains("PRINT 3,1")
+            // Two jobs concatenated.
+            let first_size = text.find("SIZE 4.00") ?? 1000u64
+            assert first_size == 0u64
+            let first_print = text.find("PRINT 2,1") ?? 0u64
+            let rest = text[first_print..text.len()].clone()
+            assert rest.contains("SIZE 4.00")
+        },
+        .Err(_) => assert false,
+    }
+    t.send(.Export)
+    assert t.state().error_msg == ""
+
+    assert t.input("listText", "Broken")
+    match export_bytes(t.state()) {
+        .Ok(_) => assert false,
+        .Err(msg) => assert msg == "Fix the list errors before printing or downloading.",
+    }
+    t.send(.Export)
+    assert t.state().error_msg == "Fix the list errors before printing or downloading."
+}
+
+test "webusb connect, disconnect, auto-connect, unsolicited disconnect, and missing WebUSB" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    // Missing WebUSB error.
+    t.send(.UsbProbeReply(.Ok { data: [0u8] }))
+    assert !t.state().has_web_usb
+    t.send(.Connect)
+    assert t.state().error_msg == "WebUSB is not available here. Open this in Chrome or Edge, over https or localhost."
+    assert !t.state().connecting && !t.state().connected
+
+    // Probe available then connect.
+    t.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    assert t.state().has_web_usb
+    t.send(.Connect)
+    assert t.state().connecting
+    assert !t.state().connected
+    t.send(.UsbConnectReply(.Err { message: "Access denied".clone() }))
+    assert !t.state().connecting
+    assert !t.state().connected
+    assert t.state().error_msg == "Connect failed: Access denied"
+    t.send(.Connect)
+    assert t.state().connecting
+    t.send(.UsbConnectReply(.Ok { data: [] }))
+    assert t.state().connected
+    assert !t.state().connecting
+    assert t.state().error_msg == ""
+    let html = t.render_html()
+    assert html.contains("data-connected=\"true\"")
+    assert html.contains("Disconnect printer")
+
+    // Disconnect error then success.
+    t.send(.Connect)
+    assert !t.state().connected
+    t.send(.UsbDisconnectReply(.Err { message: "close failed".clone() }))
+    assert t.state().error_msg == "Disconnect failed: close failed"
+    t.send(.Connect)
+    t.send(.UsbConnectReply(.Ok { data: [] }))
+    assert t.state().connected
+    t.send(.Connect)
+    t.send(.UsbDisconnectReply(.Ok { data: [] }))
+    assert !t.state().connected
+
+    // Auto-connect sets connected when attached.
+    let auto = web.TestApp.new(app(), ())?
+    auto.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    auto.send(.UsbAutoReply(.Ok { data: [1u8] }))
+    assert auto.state().connected
+    // Unsolicited disconnect clears connection and reports.
+    auto.send(.UsbDisconnected([]))
+    assert !auto.state().connected
+    assert auto.state().error_msg == "Printer disconnected."
+    // A second disconnect does not overwrite the error.
+    auto.send(.DismissError)
+    auto.send(.UsbDisconnected([]))
+    assert auto.state().error_msg == ""
+
+    // Print while disconnected triggers Connect instead of printing.
+    let p = web.TestApp.new(app(), ())?
+    p.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    p.send(.Print)
+    assert p.state().connecting
+    assert !p.state().printing
+    assert p.state().print_jobs.is_empty()
+}
+
+test "sequential multi-job print sends jobs in order, advances progress, and stops on failure" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert t.click("modeListBtn")
+    assert t.input("listText", "Rose 2\nTulip 3")
+    // List entries rasterize synchronously on input.
+    assert t.state().raster_cache.len() == 2u64
+    assert cached_bitmap(t.state(), "Rose", "www.roothappyplants.com").is_some()
+    assert cached_bitmap(t.state(), "Tulip", "www.roothappyplants.com").is_some()
+    t.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    t.send(.UsbAutoReply(.Ok { data: [1u8] }))
+    assert t.state().connected
+    t.send(.Print)
+    let s = t.state()
+    assert s.printing
+    assert s.error_msg == ""
+    assert s.print_jobs.len() == 2u64
+    assert s.print_index == 0u64
+    let first_job = std.text.from_utf8_lossy(s.print_jobs[0u64].bytes.view_of())
+    assert first_job.contains("BITMAP 128,1,")
+    let second_job = std.text.from_utf8_lossy(s.print_jobs[1u64].bytes.view_of())
+    assert second_job.contains("BITMAP 128,1,")
+    assert s.progress_msg == "Sending batch 1 of 2 \u{00b7} Rose \u{00b7} 2 labels"
+    let html = t.render_html()
+    assert html.contains("id=\"printProgress\"")
+    assert html.contains("Sending batch 1 of 2")
+    // Busy ignores another print request.
+    t.send(.Print)
+    assert t.state().print_index == 0u64
+
+    t.send(.UsbTransferReply(.Ok { data: [] }))
+    let s2 = t.state()
+    assert s2.printing
+    assert s2.print_index == 1u64
+    assert s2.progress_msg == "Sending batch 2 of 2 \u{00b7} Tulip \u{00b7} 3 labels"
+    t.send(.UsbTransferReply(.Ok { data: [] }))
+    let done = t.state()
+    assert !done.printing
+    assert done.progress_msg == ""
+    assert done.print_jobs.is_empty()
+    assert done.print_index == 0u64
+    assert done.error_msg == ""
+
+    // Failure on batch 2 stops immediately without retry.
+    t.send(.Print)
+    assert t.state().printing && t.state().print_index == 0u64
+    t.send(.UsbTransferReply(.Ok { data: [] }))
+    assert t.state().print_index == 1u64
+    t.send(.UsbTransferReply(.Err { message: "USB transfer incomplete".clone() }))
+    let failed = t.state()
+    assert !failed.printing
+    assert failed.progress_msg == ""
+    assert failed.print_jobs.is_empty()
+    assert failed.error_msg == "Stopped at batch 2 of 2: USB transfer incomplete. Earlier batches were sent. This batch may be partially sent; do not retry the whole list blindly."
+    let html_failed = t.render_html()
+    assert html_failed.contains("Stopped at batch 2 of 2")
+
+    // Single mode prints one job.
+    let single = web.TestApp.new(app(), ())?
+    single.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    single.send(.UsbAutoReply(.Ok { data: [1u8] }))
+    single.send(.Print)
+    assert single.state().printing
+    assert single.state().print_jobs.len() == 1u64
+    assert single.state().progress_msg == "Sending batch 1 of 1 \u{00b7}  \u{00b7} 1 labels"
+    single.send(.UsbTransferReply(.Ok { data: [] }))
+    assert !single.state().printing
+    assert single.state().progress_msg == ""
+    assert single.state().error_msg == ""
+}
+
+test "pointer drag on offset guides updates offset fields and cursor state" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    // Without guides, pointer down does nothing.
+    let o0 = ttp.core.options(t.state().settings)
+    let x0 = ttp.core.printer_x(0.0)
+    let x1 = ttp.core.printer_x(o0.offset_x.to_f64())
+    let y1 = ttp.core.printer_y(o0.offset_y.to_f64())
+    let mid_x = (x0 + x1) / 2.0
+    let ev_down = t_pointer(mid_x, y1, 1600.0, 390.0, 5i32)
+    t.send(.PointerDown("#preview".clone(), ev_down))
+    assert !t.state().drag_active
+
+    assert t.toggle("showOffsetGuides", true)
+    assert t.state().show_offset_guides
+    t.send(.PointerDown("#preview".clone(), ev_down))
+    let s = t.state()
+    assert s.drag_active
+    assert s.drag_target == "#preview"
+    assert s.drag_axis == ttp.core.DragAxis.X
+    assert s.drag_pointer_id == 5i32
+    assert s.drag_start_dots == 128u32
+
+    let ev_move = t_pointer(mid_x + 10.0, y1, 1600.0, 390.0, 5i32)
+    t.send(.PointerMove("#preview".clone(), ev_move))
+    assert t.state().settings.offset_x == "134"
+
+    t.send(.PointerEnd("#preview".clone(), ev_move))
+    assert !t.state().drag_active
+    assert t.state().drag_target == ""
+
+    // Cursor hit testing when not dragging.
+    let ev_hover_x = t_pointer(mid_x, y1, 1600.0, 390.0, 5i32)
+    t.send(.PointerMove("#preview".clone(), ev_hover_x))
+    assert t.state().hover_cursor_value == "ew-resize"
+    let ev_hover_none = t_pointer(1.0, 1.0, 1600.0, 390.0, 5i32)
+    t.send(.PointerMove("#preview".clone(), ev_hover_none))
+    assert t.state().hover_cursor_value == "default"
+
+    // Y guide drag.
+    let y = web.TestApp.new(app(), ())?
+    y.send(.StorageGetReply(.Ok { data: [0u8] }))
+    assert y.toggle("showOffsetGuides", true)
+    y.send(.SetSetting("offsetY".clone(), "50".clone()))
+    let oy = ttp.core.options(y.state().settings)
+    let py0 = ttp.core.printer_y(0.0)
+    let py1 = ttp.core.printer_y(oy.offset_y.to_f64())
+    let mid_y = (py0 + py1) / 2.0
+    let px0 = ttp.core.printer_x(0.0)
+    let ev_y_down = t_pointer(px0 + 4.0, mid_y, 1600.0, 390.0, 9i32)
+    y.send(.PointerDown("#preview".clone(), ev_y_down))
+    assert y.state().drag_active
+    assert y.state().drag_axis == ttp.core.DragAxis.Y
+    let ev_y_move = t_pointer(px0 + 4.0, mid_y + 10.0, 1600.0, 390.0, 9i32)
+    y.send(.PointerMove("#preview".clone(), ev_y_move))
+    assert y.state().settings.offset_y == "56"
+    // Cancel ends drag.
+    y.send(.PointerEnd("#preview".clone(), ev_y_move))
+    assert !y.state().drag_active
+}
+
+test "toasts auto-dismiss after 10 seconds and ignore stale sequences" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    t.send(.StorageSetReply(.Err { message: "nope".clone() }))
+    let seq = t.state().error_seq
+    assert seq > 0u64
+    assert t.state().error_msg == "Browser storage is unavailable. Changes will not survive refresh."
+    t.tick("error-dismiss-${seq - 1u64}")
+    assert t.state().error_msg != ""
+    t.tick("error-dismiss-${seq}")
+    assert t.state().error_msg == ""
+}
+
+test "canvas2d BWC2 encoders are valid framed buffers for directions, guides, and bitmaps" {
+    let o1 = ttp.core.options(ttp.core.default_settings())
+    let plain = encode_tag_canvas(o1, .None, false)
+    assert plain.len() > 16u64
+    assert plain[0u64] == 0x42u8 && plain[1u64] == 0x57u8 && plain[2u64] == 0x43u8 && plain[3u64] == 0x32u8
+    assert plain[4u64] == 1u8 && plain[5u64] == 0u8 && plain[6u64] == 0u8 && plain[7u64] == 0u8
+    let ops_len = t_read_u32(plain, 8u64).to_u64()
+    let data_len = t_read_u32(plain, 12u64).to_u64()
+    assert ops_len > 0u64 && data_len > 0u64
+    assert plain.len() == 16u64 + ops_len + data_len
+    assert plain[16u64] == 1u8 // C2D_OP_SIZE
+    assert plain[17u64] == 0x00u8 && plain[18u64] == 0x00u8 && plain[19u64] == 0xc8u8 && plain[20u64] == 0x44u8
+
+    let guided = encode_tag_canvas(o1, .None, true)
+    assert guided.len() > plain.len()
+    let direction_settings = ttp.core.default_settings()
+    direction_settings.direction = "0".clone()
+    let o0 = ttp.core.options(direction_settings)
+    let rotated = encode_tag_canvas(o0, .None, false)
+    assert rotated.len() > plain.len()
+    assert rotated.len() != plain.len()
+
+    let bmp = ttp.core.PlacedBitmap {
+        x: 128u32,
+        y: 1u32,
+        stride: 1u32,
+        height: 1u32,
+        bytes: [0x7Fu8],
+    }
+    let with_bmp = encode_tag_canvas(o1, .Some(bmp.clone()), false)
+    assert with_bmp.len() > plain.len()
+    assert with_bmp.len() != plain.len()
+
+    let wire_none = encode_wire_bitmap_canvas(.None)
+    assert wire_none.len() >= 16u64
+    assert wire_none[0u64] == 0x42u8 && wire_none[1u64] == 0x57u8 && wire_none[2u64] == 0x43u8 && wire_none[3u64] == 0x32u8
+    let wire_some = encode_wire_bitmap_canvas(.Some(bmp))
+    assert wire_some.len() > wire_none.len()
+    assert wire_some[4u64] == 1u8
+    let w_ops = t_read_u32(wire_some, 8u64).to_u64()
+    let w_data = t_read_u32(wire_some, 12u64).to_u64()
+    assert wire_some.len() == 16u64 + w_ops + w_data
+    assert w_data >= 4u64
+}
+
+
+test "popover toggle updates menu_open and aria-expanded" {
+    let t = web.TestApp.new(app(), ())?
+    let html0 = t.render_html()
+    assert html0.contains("aria-expanded=\"false\"")
+    t.send(.MenuToggle(true))
+    assert t.state().menu_open
+    let html1 = t.render_html()
+    assert html1.contains("aria-expanded=\"true\"")
+    t.send(.MenuToggle(false))
+    assert !t.state().menu_open
+    assert t.render_html().contains("aria-expanded=\"false\"")
+}
+
+test "print sends bitmap TSPL immediately without waiting and details toggle persists" {
+    let t = web.TestApp.new(app(), ())?
+    t.send(.StorageGetReply(.Ok { data: [0u8] }))
+    t.send(.UsbProbeReply(.Ok { data: [1u8] }))
+    t.send(.UsbAutoReply(.Ok { data: [1u8] }))
+    assert t.state().connected
+
+    assert t.input("name", "Hoya")
+    assert cached_bitmap(t.state(), "Hoya", "").is_some()
+    t.send(.Print)
+    assert t.state().printing
+    assert t.state().print_jobs.len() == 1u64
+    let job_str = std.text.from_utf8_lossy(t.state().print_jobs[0u64].bytes.view_of())
+    assert job_str.contains("BITMAP 128,1,")
+    assert job_str.contains("PRINT 1,1")
+    t.send(.UsbTransferReply(.Ok { data: [] }))
+    assert !t.state().printing
+
+    assert !t.state().adv_open
+    t.send(.AdvToggle(true))
+    assert t.state().adv_open
+    assert t.render_html().contains("<details open>")
+    t.send(.AdvToggle(false))
+    assert !t.state().adv_open
+}

@@ -1,0 +1,232 @@
+namespace ttp.core
+
+// Shared text, whitespace and UTF-8 helpers used by the pure core modules.
+
+priv fn tu_utf8_len(c: u32) -> u64 {
+    if c <= 0x7Fu32 {
+        1u64
+    } else if c <= 0x7FFu32 {
+        2u64
+    } else if c <= 0xFFFFu32 {
+        3u64
+    } else {
+        4u64
+    }
+}
+
+priv fn tu_is_ascii_ws(b: u8) -> bool {
+    (b >= 0x09u8 && b <= 0x0Du8) || b == 0x20u8
+}
+
+// JavaScript String.prototype.trim / \s whitespace (WhiteSpace + LineTerminator).
+priv fn tu_is_js_ws(c: u32) -> bool {
+    if c == 0x09u32 || c == 0x0Au32 || c == 0x0Bu32 || c == 0x0Cu32 || c == 0x0Du32 || c == 0x20u32 {
+        return true
+    }
+    if c == 0xA0u32 || c == 0x1680u32 || c == 0x2028u32 || c == 0x2029u32 || c == 0x202Fu32 || c == 0x205Fu32 || c == 0x3000u32 || c == 0xFEFFu32 {
+        return true
+    }
+    c >= 0x2000u32 && c <= 0x200Au32
+}
+
+// Rust char::is_whitespace (Unicode White_Space), which also includes U+0085.
+priv fn tu_is_rust_ws(c: u32) -> bool {
+    if tu_is_js_ws(c) {
+        return true
+    }
+    c == 0x85u32
+}
+
+priv fn tu_trim_with(s: str, rust_ws: bool) -> str {
+    let start: u64 = 0u64
+    let end: u64 = 0u64
+    let pos: u64 = 0u64
+    let started = false
+    for c: u32 in s.chars() {
+        let len = tu_utf8_len(c)
+        let ws = if rust_ws { tu_is_rust_ws(c) } else { tu_is_js_ws(c) }
+        if !ws {
+            if !started {
+                start = pos
+                started = true
+            }
+            end = pos + len
+        }
+        pos += len
+    }
+    if !started {
+        return ""
+    }
+    s[start..end].clone()
+}
+
+priv fn tu_trim_js(s: str) -> str {
+    tu_trim_with(s, false)
+}
+
+priv fn tu_trim_rust(s: str) -> str {
+    tu_trim_with(s, true)
+}
+
+priv fn tu_trim_start_rust(s: str) -> str {
+    let len: u64 = 0u64
+    let found = false
+    for c: u32 in s.chars() {
+        let clen = tu_utf8_len(c)
+        if !found {
+            if tu_is_rust_ws(c) {
+                len += clen
+            } else {
+                found = true
+                break
+            }
+        }
+    }
+    if !found {
+        return ""
+    }
+    s[len..s.len()].clone()
+}
+
+priv fn tu_trim_start_js(s: str) -> str {
+    let len: u64 = 0u64
+    let found = false
+    for c: u32 in s.chars() {
+        let clen = tu_utf8_len(c)
+        if !found {
+            if tu_is_js_ws(c) {
+                len += clen
+            } else {
+                found = true
+                break
+            }
+        }
+    }
+    if !found {
+        return ""
+    }
+    s[len..s.len()].clone()
+}
+
+priv fn tu_trim_end_js(s: str) -> str {
+    let end: u64 = 0u64
+    let pos: u64 = 0u64
+    for c: u32 in s.chars() {
+        let len = tu_utf8_len(c)
+        if !tu_is_js_ws(c) {
+            end = pos + len
+        }
+        pos += len
+    }
+    s[0u64..end].clone()
+}
+
+// Collapse runs of whitespace (chosen flavor) to a single ASCII space and trim ends.
+priv fn tu_collapse_ws_with(s: str, rust_ws: bool) -> str {
+    let out = std.text.with_capacity(s.len())
+    let started = false
+    let in_ws = false
+    for c: u32 in s.chars() {
+        let ws = if rust_ws { tu_is_rust_ws(c) } else { tu_is_js_ws(c) }
+        if ws {
+            if started {
+                in_ws = true
+            }
+        } else {
+            if in_ws {
+                std.text.push(mut out, " ")
+                in_ws = false
+            }
+            std.text.push_scalar(mut out, c)
+            started = true
+        }
+    }
+    out
+}
+
+priv fn tu_collapse_ws(s: str) -> str {
+    tu_collapse_ws_with(s, false)
+}
+
+// First n Unicode scalar values.
+priv fn tu_take_chars(s: str, n: u64) -> str {
+    if n == 0u64 {
+        return ""
+    }
+    let out = std.text.with_capacity(s.len())
+    let count: u64 = 0u64
+    for c: u32 in s.chars() {
+        if count >= n {
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        count += 1u64
+    }
+    out
+}
+
+// Truncate at a safe UTF-8 boundary: at most limit UTF-16 code units (JS slice limits).
+priv fn tu_take_utf16(s: str, limit: u64) -> str {
+    let out = std.text.with_capacity(s.len())
+    let units: u64 = 0u64
+    for c: u32 in s.chars() {
+        let width: u64 = if c > 65535u32 { 2u64 } else { 1u64 }
+        if units + width > limit {
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        units += width
+    }
+    out
+}
+
+// Latin-1 byte-to-scalar mapping, matching Rust bytes.iter().map(|b| *b as char).
+priv fn tu_ascii_from_bytes(bytes: [u8]) -> str {
+    let out = std.text.with_capacity(bytes.len())
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        std.text.push_scalar(mut out, bytes[i].to_u32())
+        i += 1u64
+    }
+    out
+}
+
+priv fn tu_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 0x41u8 && b <= 0x5Au8 {
+        (b.to_u32() + 32u32).to_u8()
+    } else {
+        b
+    }
+}
+
+priv fn tu_ascii_upper_byte(b: u8) -> u8 {
+    if b >= 0x61u8 && b <= 0x7Au8 {
+        (b.to_u32() - 32u32).to_u8()
+    } else {
+        b
+    }
+}
+
+priv fn tu_ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if tu_ascii_lower_byte(a.byte(i)) != tu_ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn tu_ascii_upper_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        out.push_byte(tu_ascii_upper_byte(s.byte(i)))
+        i += 1u64
+    }
+    out.into_str_lossy()
+}

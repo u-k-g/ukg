@@ -1,0 +1,13 @@
+/// Static site builder for the experimental TTP-247 stake printer.
+Package {
+    name: "ttp.site"
+    src: "."
+    entry: "ttp.site.main"
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "ttp.app" }
+        Dep { name: "web" }
+        Dep { name: "web.build", caps: [.Fs, .Stdio] }
+    ]
+}

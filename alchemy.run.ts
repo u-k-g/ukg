@@ -61,6 +61,26 @@ const printer = await Website("stake-printer", {
 
 console.log(`Deployed TTP-247 printer: ${printer.url}`);
 
+const printerExp = await Website("stake-printer-exp", {
+  name: "ukg-ttp-exp",
+  build: "bun run --cwd apps/ttp-exp build",
+  assets: {
+    directory: "./apps/ttp-exp/dist",
+    html_handling: "auto-trailing-slash",
+    not_found_handling: "none",
+    _headers: `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: usb=(self), camera=(), microphone=(), geolocation=()
+  Cache-Control: no-cache`,
+  },
+  domains: [{ domainName: "exp.ttp.ukg.one", adopt: true }],
+  previewSubdomains: true,
+  url: true,
+});
+
+console.log(`Deployed experimental TTP-247 printer: ${printerExp.url}`);
+
 const uboFilters = await Website("ubo-filters", {
   name: "ukg-ubo-filters",
   assets: {

@@ -1,0 +1,765 @@
+namespace ttp.core
+
+priv fn ct_close(a: f64, b: f64, tol: f64) -> bool {
+    std.f64.abs(a - b) <= tol
+}
+
+priv fn ct_rgba_white(w: u64, h: u64) -> Vec<u8> {
+    Vec.filled(w * h * 4u64, 255u8)
+}
+
+priv fn ct_set_ink(mut pixels: Vec<u8>, width: u64, x: u64, y: u64) {
+    pixels.items.set((y * width + x) * 4u64, 0u8)
+}
+
+priv fn ct_err_of(result: Result<ParsedTspl, str>) -> str {
+    match result {
+        .Err(msg) => msg.clone(),
+        .Ok(_) => "",
+    }
+}
+
+priv fn ct_parse_ok(bytes: Vec<u8>) -> ParsedTspl {
+    let result = parse_tspl(bytes)
+    match result {
+        .Ok(parsed) => parsed,
+        .Err(_) => {
+            assert false
+            ParsedTspl {
+                has_print_height: false,
+                print_height: 0.0,
+                has_gap: false,
+                gap: 0.0,
+                reg: 0u8,
+                has_copies: false,
+                copies: 0u16,
+                has_speed: false,
+                speed: 0u8,
+                has_density: false,
+                density: 0u16,
+                has_direction: false,
+                direction: 0u8,
+                bitmap: .None,
+            }
+        },
+    }
+}
+
+test "bitmap: is_ink and packing" {
+    let px: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 127u8, 255u8, 255u8, 255u8, 128u8, 0u8, 0u8, 255u8]
+    assert is_ink(px, 0u64) == false
+    assert is_ink(px, 1u64) == true
+    assert is_ink(px, 2u64) == false
+    assert is_ink(px, 3u64) == false
+    assert is_ink(px, 4u64) == false
+
+    let white = Vec.filled(4u64, 255u8)
+    let packed_white = pack_bitmap(white, 1u32, 1u32)
+    assert std.slice.eq(packed_white.view_of(), [0xFFu8])
+    let mut_ink = Vec.filled(4u64, 255u8)
+    mut_ink.items.set(0u64, 0u8)
+    let packed_ink = pack_bitmap(mut_ink, 1u32, 1u32)
+    assert std.slice.eq(packed_ink.view_of(), [0x7Fu8])
+    let blank_wide = pack_bitmap(Vec.filled(4u64 * 9u64, 255u8), 9u32, 1u32)
+    assert blank_wide.len() == 2u64
+    assert std.slice.eq(blank_wide.view_of(), [0xFFu8, 0xFFu8])
+}
+
+test "bitmap: luma crop and pack" {
+    let luma = Vec.filled(100u64, 255u8)
+    luma.items.set(23u64, 0u8)
+    luma.items.set(68u64, 0u8)
+    let cropped = match crop_ink_luma(luma, 10u32, 10u32) {
+        .Some(c) => c,
+        .None => {
+            assert false
+            CroppedLuma { x: 0u32, y: 0u32, width: 0u32, height: 0u32, luma: [] }
+        },
+    }
+    assert cropped.x == 3u32 && cropped.y == 2u32 && cropped.width == 6u32 && cropped.height == 5u32
+    assert cropped.luma.len() == 30u64
+    assert cropped.luma[0] == 0u8
+    assert cropped.luma[29] == 0u8
+    assert cropped.luma[1] == 255u8
+
+    let luma2 = Vec.filled(100u64, 255u8)
+    luma2.items.set(23u64, 0u8)
+    luma2.items.set(68u64, 0u8)
+    let packed = match crop_and_pack_luma(luma2, 10u32, 10u32) {
+        .Some(b) => b,
+        .None => {
+            assert false
+            Bitmap { stride: 0u32, height: 0u32, bytes: [] }
+        },
+    }
+    assert packed.stride == 1u32 && packed.height == 5u32
+    assert std.slice.eq(packed.bytes.view_of(), [0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFBu8])
+
+    let blank = Vec.filled(100u64, 255u8)
+    assert crop_ink_luma(blank, 10u32, 10u32).is_none()
+    assert crop_and_pack_luma(blank, 10u32, 10u32).is_none()
+}
+
+test "bitmap: crop ink, stamp, unpack, paper" {
+    let blank = ct_rgba_white(10u64, 10u64)
+    assert crop_ink(blank, 10u32, 10u32).is_none()
+    ct_set_ink(mut blank, 10u64, 3u64, 2u64)
+    ct_set_ink(mut blank, 10u64, 8u64, 6u64)
+    let ink = match crop_ink(blank, 10u32, 10u32) {
+        .Some(c) => c,
+        .None => {
+            assert false
+            Cropped { x: 0u32, y: 0u32, width: 0u32, height: 0u32, pixels: [] }
+        },
+    }
+    assert ink.x == 3u32 && ink.y == 2u32 && ink.width == 6u32 && ink.height == 5u32
+    assert ink.pixels.len() == 6u64 * 5u64 * 4u64
+    assert ink.pixels[0] == 0u8
+    assert ink.pixels[(4u64 * 6u64 + 5u64) * 4u64] == 0u8
+
+    let source: Vec<u8> = [255u8, 255u8, 255u8, 255u8]
+    let stamped = stamp_alignment_dot(source, 2u32, 2u32)
+    assert source[0] == 255u8
+    assert std.slice.eq(stamped.view_of(), [0u8, 0u8, 127u8, 255u8])
+
+    let source2: Vec<u8> = [255u8, 255u8, 255u8, 255u8]
+    let placed = stamp_placed(PlacedBitmap { x: 1u32, y: 2u32, stride: 2u32, height: 2u32, bytes: source2 })
+    assert placed.x == 1u32 && placed.y == 2u32 && placed.stride == 2u32 && placed.height == 2u32
+    assert std.slice.eq(placed.bytes.view_of(), [0u8, 0u8, 127u8, 255u8])
+
+    let dot = empty_alignment_bitmap(128u32, 58u32)
+    assert dot.x == 128u32 && dot.y == 58u32 && dot.height == 8u32 && dot.stride == 1u32
+    assert dot.bytes.len() == 8u64
+    assert dot.bytes[0] == 0u8
+    let di: u64 = 1u64
+    while di < 8u64 {
+        assert dot.bytes[di] == 0x7Fu8
+        di += 1u64
+    }
+
+    let rgb = Bitmap { stride: 1u32, height: 1u32, bytes: [0x7Fu8] }
+    let unpacked = unpack_bitmap(rgb)
+    assert unpacked.len() == 32u64
+    assert unpacked[0] == 0u8 && unpacked[1] == 0u8 && unpacked[2] == 0u8 && unpacked[3] == 255u8
+    assert unpacked[4] == 255u8 && unpacked[5] == 255u8 && unpacked[6] == 255u8 && unpacked[7] == 255u8
+    let repacked = pack_bitmap(unpacked, 8u32, 1u32)
+    assert std.slice.eq(repacked.view_of(), rgb.bytes.view_of())
+
+    let paper = unpack_bitmap_paper(rgb)
+    assert paper[0] == 0u8 && paper[1] == 0u8 && paper[2] == 0u8 && paper[3] == 255u8
+    assert paper[4] == 255u8 && paper[5] == 254u8 && paper[6] == 251u8 && paper[7] == 255u8
+}
+
+test "tspl: reg mode and number formatting" {
+    assert RegMode.to_code(.Current) == 0u32
+    assert RegMode.to_code(.Gap) == 1u32
+    assert RegMode.to_code(.Bline) == 2u32
+    assert RegMode.to_code(.Continuous) == 3u32
+    assert RegMode.as_str(.Current) == "current"
+    assert RegMode.as_str(.Gap) == "gap"
+    assert RegMode.as_str(.Bline) == "bline"
+    assert RegMode.as_str(.Continuous) == "continuous"
+    match RegMode.from_str("gap") {
+        .Some(m) => assert m == .Gap,
+        .None => assert false,
+    }
+    match RegMode.from_str("bline") {
+        .Some(m) => assert m == .Bline,
+        .None => assert false,
+    }
+    match RegMode.from_str("nope") {
+        .Some(_) => assert false,
+        .None => assert true,
+    }
+
+    assert format_inches(0.38) == "0.38"
+    assert format_inches(0.35) == "0.35"
+    assert format_inches(0.0) == "0"
+    assert format_inches(1.0) == "1"
+    assert format_inches(0.625) == "0.625"
+    assert format_inches(0.0625) == "0.062"
+    assert format_inches(0.1875) == "0.188"
+    assert format_inches(-0.0) == "-0"
+    assert format_inches(0.9999) == "1"
+
+    assert format_f64_rust(0.25) == "0.25"
+    assert format_f64_rust(0.28) == "0.28"
+    assert format_f64_rust(0.625) == "0.625"
+    assert format_f64_rust(1.0) == "1"
+    assert format_f64_rust(4.0) == "4"
+    assert format_f64_rust(0.30000000000000004) == "0.30000000000000004"
+    assert format_f64_rust(1e-7) == "0.0000001"
+    assert format_f64_rust(1e21) == "1000000000000000000000"
+    assert format_f64_rust(-0.0) == "-0"
+}
+
+test "tspl: job parts, encode and build" {
+    let opts = JobOptions {
+        print_height: 0.28,
+        gap: 0.35,
+        copies: 1u32,
+        density: 8u32,
+        direction: 1u32,
+        speed: 3u32,
+        reg: 1u32,
+    }
+    let parts = job_parts(opts, .None)
+    assert parts.len() == 2u64
+    let preview = format_tspl_preview(parts)
+    assert preview == "SIZE 4.00,0.28\r\nGAP 0.35,0\r\nSPEED 3\r\nDENSITY 8\r\nDIRECTION 1,0\r\nCLS\r\nPRINT 1,1\r\n"
+
+    let bitmap = PlacedBitmap { x: 108u32, y: 6u32, stride: 1u32, height: 1u32, bytes: [0x7Fu8] }
+    let parts_bmp = job_parts(opts, .Some(bitmap))
+    assert parts_bmp.len() == 5u64
+    let pv = format_tspl_preview(parts_bmp)
+    assert pv.contains("BITMAP 108,6,1,1,0,<binary pixels: 1 bytes>\r\nPRINT 1,1\r\n")
+
+    let encoded = encode_parts(parts_bmp)
+    assert encoded.len() == 4u64 + (8u64 + 68u64) + (8u64 + 19u64) + (8u64 + 1u64) + (8u64 + 2u64) + (8u64 + 11u64)
+    assert std.bytes.load_u32_le(encoded, 0u64) == 5u32
+    assert std.bytes.load_u32_le(encoded, 4u64) == 0u32
+    assert std.bytes.load_u32_le(encoded, 8u64) == 68u32
+
+    let wire = build_tspl(opts, .Some(PlacedBitmap { x: 108u32, y: 6u32, stride: 1u32, height: 1u32, bytes: [0x7Fu8] }))
+    let text = std.text.from_utf8_lossy(wire)
+    assert text.contains("SIZE 4.00,0.28\r\nGAP 0.35,0")
+    assert text.contains("BITMAP 108,6,1,1,0,")
+    assert !text.contains("REFERENCE ")
+    assert !text.contains("SHIFT ")
+
+    let opts_ph = JobOptions { print_height: 0.625, gap: 0.35, copies: 1u32, density: 8u32, direction: 1u32, speed: 3u32, reg: 1u32 }
+    assert std.text.from_utf8_lossy(build_tspl(opts_ph, .None)).contains("SIZE 4.00,0.625\r\nGAP 0.35,0")
+
+    let regs: [u32; 3] = [0u32, 2u32, 3u32]
+    assert format_tspl_preview(job_parts(JobOptions { print_height: 0.25, gap: 0.5, copies: 1u32, density: 1u32, direction: 0u32, speed: 2u32, reg: 0u32 }, .None)).contains("DIRECTION 0,0\r\nCLS\r\n")
+    assert format_tspl_preview(job_parts(JobOptions { print_height: 0.25, gap: 0.5, copies: 1u32, density: 1u32, direction: 2u32, speed: 2u32, reg: 2u32 }, .None)).contains("BLINE 0.5,0")
+    assert format_tspl_preview(job_parts(JobOptions { print_height: 0.25, gap: 0.5, copies: 1u32, density: 1u32, direction: 3u32, speed: 2u32, reg: 3u32 }, .None)).contains("GAP 0,0")
+    let _ = regs
+}
+
+test "tspl: parse roundtrip and errors" {
+    let opts = JobOptions {
+        print_height: 0.28,
+        gap: 0.35,
+        copies: 1u32,
+        density: 8u32,
+        direction: 1u32,
+        speed: 3u32,
+        reg: 1u32,
+    }
+    let bitmap = PlacedBitmap { x: 108u32, y: 6u32, stride: 1u32, height: 1u32, bytes: [0u8] }
+    let bytes = build_tspl(opts, .Some(bitmap))
+    let parsed = ct_parse_ok(bytes)
+    assert parsed.has_print_height && ct_close(parsed.print_height, 0.28, 1e-12)
+    assert parsed.has_gap && ct_close(parsed.gap, 0.35, 1e-12)
+    assert parsed.reg == 1u8
+    assert parsed.has_copies && parsed.copies == 1u16
+    assert parsed.has_speed && parsed.speed == 3u8
+    assert parsed.has_density && parsed.density == 8u16
+    assert parsed.has_direction && parsed.direction == 1u8
+    match parsed.bitmap {
+        .Some(b) => {
+            assert b.x == 108u32 && b.y == 6u32 && b.stride == 1u32 && b.height == 1u32
+            assert std.slice.eq(b.bytes.view_of(), [0u8])
+        },
+        .None => assert false,
+    }
+    let encoded = encode_parsed_tspl(parsed)
+    assert std.bytes.load_u32_le(encoded, 0u64) == 127u32
+
+    let simple = ct_parse_ok(std.bytes.of_str("SIZE 4,0.28\r\nDIRECTION 1,0\r\nCLS\r\nPRINT 1,1\r\n"))
+    assert simple.has_print_height && simple.print_height == 0.28
+    assert simple.has_direction && simple.direction == 1u8
+    assert simple.has_copies && simple.copies == 1u16
+    assert !simple.has_gap && !simple.has_speed && !simple.has_density
+    assert simple.bitmap.is_none()
+    let simple_wire = encode_parsed_tspl(simple)
+    assert std.bytes.load_u32_le(simple_wire, 0u64) == 37u32
+    assert simple_wire.len() == 27u64
+    assert simple_wire[26] == 1u8
+
+    let directions: [str; 4] = ["0,0", "1,0", "0,1", "1,1"]
+    let di: u64 = 0u64
+    while di < 4u64 {
+        let line = ""
+        std.text.push(mut line, "SIZE 4,0.28\r\nDIRECTION ")
+        std.text.push(mut line, directions[di])
+        std.text.push(mut line, "\r\nCLS\r\nPRINT 1,1\r\n")
+        let p = ct_parse_ok(std.bytes.of_str(line))
+        assert p.has_direction && p.direction == di.to_u8()
+        di += 1u64
+    }
+
+    let binary_pixels: Vec<u8> = [13u8, 10u8, 0u8, 255u8]
+    let raw = ""
+    std.text.push(mut raw, "SIZE 4,0.28\r\nCLS\r\nBITMAP 5,6,1,4,0,")
+    let raw_bytes = std.bytes.of_str(raw)
+    raw_bytes.push_bytes(binary_pixels)
+    raw_bytes.push_bytes(std.bytes.of_str("\r\nPRINT 1,1\r\n"))
+    let bp = ct_parse_ok(raw_bytes)
+    match bp.bitmap {
+        .Some(b) => assert std.slice.eq(b.bytes.view_of(), binary_pixels.view_of()),
+        .None => assert false,
+    }
+
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nKILL \"*\"\r\nPRINT 1,1\r\n"))) == "Unsupported TSPL command: KILL \"*\". Import a file exported by this app."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nBITMAP 0,0,33,49,0,"))) == "Bitmap pixel data is truncated."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nPRINT 1,1\r\nPRINT 1,1\r\n"))) == "Only one print job can be imported."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nDIRECTION 2,0\r\nCLS\r\nPRINT 1,1\r\n"))) == "Unsupported TSPL command: DIRECTION 2,0. Import a file exported by this app."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nBITMAP 0,0,103,1,0,"))) == "Bitmap dimensions or coordinates are outside the supported range."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nBITMAP 0,0,2,2,0,abc"))) == "Bitmap pixel data is truncated."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nPRINT 1,1\r\n"))) == "Missing CLS before PRINT."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0.28\r\nCLS\r\nPRINT 0,1\r\n"))) == "Unsupported TSPL command: PRINT 0,1. Import a file exported by this app."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,0\r\nCLS\r\nPRINT 1,1\r\n"))) == "Invalid print height."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nGAP 1.1,0\r\nCLS\r\nPRINT 1,1\r\n"))) == "Invalid gap."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nGAP 0.3,0\r\nBLINE 0.4,0\r\nCLS\r\nPRINT 1,1\r\n"))) == "Conflicting registration commands."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nCLS\r\nCLS\r\nPRINT 1,1\r\n"))) == "Repeated command: CLS"
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nCLS\r\nPRINT 1,1\r\n"))) == ""
+    assert ct_err_of(parse_tspl(std.bytes.of_str("PRINT 1,1\r\n"))) == "Missing CLS before PRINT."
+    assert ct_err_of(parse_tspl(std.bytes.of_str(""))) == "Missing SIZE or PRINT command."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nBITMAP 1,2,1,1,0,\r\nCLS\r\nPRINT 1,1\r\n"))) == "Expected one bitmap after CLS."
+    assert ct_err_of(parse_tspl(std.bytes.of_str("SIZE 4,1\r\nCLS\r\nBITMAP 1,2,1,1,0,X"))) == "Missing line ending after bitmap pixels."
+    let big = Vec.filled(1048577u64, 0u8)
+    assert ct_err_of(parse_tspl(big)) == "TSPL file exceeds 1 MB."
+}
+
+priv fn ct_test_settings() -> Settings {
+    Settings {
+        name: "banana",
+        line2: "second line",
+        list_line2: "www.roothappyplants.com",
+        copies: "1",
+        offset_x: "108",
+        offset_y: "6",
+        print_height: "0.28",
+        reg: "gap",
+        gap: "0.35",
+        speed: "3",
+        density: "8",
+        direction: "1",
+        edit_mode: "granular",
+        list_text: "",
+    }
+}
+
+test "settings: defaults, options and is_default" {
+    let st = initial_state()
+    assert st.alignment_dot == false && st.show_offset_guides == false
+    assert st.imported_bitmap.is_none()
+    assert st.settings.offset_x == "128" && st.settings.offset_y == "1"
+    assert st.settings.print_height == "0.25" && st.settings.gap == "0.38"
+    assert st.settings.speed == "2" && st.settings.density == "1" && st.settings.direction == "1"
+    assert st.settings.list_line2 == "www.roothappyplants.com"
+    assert st.settings.name == "" && st.settings.line2 == ""
+    assert SETTINGS_KEY == "ukg.stake-printer.settings.v1"
+
+    let s = Settings {
+        name: "banana",
+        line2: "second line",
+        list_line2: "www.roothappyplants.com",
+        copies: "1",
+        offset_x: "108",
+        offset_y: "6",
+        print_height: "0.28",
+        reg: "gap",
+        gap: "0.35",
+        speed: "3",
+        density: "8",
+        direction: "1",
+        edit_mode: "granular",
+        list_text: "",
+    }
+    let o = options(s)
+    assert o.name == "banana" && o.line2 == "second line"
+    assert o.copies == 1u32 && o.density == 8u32
+    assert ct_close(o.print_height, 0.28, 1e-12) && ct_close(o.gap, 0.35, 1e-12)
+    assert o.reg == "gap" && o.speed == "3" && o.direction == "1"
+    assert o.offset_x == 108u32 && o.offset_y == 6u32
+
+    let s_empty = Settings { print_height: "", ..ct_test_settings() }
+    assert options(s_empty).print_height == 0.25
+    let s_zero = Settings { copies: "0", density: "0", gap: "", print_height: "0", offset_x: "65536", offset_y: "-5", ..ct_test_settings() }
+    let oz = options(s_zero)
+    assert oz.copies == 1u32
+    assert oz.density == 0u32
+    assert oz.gap == 0.0
+    assert oz.print_height == 0.25
+    assert oz.offset_x == 65535u32 && oz.offset_y == 0u32
+    let s_round = Settings { offset_x: "128.4", offset_y: "2.5", copies: " 42px", density: "", ..ct_test_settings() }
+    let orr = options(s_round)
+    assert orr.offset_x == 128u32 && orr.offset_y == 3u32
+    assert orr.copies == 42u32 && orr.density == 1u32
+    let s_clamp = Settings { print_height: "0.001", gap: "1.5", ..ct_test_settings() }
+    let oc = options(s_clamp)
+    assert oc.print_height == 0.01 && oc.gap == 1.5
+    let s_high = Settings { print_height: "100", ..ct_test_settings() }
+    assert options(s_high).print_height == 90.0
+
+    assert is_default("offsetX", "128") == true
+    assert is_default("offsetX", "128.0") == true
+    assert is_default("offsetX", "not the default") == false
+    assert is_default("copies", "1") == true
+    assert is_default("printHeight", "0.25") == true
+    assert is_default("gap", "0.38") == true
+    assert is_default("speed", "2") == true
+    assert is_default("direction", "1") == true
+    assert is_default("density", "1") == true
+    assert is_default("reg", "gap") == true
+    assert is_default("name", "") == true
+    assert is_default("name", "x") == false
+    assert is_default("bogus", "x") == false
+
+    assert format_dots_inches("128") == "0.6305"
+    assert format_dots_inches("1") == "0.0049"
+    assert format_dots_inches("0") == "0.0000"
+    assert format_dots_inches("-0") == "0.0000"
+    assert format_dots_inches("203") == "1.0000"
+    assert format_dots_inches("abc") == "NaN"
+    assert format_dots_inches("Infinity") == "Infinity"
+}
+
+test "settings: decode, encode, migration and bitmap" {
+    let initial_json = "{\"name\":\"\",\"line2\":\"\",\"listLine2\":\"www.roothappyplants.com\",\"copies\":\"1\",\"offsetX\":\"128\",\"offsetY\":\"1\",\"printHeight\":\"0.25\",\"reg\":\"gap\",\"gap\":\"0.38\",\"speed\":\"2\",\"density\":\"1\",\"direction\":\"1\",\"editMode\":\"granular\",\"listText\":\"\",\"alignmentDot\":\"0\",\"showOffsetGuides\":\"0\"}"
+    assert encode_settings(initial_state()) == initial_json
+
+    let state = SavedState {
+        settings: Settings {
+            name: "banana",
+            line2: "second line",
+            list_line2: "www.roothappyplants.com",
+            copies: "3",
+            offset_x: "108",
+            offset_y: "6",
+            print_height: "0.28",
+            reg: "gap",
+            gap: "0.35",
+            speed: "3",
+            density: "8",
+            direction: "1",
+            edit_mode: "granular",
+            list_text: "Plant 32",
+        },
+        imported_bitmap: .Some(Bitmap { stride: 1u32, height: 2u32, bytes: [0u8, 255u8] }),
+        alignment_dot: true,
+        show_offset_guides: true,
+    }
+    let encoded = encode_settings(state)
+    let restored = match decode_settings(.Some(encoded)) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            initial_state()
+        },
+    }
+    assert restored == state
+
+    match decode_settings(.None) {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    match decode_settings(.Some("")) {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    match decode_settings(.Some("[]")) {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    match decode_settings(.Some("null")) {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    match decode_settings(.Some("42")) {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    match decode_settings(.Some("{broken json")) {
+        .Ok(_) => assert false,
+        .Err(msg) => assert msg == "Invalid JSON",
+    }
+
+    let legacy = match decode_settings(.Some("{\"padX\":\"0.53\",\"padY\":\"0.03\",\"name\":\"Legacy text\"}")) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            initial_state()
+        },
+    }
+    assert legacy.settings.offset_x == "108"
+    assert legacy.settings.offset_y == "6"
+    assert legacy.settings.name == "Legacy text"
+
+    let invalid = match decode_settings(.Some("{\"direction\":\"invalid\",\"copies\":\"-1\",\"name\":42,\"offsetY\":\"Infinity\",\"importedBitmap\":{\"stride\":2,\"height\":1,\"bytes\":[999,0]}}")) {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            initial_state()
+        },
+    }
+    assert invalid == initial_state()
+
+    let long_name = ""
+    let li: u64 = 0u64
+    while li < 90u64 {
+        std.text.push(mut long_name, "a")
+        li += 1u64
+    }
+    let raw_long = ""
+    std.text.push(mut raw_long, "{\"name\":\"")
+    std.text.push(mut raw_long, long_name)
+    std.text.push(mut raw_long, "\"}")
+    let truncated = match decode_settings(.Some(raw_long)) {
+        .Ok(v) => v,
+        .Err(_) => initial_state(),
+    }
+    assert truncated.settings.name.len() == 40u64
+
+    let dot = decode_settings(.Some("{\"alignmentDot\":\"1\",\"showOffsetGuides\":\"1\"}"))
+    match dot {
+        .Ok(v) => assert v.alignment_dot && v.show_offset_guides,
+        .Err(_) => assert false,
+    }
+    let bad = decode_settings(.Some("{\"offsetX\":\"65536\",\"offsetY\":\"-1\",\"copies\":\"1000\",\"gap\":\"1.01\",\"density\":\"16\",\"printHeight\":\"90.01\"}"))
+    match bad {
+        .Ok(v) => assert v == initial_state(),
+        .Err(_) => assert false,
+    }
+    let numeric_empty = decode_settings(.Some("{\"offsetX\":\"\",\"copies\":\"\",\"gap\":\"\",\"density\":\"\",\"printHeight\":\"\"}"))
+    match numeric_empty {
+        .Ok(v) => {
+            assert v.settings.offset_x == "" && v.settings.copies == ""
+            assert v.settings.gap == "" && v.settings.density == ""
+            assert v.settings.print_height == ""
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "list: parsing and options" {
+    let list_text = "H. lacunosa ‘Silver Edge’            64\nH. lacunosa ‘Silvana’                32\nH. walliniana ‘Kinabalu’             32\nH. minutiflora                       32\nH. lacunosa ‘Red Leaf’               32\nH. lacunosa ‘Asami’                  32\nH. bakoensis ‘Albomarginata’         64\nH. lacunosa ‘Mint Coin’              32\nH. lacunosa ‘Souma’                  32\nH. lacunosa ‘Black Silver’           64\nH. lacunosa ‘Winter Pandora’         96\nH. polyneura ‘Inner Variegated’      32\nA. ‘Thai Pink’                       40\nH. sp. Buntok                        64\nH. lacunosa ‘Minara’                 160\nH. lacunosa ‘Violet’                 96\nH. kanyakumariana ‘Inner Variegated’ 16\nH. walliniana ‘Variegated’           32\nH. sp. ‘Mini Coin’ Borneo Silver     32\nH. lacunosa ‘Variegated’             96\nH. sigillatis                        64\nH. ‘Mathilde’ Gray Fairy             48"
+    let parsed = parse_plant_list(list_text)
+    assert parsed.errors.len() == 0u64
+    assert parsed.entries.len() == 22u64
+    assert parsed.total == 1192u32
+    assert parsed.entries[0].name == "H. lacunosa ‘Silver Edge’"
+    assert parsed.entries[0].copies == 64u32 && parsed.entries[0].line == 1u32
+    assert parsed.entries[14].copies == 160u32
+    assert parsed.entries[14].name == "H. lacunosa ‘Minara’"
+    assert parsed.entries[21].line == 22u32
+
+    let tricky = parse_plant_list("\n  H.   sp. Buntok\t64\r\n\r\nA. ‘Thai Pink’\u{a0} 40 ")
+    assert tricky.errors.len() == 0u64
+    assert tricky.total == 104u32
+    assert tricky.entries.len() == 2u64
+    assert tricky.entries[0].name == "H. sp. Buntok" && tricky.entries[0].copies == 64u32
+    assert tricky.entries[0].line == 2u32
+    assert tricky.entries[1].name == "A. ‘Thai Pink’" && tricky.entries[1].copies == 40u32
+    assert tricky.entries[1].line == 4u32
+
+    let ls_match = parse_plant_list("A\u{2028}16")
+    assert ls_match.errors.len() == 0u64 && ls_match.entries[0].name == "A" && ls_match.entries[0].copies == 16u32
+    let ls_bad = parse_plant_list("A\u{2028}B 16")
+    assert ls_bad.errors.len() == 1u64 && ls_bad.entries.len() == 0u64
+
+    let p42 = parse_plant_list("Plant 42\t16")
+    assert p42.entries.len() == 1u64 && p42.entries[0].name == "Plant 42" && p42.entries[0].copies == 16u32
+
+    let bad = parse_plant_list("Plant 0\nPlant -2\nPlant 1.5\nPlant 1000\nNo quantity\n32")
+    assert bad.errors.len() == 6u64
+    assert bad.entries.len() == 0u64 && bad.total == 0u32
+    assert bad.errors[0].line == 1u32
+    assert bad.errors[0].message == "Quantity must be between 1 and 999."
+    assert bad.errors[1].line == 2u32
+    assert bad.errors[1].message == "End the line with a whole-number quantity, separated by spaces or a tab."
+    assert bad.errors[3].message == "Quantity must be between 1 and 999."
+    assert bad.errors[5].line == 6u32
+
+    let base = options(default_settings())
+    let entry = ListEntry { name: "Custom Plant", copies: 7u32, line: 3u32 }
+    let lo = list_options(base, entry, "Custom")
+    assert lo.name == "Custom Plant" && lo.line2 == "Custom" && lo.copies == 7u32
+    assert lo.print_height == base.print_height && lo.offset_x == base.offset_x
+    let lo_empty = list_options(base, entry, "")
+    assert lo_empty.line2 == ""
+}
+
+test "geometry: constants, offsets, canvas and hit axis" {
+    assert TAG_W == 4.0 && TAG_H == 0.625 && LEFT_W == 0.5 && LEFT_H == 0.53
+    assert ct_close(LEFT_INSET, 0.0475, 1e-10)
+    assert CV_W == 1600.0 && CV_PX == 128.0 && CV_PY == 90.0 && SCALE == 336.0 && CV_H == 390.0
+    assert ct_close(preview_origin_x(), 0.57 - 128.0 / 203.0, 1e-15)
+    assert preview_origin_y() == 0.1745
+    assert ct_close(printer_x(128.0), ix(0.57), 1e-8)
+    assert ct_close(printer_y(0.0), iy(0.1745), 1e-8)
+    assert ct_close(printer_y(4.0), iy(0.1745 + 4.0 / 203.0), 1e-8)
+    assert ct_close(printer_y(62.0) - printer_y(52.0) - 10.0 * SCALE / 203.0, 0.0, 1e-10)
+
+    let segs = offset_segments(108u32, 6u32)
+    let s0 = segs.0
+    let s1 = segs.1
+    assert s0.axis == .Y
+    assert ct_close(s0.x1, printer_x(0.0), 1e-12) && ct_close(s0.y1, printer_y(0.0), 1e-12)
+    assert ct_close(s0.x2, printer_x(0.0), 1e-12) && ct_close(s0.y2, printer_y(6.0), 1e-12)
+    assert s1.axis == .X
+    assert ct_close(s1.x1, printer_x(0.0), 1e-12) && ct_close(s1.y1, printer_y(6.0), 1e-12)
+    assert ct_close(s1.x2, printer_x(108.0), 1e-12) && ct_close(s1.y2, printer_y(6.0), 1e-12)
+
+    assert hit_axis(printer_x(40.0), printer_y(6.0), 800.0, 108u32, 6u32, false) == .None
+    assert hit_axis(printer_x(40.0), printer_y(6.0), 800.0, 108u32, 6u32, true) == .X
+    assert hit_axis(printer_x(0.0), printer_y(3.0), 800.0, 108u32, 6u32, true) == .Y
+    assert hit_axis(ix(0.9), iy(0.3), 800.0, 108u32, 6u32, true) == .None
+
+    let p1 = canvas_pos(700.0, 200.0, 1600.0, 390.0, 1u32)
+    assert p1.0 == 700.0 && p1.1 == 200.0
+    let p0 = canvas_pos(700.0, 200.0, 1600.0, 390.0, 0u32)
+    assert ct_close(p0.0, ix(0.0) + ix(TAG_W) - 700.0, 1e-12)
+    assert ct_close(p0.1, iy(0.0) + iy(TAG_H) - 200.0, 1e-12)
+    let p2 = canvas_pos(350.0, 100.0, 800.0, 195.0, 1u32)
+    assert ct_close(p2.0, 700.0, 1e-9) && ct_close(p2.1, 200.0, 1e-9)
+}
+
+priv fn ct_render(fonts: FontSet, name: str, line2: str) -> Bitmap {
+    match render_label_bitmap(fonts, name, line2) {
+        .Some(b) => b,
+        .None => {
+            assert false
+            Bitmap { stride: 0u32, height: 0u32, bytes: [] }
+        },
+    }
+}
+
+priv fn ct_row_has_black(bitmap: Bitmap, row: u64) -> bool {
+    let s = bitmap.stride.to_u64()
+    let base = row * s
+    let i: u64 = 0u64
+    while i < s {
+        if base + i < bitmap.bytes.len() && bitmap.bytes[base + i] != 0xFFu8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+test "font: base64, parse and metrics" {
+    let hello = decode_base64("SGVsbG8=")
+    assert hello.len() == 5u64
+    assert std.slice.eq(hello.view_of(), [0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8])
+    let bytes = decode_base64("AAEC")
+    assert bytes.len() == 3u64
+    assert bytes[0] == 0u8 && bytes[1] == 1u8 && bytes[2] == 2u8
+    assert decode_base64("").len() == 0u64
+    assert parse_ttf(Vec.filled(8u64, 0u8)).is_none()
+    assert parse_ttf(Vec.filled(0u64, 0u8)).is_none()
+
+    let fonts = load_default_fonts()
+    assert fonts.regular.units_per_em == 2048u16
+    assert fonts.bold.units_per_em == 2048u16
+    assert fonts.regular.index_to_loc_format == 0i16
+    assert fonts.bold.index_to_loc_format == 0i16
+    assert fonts.regular.ascent == 1854i16 && fonts.regular.descent == -434i16
+    assert fonts.bold.ascent == 1854i16 && fonts.bold.descent == -434i16
+    assert fonts.regular.num_glyphs == 425u16
+    assert fonts.bold.num_glyphs == 424u16
+    assert liberation_regular().units_per_em == 2048u16
+    assert liberation_bold().units_per_em == 2048u16
+
+    let reg_ascii = ["A", "H", "a", "e", "i", " "]
+    let ri: u64 = 0u64
+    while ri < 6u64 {
+        let gid = fonts.regular.glyph_id(reg_ascii[ri].byte(0u64).to_u32())
+        assert gid != 0u16
+        ri += 1u64
+    }
+
+    assert fonts.regular.glyph_id(0x2018u32) != 0u16
+    assert fonts.regular.glyph_id(0x2019u32) != 0u16
+    assert fonts.bold.glyph_id(0x2018u32) != 0u16
+    assert fonts.bold.glyph_id(0x2019u32) != 0u16
+    assert fonts.regular.glyph_id(0x00B0u32) != 0u16
+    assert fonts.regular.glyph_id(0x00D7u32) != 0u16
+    assert fonts.regular.glyph_id(0x2013u32) != 0u16
+
+    let e_gid = fonts.regular.glyph_id(0x65u32)
+    let e_acute = fonts.regular.glyph_id(0xE9u32)
+    assert e_acute != 0u16 && e_acute != e_gid
+    let i_gid = fonts.regular.glyph_id(0x69u32)
+    let i_diaeresis = fonts.regular.glyph_id(0xEFu32)
+    assert i_diaeresis != 0u16 && i_diaeresis != i_gid
+    assert fonts.regular.glyph_id(0x10FFFFu32) == 0u16
+
+    assert fonts.regular.advance_width(fonts.regular.glyph_id(0x20u32)) == 569u16
+    assert fonts.regular.advance_width(fonts.regular.glyph_id(0x48u32)) == 1479u16
+    assert fonts.bold.advance_width(fonts.bold.glyph_id(0x20u32)) == 569u16
+    assert fonts.bold.advance_width(fonts.bold.glyph_id(0x48u32)) == 1479u16
+
+    let ra = fonts.regular.glyph_id(0x41u32)
+    let rv = fonts.regular.glyph_id(0x56u32)
+    assert fonts.regular.kern_advance(ra, rv) == -152i16
+    assert fonts.regular.kern_advance(rv, ra) == -152i16
+    assert fonts.regular.kern_advance(ra, ra) == 0i16
+    let ba = fonts.bold.glyph_id(0x41u32)
+    let bv = fonts.bold.glyph_id(0x56u32)
+    assert fonts.bold.kern_advance(ba, bv) == -152i16
+    assert fonts.bold.kern_advance(ba, ba) == 0i16
+}
+
+test "font: empty and whitespace labels" {
+    let fonts = load_default_fonts()
+    assert render_label_bitmap(fonts, "", "").is_none()
+    assert render_label_bitmap(fonts, "   ", "").is_none()
+    assert render_label_bitmap(fonts, "", "   ").is_none()
+    assert render_label_bitmap(fonts, " ", " ").is_none()
+}
+
+test "font: label render dimensions and determinism" {
+    let fonts = load_default_fonts()
+    let name = "H. lacunosa ‘Silver Edge’"
+    let line2 = "www.roothappyplants.com"
+    let bitmap = ct_render(fonts, name, line2)
+    assert bitmap.stride >= 30u32 && bitmap.stride <= 40u32
+    assert bitmap.height >= 44u32 && bitmap.height <= 56u32
+    assert bitmap.bytes.len() == bitmap.stride.to_u64() * bitmap.height.to_u64()
+    assert ct_row_has_black(bitmap, 0u64)
+    assert ct_row_has_black(bitmap, bitmap.height.to_u64() - 1u64)
+    let again = ct_render(fonts, name, line2)
+    assert bitmap == again
+}
+
+test "font: compound accented glyphs render distinct ink" {
+    let fonts = load_default_fonts()
+    let accented = ct_render(fonts, "Café naïve", "")
+    let plain = ct_render(fonts, "Cafe naive", "")
+    assert accented != plain
+    assert accented.bytes.len() == accented.stride.to_u64() * accented.height.to_u64()
+    assert plain.bytes.len() == plain.stride.to_u64() * plain.height.to_u64()
+    assert ct_row_has_black(accented, 0u64)
+    assert ct_row_has_black(plain, 0u64)
+}
+
+test "font: long strings clip at label width" {
+    let fonts = load_default_fonts()
+    let long = ""
+    let i: u64 = 0u64
+    while i < 30u64 {
+        std.text.push(mut long, "H. lacunosa ‘Silver Edge’ ")
+        i += 1u64
+    }
+    let bitmap = ct_render(fonts, long, long)
+    assert bitmap.stride <= 102u32
+    assert bitmap.height <= 127u32
+    assert bitmap.bytes.len() == bitmap.stride.to_u64() * bitmap.height.to_u64()
+}
+
+test "font: render_label_default matches shared fonts" {
+    let direct = render_label_default("A", "b")
+    let fonts = load_default_fonts()
+    let shared = render_label_bitmap(fonts, "A", "b")
+    match (direct, shared) {
+        (.Some(a), .Some(b)) => {
+            assert a == b
+            assert a.stride > 0u32 && a.height > 0u32
+        },
+        _ => assert false,
+    }
+}

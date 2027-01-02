@@ -1,0 +1,1122 @@
+namespace ttp.app
+
+@derive(Eq, Show)
+pub struct PrintJob {
+    pub name: str
+    pub copies: u32
+    pub bytes: Vec<u8>,
+}
+
+@derive(Eq, Show)
+pub struct RasterCacheEntry {
+    pub name: str
+    pub line2: str
+    pub bitmap: Option<ttp.core.Bitmap>,
+}
+
+pub struct State {
+    pub settings: ttp.core.Settings,
+    pub fonts: ttp.core.FontSet,
+    pub imported_bitmap: Option<ttp.core.Bitmap>,
+    pub alignment_dot: bool,
+    pub show_offset_guides: bool,
+    pub adv_open: bool,
+    pub storage_loaded: bool,
+    pub has_web_usb: bool,
+    pub connected: bool,
+    pub connecting: bool,
+    pub printing: bool,
+    pub print_jobs: Vec<PrintJob>,
+    pub print_index: u64,
+    pub error_msg: str,
+    pub error_seq: u64,
+    pub progress_msg: str,
+    pub progress_seq: u64,
+    pub menu_open: bool,
+    pub raster_cache: Vec<RasterCacheEntry>,
+    pub drag_active: bool,
+    pub drag_target: str,
+    pub drag_axis: ttp.core.DragAxis,
+    pub drag_pointer_id: i32,
+    pub drag_start_pos: f64,
+    pub drag_start_dots: u32,
+    pub import_file_gen: u64,
+    pub hover_cursor_selector: str,
+    pub hover_cursor_value: str,
+}
+
+pub enum Msg {
+    StorageGetReply(web.BridgeReply)
+    StorageSetReply(web.BridgeReply)
+    UsbProbeReply(web.BridgeReply)
+    UsbAutoReply(web.BridgeReply)
+    UsbConnectReply(web.BridgeReply)
+    UsbDisconnectReply(web.BridgeReply)
+    UsbTransferReply(web.BridgeReply)
+    UsbDisconnected(Vec<u8>)
+    SetSetting(str, str)
+    ResetSetting(str)
+    SetMode(str)
+    ToggleAlignmentDot(bool)
+    ToggleShowGuides(bool)
+    DismissError
+    ErrorTimeout(u64)
+    ProgressTimeout(u64)
+    MenuToggle(bool)
+    AdvToggle(bool)
+    Print
+    Connect
+    Export
+    ImportClick
+    ImportChange
+    ImportFiles(Result<Vec<web.FileData>, web.FileError>)
+    ClearImport
+    PointerDown(str, web.PointerEvent)
+    PointerMove(str, web.PointerEvent)
+    PointerEnd(str, web.PointerEvent)
+}
+
+@derive(Eq, Show)
+pub struct ParsedImport {
+    pub has_print_height: bool,
+    pub print_height: f64,
+    pub has_gap: bool,
+    pub gap: f64,
+    pub reg: u8,
+    pub has_copies: bool,
+    pub copies: u16,
+    pub has_speed: bool,
+    pub speed: u8,
+    pub has_density: bool,
+    pub density: u16,
+    pub has_direction: bool,
+    pub direction: u8,
+    pub has_bitmap: bool,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub bitmap: Option<ttp.core.Bitmap>,
+}
+
+const MENU_ID_KEY: str = "appMenu"
+const RASTER_CACHE_LIMIT: u64 = 256u64
+
+pub fn init(move _p: ()) -> State {
+    State {
+        settings: ttp.core.default_settings(),
+        fonts: ttp.core.load_default_fonts(),
+        imported_bitmap: .None,
+        alignment_dot: false,
+        show_offset_guides: false,
+        adv_open: false,
+        storage_loaded: false,
+        has_web_usb: false,
+        connected: false,
+        connecting: false,
+        printing: false,
+        print_jobs: [],
+        print_index: 0u64,
+        error_msg: "",
+        error_seq: 0u64,
+        progress_msg: "",
+        progress_seq: 0u64,
+        menu_open: false,
+        raster_cache: [],
+        drag_active: false,
+        drag_target: "",
+        drag_axis: ttp.core.DragAxis.None,
+        drag_pointer_id: 0i32,
+        drag_start_pos: 0.0,
+        drag_start_dots: 0u32,
+        import_file_gen: 0u64,
+        hover_cursor_selector: "",
+        hover_cursor_value: "",
+    }
+}
+
+// ── Small helpers ────────────────────────────────────────────────────────────
+
+pub fn wire_key(key: str) -> str {
+    "${key.len()}:${key}"
+}
+
+pub fn u64_text(v: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, v)
+    s
+}
+
+pub fn set_error(mut s: State, msg: str) {
+    s.error_msg = msg.clone()
+    s.error_seq += 1u64
+}
+
+pub fn set_progress(mut s: State, msg: str) {
+    s.progress_msg = msg.clone()
+    s.progress_seq += 1u64
+}
+
+pub fn saved_state(s: State) -> ttp.core.SavedState {
+    ttp.core.SavedState {
+        settings: s.settings.clone(),
+        imported_bitmap: s.imported_bitmap.clone(),
+        alignment_dot: s.alignment_dot,
+        show_offset_guides: s.show_offset_guides,
+    }
+}
+
+pub fn busy(s: State) -> bool {
+    s.printing || s.connecting
+}
+
+fn menu_id() -> web.Id {
+    web.Id.root().child(MENU_ID_KEY)
+}
+
+fn utf8_payload(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(text)
+    out
+}
+
+fn load_u32_le(data: [u8], pos: u64) -> u32 {
+    if pos + 4u64 > data.len() { return 0u32 }
+    data[pos].to_u32()
+        | (data[pos + 1u64].to_u32() << 8u32)
+        | (data[pos + 2u64].to_u32() << 16u32)
+        | (data[pos + 3u64].to_u32() << 24u32)
+}
+
+fn load_u16_le(data: [u8], pos: u64) -> u16 {
+    if pos + 2u64 > data.len() { return 0u16 }
+    (data[pos].to_u32() | (data[pos + 1u64].to_u32() << 8u32)).to_u16()
+}
+
+fn load_u64_le(data: [u8], pos: u64) -> u64 {
+    if pos + 8u64 > data.len() { return 0u64 }
+    let value: u64 = 0u64
+    let i = 0u64
+    while i < 8u64 {
+        value = value | (data[pos + i].to_u64() << (i * 8u64).to_u32())
+        i += 1u64
+    }
+    value
+}
+
+// ── Settings field access and defaults ───────────────────────────────────────
+
+pub fn setting_value(s: State, field: str) -> str {
+    if field == "name" { s.settings.name.clone() }
+    else if field == "line2" { s.settings.line2.clone() }
+    else if field == "listLine2" { s.settings.list_line2.clone() }
+    else if field == "copies" { s.settings.copies.clone() }
+    else if field == "offsetX" { s.settings.offset_x.clone() }
+    else if field == "offsetY" { s.settings.offset_y.clone() }
+    else if field == "printHeight" { s.settings.print_height.clone() }
+    else if field == "reg" { s.settings.reg.clone() }
+    else if field == "gap" { s.settings.gap.clone() }
+    else if field == "speed" { s.settings.speed.clone() }
+    else if field == "density" { s.settings.density.clone() }
+    else if field == "direction" { s.settings.direction.clone() }
+    else if field == "editMode" { s.settings.edit_mode.clone() }
+    else if field == "listText" { s.settings.list_text.clone() }
+    else { "" }
+}
+
+pub fn default_value(field: str) -> str {
+    let d = ttp.core.default_settings()
+    if field == "name" { d.name }
+    else if field == "line2" { d.line2 }
+    else if field == "listLine2" { d.list_line2 }
+    else if field == "copies" { d.copies }
+    else if field == "offsetX" { d.offset_x }
+    else if field == "offsetY" { d.offset_y }
+    else if field == "printHeight" { d.print_height }
+    else if field == "reg" { d.reg }
+    else if field == "gap" { d.gap }
+    else if field == "speed" { d.speed }
+    else if field == "density" { d.density }
+    else if field == "direction" { d.direction }
+    else if field == "editMode" { d.edit_mode }
+    else if field == "listText" { d.list_text }
+    else { "" }
+}
+
+pub fn set_setting(mut s: State, field: str, value: str) {
+    if field == "name" { s.settings.name = value.clone() }
+    else if field == "line2" { s.settings.line2 = value.clone() }
+    else if field == "listLine2" { s.settings.list_line2 = value.clone() }
+    else if field == "copies" { s.settings.copies = value.clone() }
+    else if field == "offsetX" { s.settings.offset_x = value.clone() }
+    else if field == "offsetY" { s.settings.offset_y = value.clone() }
+    else if field == "printHeight" { s.settings.print_height = value.clone() }
+    else if field == "reg" { s.settings.reg = value.clone() }
+    else if field == "gap" { s.settings.gap = value.clone() }
+    else if field == "speed" { s.settings.speed = value.clone() }
+    else if field == "density" { s.settings.density = value.clone() }
+    else if field == "direction" { s.settings.direction = value.clone() }
+    else if field == "editMode" { s.settings.edit_mode = value.clone() }
+    else if field == "listText" { s.settings.list_text = value.clone() }
+}
+
+pub fn is_list(s: State) -> bool {
+    s.settings.edit_mode == "list"
+}
+
+// ── List helpers ─────────────────────────────────────────────────────────────
+
+pub fn format_grouped(n: u32) -> str {
+    let digits = u64_text(n.to_u64())
+    let len = digits.len()
+    if len <= 3u64 { return digits }
+    let out = ""
+    let i = 0u64
+    while i < len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 {
+            std.text.push(mut out, ",")
+        }
+        std.text.push(mut out, digits[i..i + 1u64].clone())
+        i += 1u64
+    }
+    out
+}
+
+pub fn list_summary(s: State) -> str {
+    let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+    if parsed.entries.len() > 0u64 {
+        let msg = "${parsed.entries.len()} batches · ${format_grouped(parsed.total)} labels"
+        if parsed.errors.len() > 0u64 {
+            msg = "${msg} · fix ${parsed.errors.len()} invalid rows before printing"
+        }
+        msg
+    } else if parsed.errors.len() > 0u64 {
+        "No valid rows. Fix the errors below.".clone()
+    } else {
+        "Paste a list to preview the labels.".clone()
+    }
+}
+
+pub fn list_invalid(s: State) -> bool {
+    if !is_list(s) { return false }
+    let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+    parsed.entries.is_empty() || !parsed.errors.is_empty()
+}
+
+pub fn list_entry_options(s: State, entry: ttp.core.ListEntry) -> ttp.core.PrintOptions {
+    let base = ttp.core.options(s.settings)
+    ttp.core.list_options(base, entry, s.settings.list_line2)
+}
+
+// ── Raster cache and bitmap preparation ──────────────────────────────────────
+
+pub fn cache_has(s: State, name: str, line2: str) -> bool {
+    let i = 0u64
+    while i < s.raster_cache.len() {
+        let e = s.raster_cache[i]
+        if e.name == name && e.line2 == line2 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn cached_bitmap(s: State, name: str, line2: str) -> Option<ttp.core.Bitmap> {
+    let i = 0u64
+    while i < s.raster_cache.len() {
+        let e = s.raster_cache[i]
+        if e.name == name && e.line2 == line2 {
+            return e.bitmap.clone()
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn cache_put(mut s: State, name: str, line2: str, bitmap: Option<ttp.core.Bitmap>) {
+    let i = 0u64
+    while i < s.raster_cache.len() {
+        let e = s.raster_cache[i]
+        if e.name == name && e.line2 == line2 {
+            s.raster_cache.items.set(i, RasterCacheEntry {
+                name: name.clone(),
+                line2: line2.clone(),
+                bitmap: bitmap.clone(),
+            })
+            return
+        }
+        i += 1u64
+    }
+    if s.raster_cache.len() >= RASTER_CACHE_LIMIT {
+        let next: Vec<RasterCacheEntry> = []
+        let start = s.raster_cache.len() - (RASTER_CACHE_LIMIT - 1u64)
+        let j = start
+        while j < s.raster_cache.len() {
+            next.push(s.raster_cache[j].clone())
+            j += 1u64
+        }
+        s.raster_cache = next
+    }
+    s.raster_cache.push(RasterCacheEntry {
+        name: name.clone(),
+        line2: line2.clone(),
+        bitmap: bitmap.clone(),
+    })
+}
+
+pub fn place_bitmap(
+    o: ttp.core.PrintOptions,
+    bitmap: Option<ttp.core.Bitmap>,
+    alignment: bool,
+) -> Option<ttp.core.PlacedBitmap> {
+    match bitmap {
+        .Some(b) => {
+            let placed = ttp.core.PlacedBitmap {
+                x: o.offset_x,
+                y: o.offset_y,
+                stride: b.stride,
+                height: b.height,
+                bytes: b.bytes.clone(),
+            }
+            .Some(if alignment { ttp.core.stamp_placed(placed) } else { placed })
+        },
+        .None => {
+            if alignment {
+                .Some(ttp.core.empty_alignment_bitmap(o.offset_x, o.offset_y))
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+pub fn prepare_bitmap_for(
+    s: State,
+    o: ttp.core.PrintOptions,
+    imported: Option<ttp.core.Bitmap>,
+) -> Option<ttp.core.PlacedBitmap> {
+    match imported {
+        .Some(b) => place_bitmap(o, .Some(b.clone()), s.alignment_dot),
+        .None => {
+            if o.name.is_empty() && o.line2.is_empty() {
+                place_bitmap(o, .None, s.alignment_dot)
+            } else {
+                let bmp = if cache_has(s, o.name, o.line2) {
+                    cached_bitmap(s, o.name, o.line2)
+                } else {
+                    ttp.core.render_label_bitmap(s.fonts, o.name, o.line2)
+                }
+                place_bitmap(o, bmp, s.alignment_dot)
+            }
+        },
+    }
+}
+
+// ── Job building and TSPL export ─────────────────────────────────────────────
+
+fn reg_code(reg: str) -> u32 {
+    if reg == "gap" { 1u32 }
+    else if reg == "bline" { 2u32 }
+    else if reg == "continuous" { 3u32 }
+    else { 0u32 }
+}
+
+pub fn job_options(o: ttp.core.PrintOptions) -> ttp.core.JobOptions {
+    ttp.core.JobOptions {
+        print_height: o.print_height,
+        gap: o.gap,
+        copies: o.copies,
+        density: o.density,
+        direction: parse_uint_prefix(o.direction),
+        speed: parse_uint_prefix(o.speed),
+        reg: reg_code(o.reg),
+    }
+}
+
+pub fn current_jobs(s: State) -> Result<Vec<PrintJob>, str> {
+    let base = ttp.core.options(s.settings)
+    if s.settings.edit_mode != "list" {
+        let bmp = prepare_bitmap_for(s, base, s.imported_bitmap)
+        let bytes = ttp.core.build_tspl(job_options(base), bmp)
+        let jobs: Vec<PrintJob> = []
+        jobs.push(PrintJob { name: base.name, copies: base.copies, bytes: bytes })
+        .Ok(jobs)
+    } else {
+        let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+        if !parsed.errors.is_empty() || parsed.entries.is_empty() {
+            return .Err("Fix the list errors before printing or downloading.".clone())
+        }
+        let jobs: Vec<PrintJob> = []
+        let i = 0u64
+        while i < parsed.entries.len() {
+            let o = ttp.core.list_options(base, parsed.entries[i], s.settings.list_line2)
+            let bmp = prepare_bitmap_for(s, o, .None)
+            let bytes = ttp.core.build_tspl(job_options(o), bmp)
+            let name = o.name.clone()
+            jobs.push(PrintJob { name: name, copies: o.copies, bytes: bytes })
+            i += 1u64
+        }
+        .Ok(jobs)
+    }
+}
+
+pub fn export_filename(s: State) -> str {
+    if s.settings.edit_mode == "list" { "labels.tspl".clone() } else { "label.tspl".clone() }
+}
+
+pub fn export_bytes(s: State) -> Result<Vec<u8>, str> {
+    match current_jobs(s) {
+        .Ok(jobs) => {
+            let out: Vec<u8> = []
+            let i = 0u64
+            while i < jobs.len() {
+                out.push_bytes(jobs[i].bytes.view_of())
+                i += 1u64
+            }
+            .Ok(out)
+        },
+        .Err(msg) => .Err(msg),
+    }
+}
+
+pub fn tspl_preview(s: State) -> str {
+    if s.settings.edit_mode == "list" { return "".clone() }
+    let base = ttp.core.options(s.settings)
+    let bmp = prepare_bitmap_for(s, base, s.imported_bitmap)
+    ttp.core.format_tspl_preview(ttp.core.job_parts(job_options(base), bmp))
+}
+
+// ── Persistence, raster requests, and canvas painting ────────────────────────
+
+pub fn persist_state(s: State, mut c: web.Cmds<Msg>) {
+    if !s.storage_loaded { return }
+    let encoded = ttp.core.encode_settings(saved_state(s))
+    let payload: Vec<u8> = []
+    let key_bytes = std.bytes.of_str(ttp.core.SETTINGS_KEY)
+    payload.push_u32_le(key_bytes.len().to_u32())
+    payload.push_bytes(key_bytes)
+    payload.push_str(encoded)
+    c.bridge_call("storage.set", wire_key("storage-set"), payload)
+}
+
+pub fn sync_raster(mut s: State) {
+    if is_list(s) {
+        let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+        if parsed.entries.is_empty() { return }
+        let line2 = s.settings.list_line2.clone()
+        let i = 0u64
+        while i < parsed.entries.len() {
+            let name = parsed.entries[i].name.clone()
+            if !cache_has(s, name, line2) {
+                let bmp = ttp.core.render_label_bitmap(s.fonts, name, line2)
+                cache_put(mut s, name, line2, bmp)
+            }
+            i += 1u64
+        }
+    } else {
+        if s.imported_bitmap.is_some() { return }
+        let name = s.settings.name.clone()
+        let line2 = s.settings.line2.clone()
+        if name.is_empty() && line2.is_empty() { return }
+        if cache_has(s, name, line2) { return }
+        let bmp = ttp.core.render_label_bitmap(s.fonts, name, line2)
+        cache_put(mut s, name, line2, bmp)
+    }
+}
+
+pub fn paint_canvases(s: State, mut c: web.Cmds<Msg>) {
+    if is_list(s) {
+        let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+        let i = 0u64
+        while i < parsed.entries.len() {
+            let o = list_entry_options(s, parsed.entries[i])
+            let bmp = prepare_bitmap_for(s, o, .None)
+            let payload = encode_tag_canvas(o, bmp, s.show_offset_guides)
+            let selector = "#batch-canvas-${i}"
+            c.canvas2d(selector, payload)
+            i += 1u64
+        }
+    } else {
+        let o = ttp.core.options(s.settings)
+        let bmp = prepare_bitmap_for(s, o, s.imported_bitmap)
+        let tag = encode_tag_canvas(o, bmp, s.show_offset_guides)
+        c.canvas2d("#preview", tag)
+        let wire = encode_wire_bitmap_canvas(bmp)
+        c.canvas2d("#wireBitmap", wire)
+    }
+}
+
+pub fn after_change(mut s: State, mut c: web.Cmds<Msg>) {
+    persist_state(s, mut c)
+    sync_raster(mut s)
+    paint_canvases(s, mut c)
+}
+
+// ── Persistence restore ──────────────────────────────────────────────────────
+
+fn apply_saved(mut s: State, saved: ttp.core.SavedState) {
+    s.settings = saved.settings.clone()
+    s.imported_bitmap = saved.imported_bitmap.clone()
+    s.alignment_dot = saved.alignment_dot
+    s.show_offset_guides = saved.show_offset_guides
+}
+
+fn handle_storage_get_reply(mut s: State, mut c: web.Cmds<Msg>, reply: web.BridgeReply) {
+    match reply {
+        .Ok { data } => {
+            if !data.is_empty() && data[0u64] == 1u8 {
+                let raw = std.text.from_utf8_lossy(data[1u64..data.len()])
+                match ttp.core.decode_settings(.Some(raw)) {
+                    .Ok(saved) => apply_saved(mut s, saved),
+                    .Err(_) => set_error(mut s, "Could not restore saved settings. Using defaults."),
+                }
+            }
+        },
+        .Err { .. } => {
+            set_error(mut s, "Could not restore saved settings. Using defaults.")
+        },
+    }
+    s.storage_loaded = true
+    sync_raster(mut s)
+    paint_canvases(s, mut c)
+}
+
+// ── TSPL import decoding ─────────────────────────────────────────────────────
+
+fn decode_parsed_import(data: [u8]) -> Option<ParsedImport> {
+    if data.len() < 27u64 { return .None }
+    let flags = load_u32_le(data, 0u64)
+    let reg = data[4u64]
+    let speed = data[5u64]
+    let copies = load_u16_le(data, 6u64)
+    let density = load_u16_le(data, 8u64)
+    let print_height = std.f64.from_bits(load_u64_le(data, 10u64))
+    let gap = std.f64.from_bits(load_u64_le(data, 18u64))
+    let direction = data[26u64]
+    let parsed = ParsedImport {
+        has_print_height: (flags & 1u32) != 0u32,
+        print_height: print_height,
+        has_gap: (flags & 2u32) != 0u32,
+        gap: gap,
+        reg: reg,
+        has_copies: (flags & 4u32) != 0u32,
+        copies: copies,
+        has_speed: (flags & 8u32) != 0u32,
+        speed: speed,
+        has_density: (flags & 16u32) != 0u32,
+        density: density,
+        has_direction: (flags & 32u32) != 0u32,
+        direction: direction,
+        has_bitmap: (flags & 64u32) != 0u32,
+        offset_x: 0u32,
+        offset_y: 0u32,
+        bitmap: .None,
+    }
+    if parsed.has_bitmap {
+        if data.len() < 47u64 { return .None }
+        let x = load_u32_le(data, 27u64)
+        let y = load_u32_le(data, 31u64)
+        let stride = load_u32_le(data, 35u64)
+        let height = load_u32_le(data, 39u64)
+        let length = load_u32_le(data, 43u64)
+        let start = 47u64
+        let end = start + length.to_u64()
+        if end > data.len() {
+            return .None
+        }
+        let bytes = data[start..end].to_vec()
+        parsed.offset_x = x
+        parsed.offset_y = y
+        parsed.bitmap = .Some(ttp.core.Bitmap {
+            stride: stride,
+            height: height,
+            bytes: bytes,
+        })
+    }
+    .Some(parsed)
+}
+
+fn apply_imported_tspl(mut s: State, parsed: ParsedImport) {
+    s.settings.name = ""
+    s.settings.line2 = ""
+    s.settings.reg = "current".clone()
+    if parsed.has_print_height {
+        s.settings.print_height = ttp.core.format_f64_rust(parsed.print_height)
+    }
+    if parsed.has_gap {
+        s.settings.gap = ttp.core.format_f64_rust(parsed.gap)
+        if parsed.reg == 2u8 {
+            s.settings.reg = "bline".clone()
+        } else if parsed.reg == 3u8 {
+            s.settings.reg = "continuous".clone()
+        } else {
+            s.settings.reg = "gap".clone()
+        }
+    }
+    if parsed.has_copies {
+        s.settings.copies = u64_text(parsed.copies.to_u64())
+    }
+    if parsed.has_speed {
+        s.settings.speed = u64_text(parsed.speed.to_u64())
+    }
+    if parsed.has_density {
+        s.settings.density = u64_text(parsed.density.to_u64())
+    }
+    if parsed.has_direction {
+        s.settings.direction = u64_text(parsed.direction.to_u64())
+    }
+    if parsed.has_bitmap {
+        s.settings.offset_x = u64_text(parsed.offset_x.to_u64())
+        s.settings.offset_y = u64_text(parsed.offset_y.to_u64())
+        s.imported_bitmap = parsed.bitmap.clone()
+    } else {
+        s.imported_bitmap = .None
+    }
+    s.settings.edit_mode = "granular".clone()
+}
+
+fn finish_import(mut s: State, mut c: web.Cmds<Msg>) {
+    s.import_file_gen += 1u64
+    let payload = utf8_payload("#importFile")
+    c.bridge_fire("dom.clear_input", payload)
+}
+
+fn file_error_message(err: web.FileError) -> str {
+    match err {
+        .NotFound => "No file selected.".clone(),
+        .TooLarge { .. } => "TSPL file exceeds 1 MB.".clone(),
+        .TooMany { .. } => "Too many files selected.".clone(),
+        .ReadFailed(msg) => msg.clone(),
+    }
+}
+
+fn handle_import_files(mut s: State, mut c: web.Cmds<Msg>, res: Result<Vec<web.FileData>, web.FileError>) {
+    match res {
+        .Err(.TooLarge { .. }) => {
+            set_error(mut s, "Import failed: TSPL file exceeds 1 MB.".clone())
+            finish_import(mut s, mut c)
+        },
+        .Err(err) => {
+            let detail = file_error_message(err)
+            set_error(mut s, "Import failed: ${detail}")
+            finish_import(mut s, mut c)
+        },
+        .Ok(files) => {
+            if files.is_empty() {
+                finish_import(mut s, mut c)
+                return
+            }
+            let bytes = files[0u64].bytes.clone()
+            match ttp.core.parse_tspl(bytes) {
+                .Ok(parsed) => {
+                    let encoded = ttp.core.encode_parsed_tspl(parsed)
+                    match decode_parsed_import(encoded) {
+                        .Some(imported) => {
+                            apply_imported_tspl(mut s, imported)
+                            set_error(mut s, "")
+                            after_change(mut s, mut c)
+                        },
+                        .None => {
+                            set_error(mut s, "Import failed: Invalid TSPL data.".clone())
+                        },
+                    }
+                },
+                .Err(msg) => {
+                    set_error(mut s, "Import failed: ${msg}")
+                },
+            }
+            finish_import(mut s, mut c)
+        },
+    }
+}
+
+// ── WebUSB flows and batch printing ──────────────────────────────────────────
+
+fn begin_connect(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.connected {
+        s.connected = false
+        let payload: Vec<u8> = []
+        c.bridge_call("usb.disconnect", wire_key("usb-disconnect"), payload)
+        return
+    }
+    if !s.has_web_usb {
+        set_error(mut s, "WebUSB is not available here. Open this in Chrome or Edge, over https or localhost.".clone())
+        return
+    }
+    s.connecting = true
+    let payload: Vec<u8> = []
+    c.bridge_call("usb.connect", wire_key("usb-connect"), payload)
+}
+
+fn progress_for(jobs: Vec<PrintJob>, index: u64) -> str {
+    let job = jobs[index]
+    "Sending batch ${index + 1u64} of ${jobs.len()} · ${job.name} · ${job.copies} labels"
+}
+
+fn send_print_job(s: State, mut c: web.Cmds<Msg>) {
+    let payload = s.print_jobs[s.print_index].bytes.clone()
+    c.bridge_call("usb.transfer_out", wire_key("usb-transfer"), payload)
+}
+
+fn run_export(mut s: State, mut c: web.Cmds<Msg>) {
+    if list_invalid(s) {
+        set_error(mut s, "Fix the list errors before printing or downloading.".clone())
+        return
+    }
+    match export_bytes(s) {
+        .Ok(bytes) => {
+            let filename = export_filename(s)
+            c.download(filename, bytes.view_of(), web.DownloadOptions { mime: "application/octet-stream" })
+        },
+        .Err(msg) => {
+            set_error(mut s, msg)
+        },
+    }
+}
+
+fn start_print(mut s: State, mut c: web.Cmds<Msg>) {
+    if busy(s) { return }
+    if !s.connected {
+        begin_connect(mut s, mut c)
+        return
+    }
+    if list_invalid(s) {
+        set_error(mut s, "Fix the list errors before printing or downloading.".clone())
+        return
+    }
+    match current_jobs(s) {
+        .Err(msg) => {
+            set_error(mut s, msg)
+        },
+        .Ok(jobs) => {
+            if jobs.is_empty() {
+                return
+            }
+            s.printing = true
+            set_error(mut s, "")
+            s.print_jobs = jobs
+            s.print_index = 0u64
+            let msg = progress_for(s.print_jobs, 0u64)
+            set_progress(mut s, msg)
+            send_print_job(s, mut c)
+        },
+    }
+}
+
+fn handle_usb_transfer_reply(mut s: State, mut c: web.Cmds<Msg>, reply: web.BridgeReply) {
+    if !s.printing { return }
+    let total = s.print_jobs.len()
+    if total == 0u64 {
+        s.printing = false
+        return
+    }
+    match reply {
+        .Ok { .. } => {
+            let next = s.print_index + 1u64
+            if next < total {
+                s.print_index = next
+                let msg = progress_for(s.print_jobs, next)
+                set_progress(mut s, msg)
+                send_print_job(s, mut c)
+            } else {
+                s.printing = false
+                set_progress(mut s, "".clone())
+                s.print_jobs = []
+                s.print_index = 0u64
+            }
+        },
+        .Err { message } => {
+            let idx = s.print_index
+            let stopped = "Stopped at batch ${idx + 1u64} of ${total}: ${message}. Earlier batches were sent. This batch may be partially sent; do not retry the whole list blindly."
+            s.printing = false
+            set_progress(mut s, "".clone())
+            s.print_jobs = []
+            s.print_index = 0u64
+            set_error(mut s, stopped)
+        },
+    }
+}
+
+// ── Pointer drag on offset guides ────────────────────────────────────────────
+
+fn pointer_axis(s: State, ev: web.PointerEvent) -> ttp.core.DragAxis {
+    if !s.show_offset_guides || ev.width <= 0.0 || ev.height <= 0.0 {
+        return ttp.core.DragAxis.None
+    }
+    let o = ttp.core.options(s.settings)
+    let pos = ttp.core.canvas_pos(
+        ev.local_x.to_f64(),
+        ev.local_y.to_f64(),
+        ev.width.to_f64(),
+        ev.height.to_f64(),
+        parse_uint_prefix(o.direction),
+    )
+    ttp.core.hit_axis(pos.0, pos.1, ev.width.to_f64(), o.offset_x, o.offset_y, s.show_offset_guides)
+}
+
+fn pointer_pos(s: State, ev: web.PointerEvent) -> (f64, f64) {
+    let o = ttp.core.options(s.settings)
+    ttp.core.canvas_pos(
+        ev.local_x.to_f64(),
+        ev.local_y.to_f64(),
+        ev.width.to_f64(),
+        ev.height.to_f64(),
+        parse_uint_prefix(o.direction),
+    )
+}
+
+pub fn offset_dots_from_drag(start_pos: f64, start_dots: u32, current: f64) -> u32 {
+    let raw = start_dots.to_f64() + (current - start_pos) * 203.0 / ttp.core.SCALE
+    if raw <= 0.0 {
+        0u32
+    } else if raw >= 65535.0 {
+        65535u32
+    } else {
+        (raw + 0.5).to_u64().to_u32()
+    }
+}
+
+fn handle_pointer_down(mut s: State, mut c: web.Cmds<Msg>, selector: str, ev: web.PointerEvent) {
+    let axis = pointer_axis(s, ev)
+    if axis == ttp.core.DragAxis.None {
+        return
+    }
+    let pos = pointer_pos(s, ev)
+    let o = ttp.core.options(s.settings)
+    s.drag_active = true
+    s.drag_target = selector.clone()
+    s.drag_axis = axis
+    s.drag_pointer_id = ev.pointer_id
+    s.drag_start_pos = if axis == ttp.core.DragAxis.X { pos.0 } else { pos.1 }
+    s.drag_start_dots = if axis == ttp.core.DragAxis.X { o.offset_x } else { o.offset_y }
+    c.set_pointer_capture(web.Target.Select(selector.clone()), ev.pointer_id)
+    c.prevent_default()
+}
+
+fn handle_pointer_move(mut s: State, mut c: web.Cmds<Msg>, selector: str, ev: web.PointerEvent) {
+    if s.drag_active && s.drag_target == selector {
+        let axis = s.drag_axis
+        if axis == ttp.core.DragAxis.None { return }
+        let pos = pointer_pos(s, ev)
+        let current = if axis == ttp.core.DragAxis.X { pos.0 } else { pos.1 }
+        let dots = offset_dots_from_drag(s.drag_start_pos, s.drag_start_dots, current)
+        let field = if axis == ttp.core.DragAxis.X { "offsetX" } else { "offsetY" }
+        let text = u64_text(dots.to_u64())
+        if setting_value(s, field) != text {
+            set_setting(mut s, field, text)
+            after_change(mut s, mut c)
+        }
+        return
+    }
+    let axis = pointer_axis(s, ev)
+    let cursor = if axis == ttp.core.DragAxis.X {
+        "ew-resize"
+    } else if axis == ttp.core.DragAxis.Y {
+        "ns-resize"
+    } else {
+        "default"
+    }
+    let same_selector = s.hover_cursor_selector == selector
+    if same_selector && s.hover_cursor_value == cursor {
+        return
+    }
+    let should_emit = if same_selector { true } else { cursor != "default" }
+    s.hover_cursor_selector = selector.clone()
+    s.hover_cursor_value = cursor.clone()
+    if should_emit {
+        c.set_style(web.Target.Select(selector.clone()), "cursor", cursor.clone())
+    }
+}
+
+fn handle_pointer_end(mut s: State, mut c: web.Cmds<Msg>, selector: str, ev: web.PointerEvent) {
+    if !s.drag_active || s.drag_target != selector {
+        return
+    }
+    s.drag_active = false
+    s.drag_target = ""
+    s.drag_axis = ttp.core.DragAxis.None
+    s.drag_pointer_id = 0i32
+    c.release_pointer_capture(web.Target.Select(selector.clone()), ev.pointer_id)
+}
+
+// ── App lifecycle ────────────────────────────────────────────────────────────
+
+pub fn on_mount(mut s: State, _env: web.Env, mut c: web.Cmds<Msg>) {
+    let storage_payload = utf8_payload(ttp.core.SETTINGS_KEY)
+    c.bridge_call("storage.get", wire_key("storage-get"), storage_payload)
+    let empty: Vec<u8> = []
+    c.bridge_call("usb.probe", wire_key("usb-probe"), empty)
+    let empty_auto: Vec<u8> = []
+    c.bridge_call("usb.auto_connect", wire_key("usb-auto"), empty_auto)
+    let sw_payload = utf8_payload("/sw.js")
+    c.bridge_fire("dom.register_sw", sw_payload)
+    sync_raster(mut s)
+    paint_canvases(s, mut c)
+}
+
+pub fn listen(s: State, mut sub: web.Subs<Msg>) {
+    sub.bridge_reply("storage-get") { r => .StorageGetReply(r.clone()) }
+    sub.bridge_reply("storage-set") { r => .StorageSetReply(r.clone()) }
+    sub.bridge_reply("usb-probe") { r => .UsbProbeReply(r.clone()) }
+    sub.bridge_reply("usb-auto") { r => .UsbAutoReply(r.clone()) }
+    sub.bridge_reply("usb-connect") { r => .UsbConnectReply(r.clone()) }
+    sub.bridge_reply("usb-disconnect") { r => .UsbDisconnectReply(r.clone()) }
+    sub.bridge_reply("usb-transfer") { r => .UsbTransferReply(r.clone()) }
+    sub.bridge_event("usb-disconnected") { data => .UsbDisconnected(data.clone()) }
+    sub.files("import-tspl") { move r => .ImportFiles(r.clone()) }
+    if !s.error_msg.is_empty() {
+        let key = "error-dismiss-${s.error_seq}"
+        sub.after(key, std.time.millis(10000i64), .ErrorTimeout(s.error_seq))
+    }
+    if !s.progress_msg.is_empty() {
+        let key = "progress-dismiss-${s.progress_seq}"
+        sub.after(key, std.time.millis(10000i64), .ProgressTimeout(s.progress_seq))
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .StorageGetReply(reply) => handle_storage_get_reply(mut s, mut c, reply),
+        .StorageSetReply(reply) => {
+            match reply {
+                .Err { .. } => set_error(mut s, "Browser storage is unavailable. Changes will not survive refresh."),
+                .Ok { .. } => (),
+            }
+        },
+        .UsbProbeReply(reply) => {
+            match reply {
+                .Ok { data } => {
+                    s.has_web_usb = !data.is_empty() && data[0u64] != 0u8
+                },
+                .Err { .. } => s.has_web_usb = false,
+            }
+        },
+        .UsbAutoReply(reply) => {
+            match reply {
+                .Ok { data } => {
+                    if !data.is_empty() && data[0u64] != 0u8 {
+                        s.connected = true
+                    }
+                },
+                .Err { .. } => (),
+            }
+        },
+        .UsbConnectReply(reply) => {
+            s.connecting = false
+            match reply {
+                .Ok { .. } => {
+                    s.connected = true
+                    set_error(mut s, "")
+                },
+                .Err { message } => set_error(mut s, "Connect failed: ${message}"),
+            }
+        },
+        .UsbDisconnectReply(reply) => {
+            match reply {
+                .Err { message } => set_error(mut s, "Disconnect failed: ${message}"),
+                .Ok { .. } => (),
+            }
+        },
+        .UsbTransferReply(reply) => handle_usb_transfer_reply(mut s, mut c, reply),
+        .UsbDisconnected(_data) => {
+            if s.connected {
+                s.connected = false
+                set_error(mut s, "Printer disconnected.".clone())
+            }
+        },
+        .SetSetting(field, value) => {
+            set_setting(mut s, field, value)
+            after_change(mut s, mut c)
+        },
+        .ResetSetting(field) => {
+            if field == "offsetX" || field == "offsetY" || field == "printHeight" || field == "reg" || field == "gap" || field == "speed" || field == "density" || field == "direction" {
+                set_setting(mut s, field.clone(), default_value(field.clone()))
+                after_change(mut s, mut c)
+                c.focus_target(web.Target.Select("#${field}"), web.FocusOptions {})
+            }
+        },
+        .SetMode(mode) => {
+            if s.printing { return }
+            if s.settings.edit_mode == mode { return }
+            s.settings.edit_mode = mode
+            s.drag_active = false
+            s.drag_target = ""
+            s.drag_axis = ttp.core.DragAxis.None
+            s.hover_cursor_selector = ""
+            s.hover_cursor_value = ""
+            after_change(mut s, mut c)
+        },
+        .ToggleAlignmentDot(value) => {
+            s.alignment_dot = value
+            after_change(mut s, mut c)
+        },
+        .ToggleShowGuides(value) => {
+            s.show_offset_guides = value
+            if !value {
+                s.drag_active = false
+                s.drag_target = ""
+                s.drag_axis = ttp.core.DragAxis.None
+                if !s.hover_cursor_selector.is_empty() {
+                    let sel = s.hover_cursor_selector.clone()
+                    c.set_style(web.Target.Select(sel), "cursor", "default")
+                }
+                s.hover_cursor_selector = ""
+                s.hover_cursor_value = ""
+            }
+            after_change(mut s, mut c)
+        },
+        .DismissError => {
+            set_error(mut s, "".clone())
+        },
+        .ErrorTimeout(seq) => {
+            if s.error_seq == seq {
+                s.error_msg = ""
+            }
+        },
+        .ProgressTimeout(seq) => {
+            if s.progress_seq == seq {
+                s.progress_msg = ""
+            }
+        },
+        .MenuToggle(open) => {
+            s.menu_open = open
+        },
+        .AdvToggle(open) => {
+            s.adv_open = open
+        },
+        .Print => start_print(mut s, mut c),
+        .Connect => {
+            if busy(s) { return }
+            begin_connect(mut s, mut c)
+        },
+        .Export => {
+            c.hide_popover(menu_id())
+            run_export(mut s, mut c)
+        },
+        .ImportClick => {
+            if busy(s) {
+                c.hide_popover(menu_id())
+                return
+            }
+            c.hide_popover(menu_id())
+            let payload = utf8_payload("#importFile")
+            c.bridge_fire("dom.open_file_picker", payload)
+        },
+        .ImportChange => {
+            if busy(s) { return }
+            c.read_files(
+                "import-tspl",
+                web.Target.Select("#importFile"),
+                web.ReadFilesOptions { max_bytes: 1048576u64, max_files: 1u32 },
+            )
+        },
+        .ImportFiles(res) => handle_import_files(mut s, mut c, res),
+        .ClearImport => {
+            if s.printing { return }
+            s.imported_bitmap = .None
+            after_change(mut s, mut c)
+        },
+        .PointerDown(selector, ev) => handle_pointer_down(mut s, mut c, selector, ev),
+        .PointerMove(selector, ev) => handle_pointer_move(mut s, mut c, selector, ev),
+        .PointerEnd(selector, ev) => handle_pointer_end(mut s, mut c, selector, ev),
+    }
+}

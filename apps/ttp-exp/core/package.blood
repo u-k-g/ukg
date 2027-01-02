@@ -1,0 +1,7 @@
+/// Pure Blood core for the experimental TTP-247 stake printer.
+Package {
+    name: "ttp.core"
+    src: "."
+    caps: []
+    test_caps: []
+}

@@ -1,0 +1,783 @@
+namespace ttp.core
+
+pub const SETTINGS_KEY: str = "ukg.stake-printer.settings.v1"
+
+@derive(Eq, Show)
+pub struct Settings {
+    pub name: str
+    pub line2: str
+    pub list_line2: str
+    pub copies: str
+    pub offset_x: str
+    pub offset_y: str
+    pub print_height: str
+    pub reg: str
+    pub gap: str
+    pub speed: str
+    pub density: str
+    pub direction: str
+    pub edit_mode: str
+    pub list_text: str
+}
+
+@derive(Eq, Show)
+pub struct SavedState {
+    pub settings: Settings
+    pub imported_bitmap: Option<Bitmap>
+    pub alignment_dot: bool
+    pub show_offset_guides: bool
+}
+
+@derive(Eq, Show)
+pub struct PrintOptions {
+    pub name: str
+    pub line2: str
+    pub copies: u32
+    pub print_height: f64
+    pub reg: str
+    pub gap: f64
+    pub speed: str
+    pub direction: str
+    pub density: u32
+    pub offset_x: u32
+    pub offset_y: u32
+}
+
+pub fn default_settings() -> Settings {
+    Settings {
+        name: "",
+        line2: "",
+        list_line2: "www.roothappyplants.com",
+        copies: "1",
+        offset_x: "128",
+        offset_y: "1",
+        print_height: "0.25",
+        reg: "gap",
+        gap: "0.38",
+        speed: "2",
+        density: "1",
+        direction: "1",
+        edit_mode: "granular",
+        list_text: "",
+    }
+}
+
+pub fn initial_state() -> SavedState {
+    SavedState {
+        settings: default_settings(),
+        imported_bitmap: .None,
+        alignment_dot: false,
+        show_offset_guides: false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JavaScript-compatible number/whitespace parsing used by options and decode
+// ---------------------------------------------------------------------------
+
+priv fn is_dec_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x39u8
+}
+
+priv fn dec_digit(b: u8) -> u32 {
+    b.to_u32() - 0x30u32
+}
+
+priv fn hex_digit(b: u8) -> i32 {
+    if b >= 0x30u8 && b <= 0x39u8 {
+        (b.to_i32() - 0x30)
+    } else if b >= 0x61u8 && b <= 0x66u8 {
+        (b.to_i32() - 0x61 + 10)
+    } else if b >= 0x41u8 && b <= 0x46u8 {
+        (b.to_i32() - 0x41 + 10)
+    } else {
+        -1
+    }
+}
+
+// Scans the decimal number prefix starting at start. Returns end index or start if invalid.
+priv fn scan_decimal(t: str, start: u64) -> u64 {
+    let n = t.len()
+    let i = start
+    if i < n && (t.byte(i) == 0x2Bu8 || t.byte(i) == 0x2Du8) {
+        i += 1u64
+    }
+    let digits: u64 = 0u64
+    while i < n && is_dec_digit(t.byte(i)) {
+        i += 1u64
+        digits += 1u64
+    }
+    if i < n && t.byte(i) == 0x2Eu8 {
+        i += 1u64
+        while i < n && is_dec_digit(t.byte(i)) {
+            i += 1u64
+            digits += 1u64
+        }
+    }
+    if digits == 0u64 {
+        return start
+    }
+    if i < n && (t.byte(i) == 0x65u8 || t.byte(i) == 0x45u8) {
+        let save = i
+        i += 1u64
+        if i < n && (t.byte(i) == 0x2Bu8 || t.byte(i) == 0x2Du8) {
+            i += 1u64
+        }
+        let exp_start = i
+        while i < n && is_dec_digit(t.byte(i)) {
+            i += 1u64
+        }
+        if i == exp_start {
+            i = save
+        }
+    }
+    i
+}
+
+priv fn parse_decimal_sub(t: str) -> Option<f64> {
+    if t.is_empty() {
+        return .None
+    }
+    let negative = t.byte(0u64) == 0x2Du8
+    match try { std.num.parse_f64(t)? } {
+        .Ok(v) => .Some(v),
+        .Err(_) => {
+            // Overflow/underflow fallback: decide from exponent sign and mantissa.
+            let has_nonzero = false
+            let i: u64 = 0u64
+            while i < t.len() {
+                let b = t.byte(i)
+                if is_dec_digit(b) && b != 0x30u8 {
+                    has_nonzero = true
+                }
+                if b == 0x65u8 || b == 0x45u8 {
+                    if has_nonzero {
+                        let neg_exp = i + 1u64 < t.len() && t.byte(i + 1u64) == 0x2Du8
+                        if neg_exp {
+                            return .Some(if negative { -0.0 } else { 0.0 })
+                        }
+                        return .Some(if negative { -std.f64.INFINITY } else { std.f64.INFINITY })
+                    }
+                    return .Some(if negative { -0.0 } else { 0.0 })
+                }
+                i += 1u64
+            }
+            if has_nonzero {
+                .Some(if negative { -std.f64.INFINITY } else { std.f64.INFINITY })
+            } else {
+                .Some(if negative { -0.0 } else { 0.0 })
+            }
+        },
+    }
+}
+
+priv fn js_parse_infinity(t: str) -> Option<f64> {
+    if t == "Infinity" || t == "+Infinity" {
+        .Some(std.f64.INFINITY)
+    } else if t == "-Infinity" {
+        .Some(-std.f64.INFINITY)
+    } else {
+        .None
+    }
+}
+
+// JavaScript Number(text). None means NaN.
+priv fn js_number(text: str) -> Option<f64> {
+    let t = tu_trim_js(text)
+    if t.is_empty() {
+        return .Some(0.0)
+    }
+    match js_parse_infinity(t) {
+        .Some(v) => return .Some(v),
+        .None => {}
+    }
+    if t.len() >= 2u64 && t.byte(0u64) == 0x30u8 {
+        let prefix = t.byte(1u64)
+        let base: u32 = if prefix == 0x78u8 || prefix == 0x58u8 {
+            16u32
+        } else if prefix == 0x62u8 || prefix == 0x42u8 {
+            2u32
+        } else if prefix == 0x6Fu8 || prefix == 0x4Fu8 {
+            8u32
+        } else {
+            0u32
+        }
+        if base != 0u32 {
+            let i: u64 = 2u64
+            let mut_value: f64 = 0.0
+            if i >= t.len() {
+                return .None
+            }
+            while i < t.len() {
+                let b = t.byte(i)
+                let d: i32 = if base == 16u32 {
+                    hex_digit(b)
+                } else {
+                    let v = if is_dec_digit(b) { dec_digit(b).to_i32() } else { -1 }
+                    if v >= 0 && v.to_u32() < base { v } else { -1 }
+                }
+                if d < 0 {
+                    return .None
+                }
+                mut_value = mut_value * base.to_f64() + d.to_f64()
+                i += 1u64
+            }
+            return .Some(mut_value)
+        }
+    }
+    let end = scan_decimal(t, 0u64)
+    if end == 0u64 || end != t.len() {
+        return .None
+    }
+    parse_decimal_sub(t[0u64..end])
+}
+
+// JavaScript parseFloat: returns value of numeric prefix, None for NaN.
+priv fn js_parse_float(text: str) -> Option<f64> {
+    let t = tu_trim_start_js(text)
+    if t.is_empty() {
+        return .None
+    }
+    let sign_len: u64 = if t.byte(0u64) == 0x2Bu8 || t.byte(0u64) == 0x2Du8 { 1u64 } else { 0u64 }
+    let negative = sign_len == 1u64 && t.byte(0u64) == 0x2Du8
+    if t.len() >= sign_len + 8u64 && t[sign_len..sign_len + 8u64] == "Infinity" {
+        return .Some(if negative { -std.f64.INFINITY } else { std.f64.INFINITY })
+    }
+    let end = scan_decimal(t, 0u64)
+    if end == 0u64 {
+        return .None
+    }
+    parse_decimal_sub(t[0u64..end])
+}
+
+// JavaScript parseInt(text, 10): None means NaN; overflow saturates.
+priv fn js_parse_int_10(text: str) -> Option<i64> {
+    let t = tu_trim_start_js(text)
+    if t.is_empty() {
+        return .None
+    }
+    let n = t.len()
+    let i = if t.byte(0u64) == 0x2Bu8 || t.byte(0u64) == 0x2Du8 { 1u64 } else { 0u64 }
+    let negative = i == 1u64 && t.byte(0u64) == 0x2Du8
+    if i >= n || !is_dec_digit(t.byte(i)) {
+        return .None
+    }
+    let mag: u64 = 0u64
+    let overflow = false
+    while i < n && is_dec_digit(t.byte(i)) {
+        let d = dec_digit(t.byte(i)).to_u64()
+        if mag > 922337203685477580u64 {
+            overflow = true
+        } else {
+            let next = mag * 10u64 + d
+            if next < mag || next > 9223372036854775807u64 {
+                overflow = true
+            } else {
+                mag = next
+            }
+        }
+        i += 1u64
+    }
+    if overflow {
+        if negative {
+            return .Some(-9223372036854775807i64 - 1i64)
+        }
+        return .Some(9223372036854775807i64)
+    }
+    if negative {
+        .Some(-mag.to_i64())
+    } else {
+        .Some(mag.to_i64())
+    }
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+priv fn round_offset(raw: str) -> u32 {
+    match js_number(raw) {
+        .Some(v) => {
+            let base = if v == 0.0 { 0.0 } else { v }
+            let rounded = std.f64.round(base)
+            if rounded < 0.0 {
+                0u32
+            } else if rounded > 65535.0 {
+                65535u32
+            } else {
+                rounded.to_u32()
+            }
+        },
+        .None => 0u32,
+    }
+}
+
+pub fn options(settings: Settings) -> PrintOptions {
+    let copies_source = if settings.copies.is_empty() { "1" } else { settings.copies }
+    let copies_parsed = match js_parse_int_10(copies_source) {
+        .Some(v) => v,
+        .None => 1i64,
+    }
+    let copies_val: i64 = if copies_parsed < 1i64 { 1i64 } else { copies_parsed }
+    let copies: u32 = if copies_val > 4294967295i64 { 4294967295u32 } else { copies_val.to_u32() }
+
+    let print_height_raw = match js_parse_float(settings.print_height) {
+        .Some(v) => if v == 0.0 { 0.25 } else { v },
+        .None => 0.25,
+    }
+    let print_height = clamp_f64(print_height_raw, 0.01, 90.0)
+
+    let gap = match js_parse_float(settings.gap) {
+        .Some(v) => if v == 0.0 { 0.0 } else { v },
+        .None => 0.0,
+    }
+
+    let density_source = if settings.density.is_empty() { "1" } else { settings.density }
+    let density: u32 = match js_parse_int_10(density_source) {
+        .Some(v) => {
+            if v < 0i64 {
+                0u32
+            } else if v > 4294967295i64 {
+                4294967295u32
+            } else {
+                v.to_u32()
+            }
+        },
+        .None => 1u32,
+    }
+
+    let offset_x = round_offset(settings.offset_x)
+    let offset_y = round_offset(settings.offset_y)
+
+    PrintOptions {
+        name: settings.name.clone(),
+        line2: settings.line2.clone(),
+        copies: copies,
+        print_height: print_height,
+        reg: settings.reg.clone(),
+        gap: gap,
+        speed: settings.speed.clone(),
+        direction: settings.direction.clone(),
+        density: density,
+        offset_x: offset_x,
+        offset_y: offset_y,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings decode / encode
+// ---------------------------------------------------------------------------
+
+priv fn doc_field_str(root: std.json.DocNode, key: str) -> Option<str> {
+    match root.get(key) {
+        .Some(node) => node.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn valid_numeric_str(value: str, min: f64, max: f64) -> bool {
+    match js_number(value) {
+        .Some(v) => std.f64.is_finite(v) && v >= min && v <= max,
+        .None => false,
+    }
+}
+
+priv fn decode_numeric(root: std.json.DocNode, key: str, fallback: str, min: f64, max: f64) -> str {
+    match doc_field_str(root, key) {
+        .Some(v) => {
+            if v.is_empty() || valid_numeric_str(v, min, max) {
+                v
+            } else {
+                fallback.clone()
+            }
+        },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn decode_text(root: std.json.DocNode, key: str, fallback: str, limit: u64) -> str {
+    match doc_field_str(root, key) {
+        .Some(v) => tu_take_utf16(v, limit),
+        .None => fallback.clone(),
+    }
+}
+
+priv fn valid_choice_reg(v: str) -> bool {
+    v == "current" || v == "continuous" || v == "gap" || v == "bline"
+}
+
+priv fn valid_choice_speed(v: str) -> bool {
+    v == "2" || v == "3" || v == "4" || v == "5"
+}
+
+priv fn valid_choice_direction(v: str) -> bool {
+    v == "1" || v == "0"
+}
+
+priv fn decode_choice(root: std.json.DocNode, key: str, fallback: str, kind: u32) -> str {
+    match doc_field_str(root, key) {
+        .Some(v) => {
+            let ok = if kind == 1u32 {
+                valid_choice_reg(v)
+            } else if kind == 2u32 {
+                valid_choice_speed(v)
+            } else if kind == 3u32 {
+                valid_choice_direction(v)
+            } else {
+                v == "granular" || v == "list"
+            }
+            if ok { v } else { fallback.clone() }
+        },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn u64_text(v: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, v)
+    s
+}
+
+priv fn migrate_pad(root: std.json.DocNode, offset_key: str, pad_key: str) -> Option<str> {
+    let has_offset = match root.get(offset_key) {
+        .Some(_) => true,
+        .None => false,
+    }
+    if has_offset {
+        return .None
+    }
+    let legacy: Option<str> = match root.get(pad_key) {
+        .Some(node) => node.as_str(),
+        .None => .None,
+    }
+    match legacy {
+        .Some(text) => {
+            if tu_trim_js(text).is_empty() {
+                return .None
+            }
+            match js_number(text) {
+                .Some(num) => {
+                    if !std.f64.is_finite(num) || num < 0.0 {
+                        return .None
+                    }
+                    let rounded = std.f64.round(num * 203.0)
+                    if std.f64.is_finite(rounded) && rounded >= 0.0 && rounded <= 65535.0 {
+                        .Some(u64_text(rounded.to_u64()))
+                    } else {
+                        .None
+                    }
+                },
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn doc_integer_field(node: std.json.DocNode, key: str, min: f64, max: f64) -> Option<u64> {
+    match node.get(key) {
+        .Some(child) => match child.as_f64() {
+            .Some(v) => {
+                if std.f64.is_finite(v) && v == std.f64.trunc(v) && v >= min && v <= max {
+                    .Some(v.to_u64())
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn decode_imported_bitmap(root: std.json.DocNode) -> Option<Bitmap> {
+    let image = match root.get("importedBitmap") {
+        .Some(node) => node,
+        .None => return .None,
+    }
+    if !image.is_object() {
+        return .None
+    }
+    let stride = match doc_integer_field(image, "stride", 1.0, 102.0) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let height = match doc_integer_field(image, "height", 1.0, 4096.0) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let bytes_node = match image.get("bytes") {
+        .Some(node) => node,
+        .None => return .None,
+    }
+    if !bytes_node.is_array() {
+        return .None
+    }
+    let expected = stride * height
+    if bytes_node.len() != expected {
+        return .None
+    }
+    let bytes = Vec.filled(expected, 0u8)
+    let i: u64 = 0u64
+    while i < expected {
+        let child = match bytes_node.at(i) {
+            .Some(node) => node,
+            .None => return .None,
+        }
+        let value = match child.as_f64() {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        if !std.f64.is_finite(value) || value != std.f64.trunc(value) || value < 0.0 || value > 255.0 {
+            return .None
+        }
+        let b: u8 = if value <= 0.0 { 0u8 } else { value.to_u64().to_u8() }
+        bytes.items.set(i, b)
+        i += 1u64
+    }
+    .Some(Bitmap {
+        stride: stride.to_u32(),
+        height: height.to_u32(),
+        bytes: bytes,
+    })
+}
+
+pub fn decode_settings(raw: Option<str>) -> Result<SavedState, str> {
+    let text = match raw {
+        .Some(t) => t,
+        .None => return .Ok(initial_state()),
+    }
+    if text.is_empty() {
+        return .Ok(initial_state())
+    }
+    let doc = std.json.Doc.parse(text) catch {
+        std.json.Bad { .. } => return .Err("Invalid JSON"),
+    }
+    let root = doc.root()
+    if !root.is_object() {
+        return .Ok(initial_state())
+    }
+
+    let defaults = default_settings()
+    let state = SavedState {
+        settings: default_settings(),
+        imported_bitmap: .None,
+        alignment_dot: false,
+        show_offset_guides: false,
+    }
+
+    let migrated_x = migrate_pad(root, "offsetX", "padX")
+    let migrated_y = migrate_pad(root, "offsetY", "padY")
+
+    match root.get("offsetX") {
+        .Some(_) => {
+            state.settings.offset_x = decode_numeric(root, "offsetX", defaults.offset_x, 0.0, 65535.0)
+        },
+        .None => match migrated_x {
+            .Some(v) => state.settings.offset_x = v,
+            .None => {},
+        },
+    }
+    match root.get("offsetY") {
+        .Some(_) => {
+            state.settings.offset_y = decode_numeric(root, "offsetY", defaults.offset_y, 0.0, 65535.0)
+        },
+        .None => match migrated_y {
+            .Some(v) => state.settings.offset_y = v,
+            .None => {},
+        },
+    }
+
+    state.settings.name = decode_text(root, "name", defaults.name, 40u64)
+    state.settings.line2 = decode_text(root, "line2", defaults.line2, 80u64)
+    state.settings.list_line2 = decode_text(root, "listLine2", defaults.list_line2, 80u64)
+    state.settings.copies = decode_numeric(root, "copies", defaults.copies, 1.0, 999.0)
+    state.settings.print_height = decode_numeric(root, "printHeight", defaults.print_height, 0.01, 90.0)
+    state.settings.reg = decode_choice(root, "reg", defaults.reg, 1u32)
+    state.settings.gap = decode_numeric(root, "gap", defaults.gap, 0.0, 1.0)
+    state.settings.speed = decode_choice(root, "speed", defaults.speed, 2u32)
+    state.settings.density = decode_numeric(root, "density", defaults.density, 0.0, 15.0)
+    state.settings.direction = decode_choice(root, "direction", defaults.direction, 3u32)
+    state.settings.edit_mode = decode_choice(root, "editMode", defaults.edit_mode, 4u32)
+    state.settings.list_text = decode_text(root, "listText", defaults.list_text, 18446744073709551615u64)
+
+    state.imported_bitmap = decode_imported_bitmap(root)
+    state.alignment_dot = match doc_field_str(root, "alignmentDot") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+    state.show_offset_guides = match doc_field_str(root, "showOffsetGuides") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+    .Ok(state)
+}
+
+pub fn encode_settings(state: SavedState) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("name", state.settings.name)
+    w.field_str("line2", state.settings.line2)
+    w.field_str("listLine2", state.settings.list_line2)
+    w.field_str("copies", state.settings.copies)
+    w.field_str("offsetX", state.settings.offset_x)
+    w.field_str("offsetY", state.settings.offset_y)
+    w.field_str("printHeight", state.settings.print_height)
+    w.field_str("reg", state.settings.reg)
+    w.field_str("gap", state.settings.gap)
+    w.field_str("speed", state.settings.speed)
+    w.field_str("density", state.settings.density)
+    w.field_str("direction", state.settings.direction)
+    w.field_str("editMode", state.settings.edit_mode)
+    w.field_str("listText", state.settings.list_text)
+    w.field_str("alignmentDot", if state.alignment_dot { "1" } else { "0" })
+    w.field_str("showOffsetGuides", if state.show_offset_guides { "1" } else { "0" })
+    match state.imported_bitmap {
+        .Some(bitmap) => {
+            w.key("importedBitmap")
+            w.begin_object()
+            w.field_u64("stride", bitmap.stride.to_u64())
+            w.field_u64("height", bitmap.height.to_u64())
+            w.key("bytes")
+            w.begin_array()
+            for byte in bitmap.bytes {
+                w.u64(byte.to_u64())
+            }
+            w.end_array()
+            w.end_object()
+        },
+        .None => {},
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn is_default(field: str, value: str) -> bool {
+    let defaults = default_settings()
+    let numeric: bool = field == "copies" || field == "offsetX" || field == "offsetY" || field == "printHeight" || field == "gap" || field == "density"
+    if numeric {
+        if !value.is_empty() {
+            let def_string = if field == "copies" {
+                defaults.copies
+            } else if field == "offsetX" {
+                defaults.offset_x
+            } else if field == "offsetY" {
+                defaults.offset_y
+            } else if field == "printHeight" {
+                defaults.print_height
+            } else if field == "gap" {
+                defaults.gap
+            } else {
+                defaults.density
+            }
+            let def_num = match js_number(def_string) {
+                .Some(v) => v,
+                .None => return false,
+            }
+            let val_num = match js_number(value) {
+                .Some(v) => v,
+                .None => return false,
+            }
+            return val_num == def_num
+        }
+    }
+    let default_value = if field == "name" {
+        defaults.name
+    } else if field == "line2" {
+        defaults.line2
+    } else if field == "listLine2" {
+        defaults.list_line2
+    } else if field == "copies" {
+        defaults.copies
+    } else if field == "offsetX" {
+        defaults.offset_x
+    } else if field == "offsetY" {
+        defaults.offset_y
+    } else if field == "printHeight" {
+        defaults.print_height
+    } else if field == "reg" {
+        defaults.reg
+    } else if field == "gap" {
+        defaults.gap
+    } else if field == "speed" {
+        defaults.speed
+    } else if field == "density" {
+        defaults.density
+    } else if field == "direction" {
+        defaults.direction
+    } else if field == "editMode" {
+        defaults.edit_mode
+    } else if field == "listText" {
+        defaults.list_text
+    } else {
+        return false
+    }
+    value == default_value
+}
+
+priv fn js_number_to_string(n: f64) -> str {
+    if std.f64.is_nan(n) {
+        return "NaN"
+    }
+    if std.f64.is_infinite(n) {
+        return if n > 0.0 { "Infinity" } else { "-Infinity" }
+    }
+    let raw = ""
+    std.text.push_f64_shortest_compact(mut raw, n)
+    let e_pos = raw.len()
+    let found = false
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw.byte(i) == 0x65u8 || raw.byte(i) == 0x45u8 {
+            e_pos = i
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        return raw
+    }
+    let out = std.text.with_capacity(raw.len() + 1u64)
+    std.text.push(mut out, raw[0u64..e_pos].clone())
+    let rest = raw[e_pos + 1u64..raw.len()].clone()
+    if !rest.is_empty() && rest.byte(0u64) == 0x2Du8 {
+        std.text.push(mut out, "e")
+        std.text.push(mut out, rest)
+    } else if !rest.is_empty() && rest.byte(0u64) == 0x2Bu8 {
+        std.text.push(mut out, "e+")
+        std.text.push(mut out, rest[1u64..rest.len()].clone())
+    } else {
+        std.text.push(mut out, "e+")
+        std.text.push(mut out, rest)
+    }
+    out
+}
+
+pub fn format_dots_inches(dots_str: str) -> str {
+    match js_number(dots_str) {
+        .None => "NaN",
+        .Some(v) => {
+            if std.f64.is_nan(v) {
+                "NaN"
+            } else if std.f64.is_infinite(v) {
+                if v > 0.0 { "Infinity" } else { "-Infinity" }
+            } else {
+                let inches = v / 203.0
+                if inches == 0.0 {
+                    "0.0000"
+                } else if std.f64.abs(inches) >= 1e21 {
+                    js_number_to_string(inches)
+                } else {
+                    std.text.fmt_f64_fixed(inches, 4u64)
+                }
+            }
+        },
+    }
+}

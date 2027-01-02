@@ -1,0 +1,428 @@
+namespace ttp.app
+
+fn draw_icon(mut v: web.View<Msg>, path: str) {
+    v.el("svg", web.Attrs { decorative: true }) { v =>
+        v.attr("viewBox", "0 0 24 24")
+        v.attr("fill", "none")
+        v.attr("stroke", "currentColor")
+        v.attr("stroke-width", "1.6")
+        v.attr("stroke-linecap", "round")
+        v.attr("stroke-linejoin", "round")
+        v.el("path", web.Attrs {}) { v =>
+            v.attr("d", path)
+        }
+    }
+}
+
+fn is_resettable_field(field: str) -> bool {
+    field == "offsetX" || field == "offsetY" || field == "printHeight" || field == "reg" || field == "gap" || field == "speed" || field == "density" || field == "direction"
+}
+
+fn is_number_field(field: str) -> bool {
+    field == "copies" || field == "offsetX" || field == "offsetY" || field == "printHeight" || field == "gap" || field == "density"
+}
+
+fn field_disabled(s: State, field: str) -> bool {
+    if field == "name" || field == "line2" {
+        return s.imported_bitmap.is_some()
+    }
+    false
+}
+
+fn draw_input_attrs(mut v: web.View<Msg>, s: State, field: str, value: str, input_type: str, step: str, offset: bool) {
+    let id = field.clone()
+    if field == "reg" {
+        v.select(web.Attrs { key: id.clone(), id: id.clone() }) { v =>
+            let f = id.clone()
+            v.on_change { move val => .SetSetting(f.clone(), move val) }
+            v.option("current", "Keep calibrated settings", value == "current")
+            v.option("continuous", "Continuous", value == "continuous")
+            v.option("gap", "Gap sensor", value == "gap")
+            v.option("bline", "Black mark", value == "bline")
+        }
+        return
+    }
+    if field == "speed" {
+        v.select(web.Attrs { key: id.clone(), id: id.clone() }) { v =>
+            let f = id.clone()
+            v.on_change { move val => .SetSetting(f.clone(), move val) }
+            v.option("2", "2", value == "2")
+            v.option("3", "3", value == "3")
+            v.option("4", "4", value == "4")
+            v.option("5", "5", value == "5")
+        }
+        return
+    }
+    if field == "direction" {
+        v.select(web.Attrs { key: id.clone(), id: id.clone() }) { v =>
+            let f = id.clone()
+            v.on_change { move val => .SetSetting(f.clone(), move val) }
+            v.option("1", "Direction 1 (upright on your stock)", value == "1")
+            v.option("0", "Direction 0 (rotate 180°)", value == "0")
+        }
+        return
+    }
+    let disabled = field_disabled(s, field)
+    v.el("input", web.Attrs { key: id.clone(), id: id.clone(), disabled: disabled }) { v =>
+        v.attr("type", input_type)
+        if field == "copies" {
+            v.attr("min", "1")
+            v.attr("max", "999")
+        } else if field == "offsetX" || field == "offsetY" {
+            v.attr("min", "0")
+            v.attr("max", "65535")
+            if !step.is_empty() { v.attr("step", step) }
+        } else if field == "printHeight" {
+            v.attr("min", "0.01")
+            v.attr("max", "90")
+            if !step.is_empty() { v.attr("step", step) }
+        } else if field == "gap" {
+            v.attr("min", "0")
+            v.attr("max", "1")
+            if !step.is_empty() { v.attr("step", step) }
+        } else if field == "density" {
+            v.attr("min", "0")
+            v.attr("max", "15")
+        }
+        if field == "name" {
+            v.attr("maxlength", "40")
+        } else if field == "line2" || field == "listLine2" {
+            v.attr("maxlength", "80")
+        }
+        v.attr("autocomplete", "off")
+        if offset {
+            v.attr("aria-describedby", "${id}Units")
+        }
+        v.value(value)
+        let f = id.clone()
+        v.on(web.INPUT) { ev => .Some(.SetSetting(f.clone(), ev.value.clone())) }
+    }
+}
+
+fn draw_field(mut v: web.View<Msg>, s: State, field: str, label: str, input_type: str, step: str, offset: bool) {
+    let value = setting_value(s, field)
+    let resettable = is_resettable_field(field)
+    let is_default = ttp.core.is_default(field, value)
+    v.div(web.Attrs { class: "field" }) { v =>
+        if resettable {
+            v.div(web.Attrs { class: "setting-label" }) { v =>
+                v.el("label", web.Attrs {}) { v =>
+                    v.attr("for", field)
+                    v.text(label)
+                }
+                let reset_key = "reset-${field}"
+                let reset_label = "Restore default for ${label}"
+                v.el("button", web.Attrs { key: reset_key, class: "reset-setting", hidden: is_default }) { v =>
+                    v.attr("type", "button")
+                    v.attr("title", "Restore default")
+                    v.attr("aria-label", reset_label)
+                    let f = field.clone()
+                    v.on_click(.ResetSetting(f))
+                    draw_icon(mut v, "M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6")
+                }
+            }
+        } else {
+            v.el("label", web.Attrs {}) { v =>
+                v.attr("for", field)
+                v.text(label)
+            }
+        }
+        if offset {
+            v.div(web.Attrs { class: "offset-value" }) { v =>
+                draw_input_attrs(mut v, s, field, value, input_type, step, true)
+                let units_id = "${field}Units"
+                let inches_id = "${field}In"
+                v.el("span", web.Attrs { id: units_id }) { v =>
+                    v.text("dots (")
+                    v.el("output", web.Attrs { id: inches_id }) { v =>
+                        v.attr("for", field)
+                        v.text(ttp.core.format_dots_inches(value))
+                    }
+                    v.text(" in)")
+                }
+            }
+        } else {
+            draw_input_attrs(mut v, s, field, value, input_type, step, false)
+        }
+    }
+}
+
+fn draw_toasts(s: State, mut v: web.View<Msg>) {
+    v.div(web.Attrs { class: "toasts", label: "Notifications" }) { v =>
+        if !s.error_msg.is_empty() {
+            v.div(web.Attrs { id: "errorMessage", class: "toast", role: "alert" }) { v =>
+                v.span(web.Attrs {}) { v => v.text(s.error_msg) }
+                v.el("button", web.Attrs { key: "dismissError", class: "toast-dismiss", label: "Dismiss notification" }) { v =>
+                    v.attr("type", "button")
+                    v.on_click(.DismissError)
+                    draw_icon(mut v, "M6 6l12 12M18 6 6 18")
+                }
+            }
+        }
+        if !s.progress_msg.is_empty() {
+            v.div(web.Attrs { id: "printProgress", class: "toast", role: "status" }) { v =>
+                v.text(s.progress_msg)
+            }
+        }
+    }
+}
+
+fn draw_toolbar(s: State, list_mode: bool, invalid: bool, mut v: web.View<Msg>) {
+    v.header(web.Attrs { class: "toolbar", label: "Printer toolbar" }) { v =>
+        v.h1(web.Attrs {}) { v =>
+            v.el("button", web.Attrs { key: "appMenuBtn", id: "appMenuBtn", class: "app-menu-trigger" }) { v =>
+                v.attr("type", "button")
+                v.attr("popovertarget", "appMenu")
+                v.attr("aria-expanded", if s.menu_open { "true" } else { "false" })
+                v.attr("aria-controls", "appMenu")
+                v.text("ttp")
+                v.el("span", web.Attrs { id: "connectionDot" }) { v =>
+                    v.attr("data-connected", if s.connected { "true" } else { "false" })
+                    v.text(".")
+                }
+            }
+        }
+        v.div(web.Attrs { class: "mode-switch", role: "group", label: "Editing mode" }) { v =>
+            v.el("button", web.Attrs { key: "modeGranularBtn", id: "modeGranularBtn", class: "mode-button", disabled: s.printing }) { v =>
+                v.attr("type", "button")
+                v.attr("aria-pressed", if list_mode { "false" } else { "true" })
+                v.on_click(.SetMode("granular".clone()))
+                v.text("Single")
+            }
+            v.el("button", web.Attrs { key: "modeListBtn", id: "modeListBtn", class: "mode-button", disabled: s.printing }) { v =>
+                v.attr("type", "button")
+                v.attr("aria-pressed", if list_mode { "true" } else { "false" })
+                v.on_click(.SetMode("list".clone()))
+                v.text("List")
+            }
+        }
+        v.div(web.Attrs { class: "toolbar-actions" }) { v =>
+            v.el("button", web.Attrs { key: "printBtn", id: "printBtn", disabled: busy(s) || invalid }) { v =>
+                v.attr("type", "button")
+                v.on_click(.Print)
+                v.text("Print")
+            }
+        }
+    }
+}
+
+fn draw_menu(s: State, list_mode: bool, invalid: bool, mut v: web.View<Msg>) {
+    v.el("nav", web.Attrs { key: MENU_ID_KEY, id: "appMenu", class: "app-menu", label: "File and printer" }) { v =>
+        v.attr("popover", "auto")
+        v.on(web.TOGGLE) { ev => .Some(.MenuToggle(ev.open)) }
+        v.el("button", web.Attrs { key: "importBtn", id: "importBtn", class: "menu-item", disabled: busy(s) }) { v =>
+            v.attr("type", "button")
+            v.on_click(.ImportClick)
+            draw_icon(mut v, "M12 15V3m-5 5 5-5 5 5M4 16v4h16v-4")
+            v.text("Import TSPL")
+        }
+        v.el("button", web.Attrs {
+            key: "dlBtn",
+            id: "dlBtn",
+            class: "menu-item",
+            disabled: s.printing || invalid,
+            label: if list_mode { "Export list TSPL" } else { "Export TSPL" },
+            title: if list_mode { "Export list TSPL" } else { "Export TSPL" },
+        }) { v =>
+            v.attr("type", "button")
+            v.on_click(.Export)
+            draw_icon(mut v, "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4")
+            v.text("Export TSPL")
+        }
+        v.el("button", web.Attrs { key: "connectBtn", id: "connectBtn", class: "menu-item", disabled: busy(s) }) { v =>
+            v.attr("type", "button")
+            v.on_click(.Connect)
+            draw_icon(mut v, "M7 8V3m10 5V3M5 8h14v3a7 7 0 0 1-7 7v3m0-3a7 7 0 0 1-7-7")
+            v.el("span", web.Attrs { id: "connectLabel" }) { v =>
+                v.text(if s.connected { "Disconnect printer" } else { "Connect printer" })
+            }
+        }
+    }
+}
+
+fn draw_form(s: State, list_mode: bool, invalid: bool, mut v: web.View<Msg>) {
+    v.el("form", web.Attrs { class: "form" }) { v =>
+        v.on(web.On<web.InputEvent> { code: 36u8 }, web.Listen { prevent: true }) { _ev => .None }
+        v.div(web.Attrs { id: "granularInputs", class: "granular-inputs", hidden: list_mode }) { v =>
+            draw_field(mut v, s, "name", "Text", "text", "", false)
+            draw_field(mut v, s, "line2", "Subtext", "text", "", false)
+            v.div(web.Attrs { class: "row2" }) { v =>
+                draw_field(mut v, s, "copies", "Copies", "number", "", false)
+            }
+        }
+        v.div(web.Attrs { id: "listInputs", hidden: !list_mode }) { v =>
+            v.el("label", web.Attrs {}) { v =>
+                v.attr("for", "listText")
+                v.text("Plant names and quantities")
+            }
+            v.el("textarea", web.Attrs { key: "listText", id: "listText", disabled: s.printing }) { v =>
+                v.attr("spellcheck", "false")
+                v.attr("aria-describedby", "listSummary")
+                v.value(s.settings.list_text)
+                v.on(web.INPUT) { ev => .Some(.SetSetting("listText".clone(), ev.value.clone())) }
+            }
+            v.p(web.Attrs { id: "listSummary", class: "hint", role: "status" }) { v =>
+                v.text(list_summary(s))
+            }
+            let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+            v.ul(web.Attrs { id: "listErrors", class: "list-errors", hidden: parsed.errors.is_empty() }) { v =>
+                let i = 0u64
+                while i < parsed.errors.len() {
+                    let err = parsed.errors[i]
+                    v.li(web.Attrs {}) { v =>
+                        v.text("Line ${err.line}: ${err.message}")
+                    }
+                    i += 1u64
+                }
+            }
+            draw_field(mut v, s, "listLine2", "Subtext", "text", "", false)
+        }
+        v.div(web.Attrs {}) { v =>
+            v.div(web.Attrs { class: "row2" }) { v =>
+                draw_field(mut v, s, "offsetX", "X offset", "number", "1", true)
+            }
+            v.el("div", web.Attrs { class: "row2" }) { v =>
+                v.attr("style", "margin-top: 12px")
+                draw_field(mut v, s, "offsetY", "Y offset", "number", "1", true)
+            }
+        }
+        v.div(web.Attrs { class: "actions" }) { v =>
+            let import_key = "importFile-${s.import_file_gen}"
+            v.el("input", web.Attrs { key: import_key, id: "importFile", hidden: true }) { v =>
+                v.attr("type", "file")
+                v.attr("accept", ".tspl,.tsplk,.prn,.bin,application/octet-stream")
+                v.on(web.CHANGE) { _ev => .Some(.ImportChange) }
+            }
+            v.el("button", web.Attrs {
+                key: "clearImportBtn",
+                id: "clearImportBtn",
+                class: "btn-secondary",
+                hidden: list_mode || s.imported_bitmap.is_none(),
+                disabled: s.printing,
+            }) { v =>
+                v.attr("type", "button")
+                v.on_click(.ClearImport)
+                v.text("Clear imported bitmap")
+            }
+        }
+        v.p(web.Attrs {
+            id: "importStatus",
+            class: "hint",
+            hidden: list_mode || s.imported_bitmap.is_none(),
+        }) { v =>
+            v.text("Imported bitmap. Text cannot be recovered from pixels. Clear it to edit text.")
+        }
+        v.details(web.Attrs {}, s.adv_open) { v =>
+            v.on(web.TOGGLE) { ev => .Some(.AdvToggle(ev.open)) }
+            v.summary(web.Attrs {}) { v => v.text("Advanced settings") }
+            v.div(web.Attrs { class: "adv" }) { v =>
+                draw_field(mut v, s, "printHeight", "Print height (in)", "number", "0.001", false)
+                draw_field(mut v, s, "reg", "Registration", "select", "", false)
+                draw_field(mut v, s, "speed", "Speed (ips)", "select", "", false)
+                draw_field(mut v, s, "gap", "Gap (in)", "number", "0.001", false)
+                draw_field(mut v, s, "direction", "Print orientation", "select", "", false)
+                draw_field(mut v, s, "density", "Density (0–15)", "number", "", false)
+            }
+            v.el("label", web.Attrs { class: "check" }) { v =>
+                v.checkbox("alignmentDot", "", s.alignment_dot) { checked => .ToggleAlignmentDot(checked) }
+                v.text("Alignment angle")
+            }
+            v.el("label", web.Attrs { class: "check" }) { v =>
+                v.checkbox("showOffsetGuides", "", s.show_offset_guides) { checked => .ToggleShowGuides(checked) }
+                v.text("Show offset lines")
+            }
+        }
+    }
+}
+
+fn draw_preview_canvas(mut v: web.View<Msg>, key: str, id: str, canvas_label: str, selector: str) {
+    v.el("canvas", web.Attrs { key: key, id: id, role: "img", label: canvas_label }) { v =>
+        v.attr("width", "1600")
+        v.attr("height", "390")
+        let sel = selector
+        v.on(web.POINTER_DOWN) { ev => .Some(.PointerDown(sel.clone(), ev.clone())) }
+        v.on(web.POINTER_MOVE) { ev => .Some(.PointerMove(sel.clone(), ev.clone())) }
+        v.on(web.POINTER_UP) { ev => .Some(.PointerEnd(sel.clone(), ev.clone())) }
+        v.on(web.POINTER_CANCEL) { ev => .Some(.PointerEnd(sel.clone(), ev.clone())) }
+        v.on(web.LOST_POINTER_CAPTURE) { ev => .Some(.PointerEnd(sel.clone(), ev.clone())) }
+    }
+}
+
+fn draw_list_previews(s: State, list_mode: bool, mut v: web.View<Msg>) {
+    v.div(web.Attrs { id: "listPreviews", hidden: !list_mode, label: "Parsed label previews" }) { v =>
+        if list_mode {
+            let parsed = ttp.core.parse_plant_list(s.settings.list_text)
+            if parsed.entries.is_empty() {
+                v.p(web.Attrs { class: "hint" }) { v =>
+                    v.text("Your parsed labels will appear here.")
+                }
+            } else {
+                let i = 0u64
+                while i < parsed.entries.len() {
+                    let entry = parsed.entries[i]
+                    let id = "batch-canvas-${i}"
+                    let label = "${entry.name}, ${entry.copies} labels"
+                    v.el("article", web.Attrs { class: "batch-preview" }) { v =>
+                        v.div(web.Attrs { class: "batch-heading" }) { v =>
+                            v.h3(web.Attrs {}) { v => v.text(entry.name) }
+                            v.el("span", web.Attrs { class: "batch-quantity" }) { v =>
+                                v.text("${entry.copies} labels")
+                            }
+                        }
+                        draw_preview_canvas(mut v, id.clone(), id.clone(), label, "#${id}")
+                    }
+                    i += 1u64
+                }
+            }
+        }
+    }
+}
+
+fn draw_canvas_section(s: State, list_mode: bool, mut v: web.View<Msg>) {
+    v.section(web.Attrs { class: "canvas", label: "Label preview" }) { v =>
+        v.div(web.Attrs { class: "canvas-head" }) { v =>
+            v.h2(web.Attrs {}) { v => v.text("Preview") }
+        }
+        v.div(web.Attrs { id: "granularPreview", hidden: list_mode }) { v =>
+            draw_preview_canvas(
+                mut v,
+                "preview".clone(),
+                "preview".clone(),
+                "Stake label showing the left cut-out and bitmap offset guides".clone(),
+                "#preview".clone(),
+            )
+            v.div(web.Attrs { class: "bitmap-view" }) { v =>
+                v.h3(web.Attrs {}) { v => v.text("Bitmap") }
+                v.div(web.Attrs { class: "bitmap-scroll" }) { v =>
+                    v.el("canvas", web.Attrs { key: "wireBitmap", id: "wireBitmap", role: "img", label: "Exact monochrome bitmap sent over USB, without preview guides" }) { v =>
+                        v.attr("width", "1")
+                        v.attr("height", "1")
+                    }
+                }
+            }
+            v.div(web.Attrs { class: "tspl-view" }) { v =>
+                v.h3(web.Attrs {}) { v => v.text("TSPL") }
+                v.pre(web.Attrs { id: "tsplPreview", label: "Current TSPL print commands" }) { v =>
+                    v.text(tspl_preview(s))
+                }
+            }
+        }
+        draw_list_previews(s, list_mode, mut v)
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    let list_mode = is_list(s)
+    let invalid = list_invalid(s)
+    v.div(web.Attrs { class: "app" }) { v =>
+        draw_toasts(s, mut v)
+        draw_toolbar(s, list_mode, invalid, mut v)
+        draw_menu(s, list_mode, invalid, mut v)
+        v.main(web.Attrs { class: "sheet" }) { v =>
+            v.div(web.Attrs { class: "workspace" }) { v =>
+                draw_form(s, list_mode, invalid, mut v)
+                draw_canvas_section(s, list_mode, mut v)
+            }
+        }
+    }
+}

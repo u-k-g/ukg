@@ -1,0 +1,121 @@
+namespace ttp.core
+
+pub const TAG_W: f64 = 4.0
+pub const TAG_H: f64 = 0.625
+pub const LEFT_W: f64 = 0.5
+pub const LEFT_H: f64 = 0.53
+pub const LEFT_INSET: f64 = (TAG_H - LEFT_H) / 2.0
+pub const CV_W: f64 = 1600.0
+pub const CV_PX: f64 = 128.0
+pub const CV_PY: f64 = 90.0
+pub const SCALE: f64 = 336.0
+pub const CV_H: f64 = 390.0
+
+pub fn preview_origin_x() -> f64 {
+    0.57 - 128.0 / 203.0
+}
+
+pub fn preview_origin_y() -> f64 {
+    0.1745
+}
+
+pub fn ix(v: f64) -> f64 {
+    CV_PX + v * SCALE
+}
+
+pub fn iy(v: f64) -> f64 {
+    CV_PY + v * SCALE
+}
+
+pub fn printer_x(dots: f64) -> f64 {
+    ix(preview_origin_x() + dots / 203.0)
+}
+
+pub fn printer_y(dots: f64) -> f64 {
+    iy(preview_origin_y() + dots / 203.0)
+}
+
+@derive(Copy, Eq, Show)
+pub enum DragAxis {
+    None,
+    X,
+    Y,
+}
+
+@derive(Copy, Eq, Show)
+pub struct OffsetSegment {
+    pub axis: DragAxis
+    pub x1: f64
+    pub y1: f64
+    pub x2: f64
+    pub y2: f64
+}
+
+pub fn offset_segments(offset_x: u32, offset_y: u32) -> (OffsetSegment, OffsetSegment) {
+    let x = printer_x(offset_x.to_f64())
+    let y = printer_y(offset_y.to_f64())
+    let origin_x = printer_x(0.0)
+    let origin_y = printer_y(0.0)
+    (
+        OffsetSegment {
+            axis: .Y,
+            x1: origin_x,
+            y1: origin_y,
+            x2: origin_x,
+            y2: y,
+        },
+        OffsetSegment {
+            axis: .X,
+            x1: origin_x,
+            y1: y,
+            x2: x,
+            y2: y,
+        },
+    )
+}
+
+pub fn canvas_pos(local_x: f64, local_y: f64, rect_w: f64, rect_h: f64, direction: u32) -> (f64, f64) {
+    let x = local_x * (CV_W / rect_w)
+    let y = local_y * (CV_H / rect_h)
+    if direction == 0u32 {
+        (ix(0.0) + ix(TAG_W) - x, iy(0.0) + iy(TAG_H) - y)
+    } else {
+        (x, y)
+    }
+}
+
+priv fn clamp_f64_range(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+pub fn hit_axis(x: f64, y: f64, rect_w: f64, offset_x: u32, offset_y: u32, guides: bool) -> DragAxis {
+    if !guides || x < printer_x(0.0) || x > ix(TAG_W) || y < printer_y(0.0) || y > iy(TAG_H) {
+        return .None
+    }
+    let nearest = DragAxis.None
+    let mut_distance = (12.0 * CV_W) / rect_w
+    let segments = offset_segments(offset_x, offset_y)
+    let first = segments.0
+    let px1 = clamp_f64_range(x, first.x1, first.x2)
+    let py1 = clamp_f64_range(y, first.y1, first.y2)
+    let d1 = std.f64.hypot(x - px1, y - py1)
+    if d1 < mut_distance {
+        nearest = first.axis
+        mut_distance = d1
+    }
+    let second = segments.1
+    let px2 = clamp_f64_range(x, second.x1, second.x2)
+    let py2 = clamp_f64_range(y, second.y1, second.y2)
+    let d2 = std.f64.hypot(x - px2, y - py2)
+    if d2 < mut_distance {
+        nearest = second.axis
+        mut_distance = d2
+    }
+    nearest
+}

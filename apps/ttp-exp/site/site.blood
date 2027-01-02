@@ -1,0 +1,38 @@
+/// Static site builder for the experimental TTP-247 stake printer.
+namespace ttp.site
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln(build("dist")?)
+    }
+}
+
+priv fn build(out_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let site = web.build.Site.new(out_dir)
+    site.public_dir = "public"
+    site.clean = true
+    site.prune = false
+    site.emit_sitemap = false
+    site.emit_robots = false
+    site.emit_cf_headers = false
+    site.emit_manifest = false
+
+    let css = site.add_asset("style.css", "styles/style.css")?
+    let canvas2d = site.add_asset("blood-canvas2d.min.js", "vendor/blood-web/js/blood-canvas2d.min.js")?
+    let bridge = site.add_asset("bridge.js", "bridge/dist/bridge.js")?
+    let wasm = site.add_asset("app.wasm", "target/ttp-exp-app.wasm")?
+
+    let head = web.Head {
+        title: "TTP-247 stake printer",
+        theme_color: "#000000",
+        styles: [css],
+        more: [
+            web.Head.Tag.script(canvas2d, true),
+            web.Head.Tag.script(bridge, true),
+        ],
+    }
+    site.add_page("/", head) { v =>
+        v.mount(ttp.app.app(), src: wasm, client_only: true)
+    }
+    site.build()?.format_table()
+}

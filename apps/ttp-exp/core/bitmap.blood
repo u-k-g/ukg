@@ -1,0 +1,317 @@
+namespace ttp.core
+
+@derive(Eq, Show)
+pub struct Bitmap {
+    pub stride: u32
+    pub height: u32
+    pub bytes: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct PlacedBitmap {
+    pub x: u32
+    pub y: u32
+    pub stride: u32
+    pub height: u32
+    pub bytes: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct Cropped {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct CroppedLuma {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+    pub luma: Vec<u8>
+}
+
+pub fn is_ink(pixels: [u8], index: u64) -> bool {
+    if index > 4611686018427387903u64 {
+        return false
+    }
+    let at = index * 4u64
+    at < pixels.len() && pixels[at] < 128u8
+}
+
+pub fn pack_bitmap(pixels: [u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let stride = (w + 7u64) / 8u64
+    let bytes = Vec.filled(stride * h, 255u8)
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            if is_ink(pixels, y * w + x) {
+                let at = y * stride + (x >> 3u64)
+                if at < bytes.len() {
+                    let bit = (x & 7u64).to_u8()
+                    let mask = 0xFFu8 ^ (0x80u8 >> bit)
+                    bytes.items.set(at, bytes[at] & mask)
+                }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    bytes
+}
+
+pub fn pack_bitmap_luma(luma: [u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let stride = (w + 7u64) / 8u64
+    let bytes = Vec.filled(stride * h, 255u8)
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let at_px = y * w + x
+            if at_px < luma.len() && luma[at_px] < 128u8 {
+                let at = y * stride + (x >> 3u64)
+                if at < bytes.len() {
+                    let bit = (x & 7u64).to_u8()
+                    let mask = 0xFFu8 ^ (0x80u8 >> bit)
+                    bytes.items.set(at, bytes[at] & mask)
+                }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    bytes
+}
+
+pub fn crop_ink(pixels: [u8], width: u32, height: u32) -> Option<Cropped> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let mut_left: u64 = w
+    let mut_top: u64 = h
+    let mut_right: u64 = 0u64
+    let mut_bottom: u64 = 0u64
+    let found = false
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            if is_ink(pixels, y * w + x) {
+                if x < mut_left { mut_left = x }
+                if y < mut_top { mut_top = y }
+                if !found || x > mut_right { mut_right = x }
+                if !found || y > mut_bottom { mut_bottom = y }
+                found = true
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    if !found {
+        return .None
+    }
+    let cw = mut_right - mut_left + 1u64
+    let ch = mut_bottom - mut_top + 1u64
+    let cropped = Vec.filled(cw * ch * 4u64, 0u8)
+    let cy: u64 = 0u64
+    while cy < ch {
+        let start = ((mut_top + cy) * w + mut_left) * 4u64
+        let dest = cy * cw * 4u64
+        let row_bytes = cw * 4u64
+        let k: u64 = 0u64
+        while k < row_bytes {
+            let src_at = start + k
+            if src_at < pixels.len() {
+                cropped.items.set(dest + k, pixels[src_at])
+            }
+            k += 1u64
+        }
+        cy += 1u64
+    }
+    .Some(Cropped {
+        x: mut_left.to_u32(),
+        y: mut_top.to_u32(),
+        width: cw.to_u32(),
+        height: ch.to_u32(),
+        pixels: cropped,
+    })
+}
+
+pub fn crop_ink_luma(luma: [u8], width: u32, height: u32) -> Option<CroppedLuma> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let mut_left: u64 = w
+    let mut_top: u64 = h
+    let mut_right: u64 = 0u64
+    let mut_bottom: u64 = 0u64
+    let found = false
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let at_px = y * w + x
+            if at_px < luma.len() && luma[at_px] < 128u8 {
+                if x < mut_left { mut_left = x }
+                if y < mut_top { mut_top = y }
+                if !found || x > mut_right { mut_right = x }
+                if !found || y > mut_bottom { mut_bottom = y }
+                found = true
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    if !found {
+        return .None
+    }
+    let cw = mut_right - mut_left + 1u64
+    let ch = mut_bottom - mut_top + 1u64
+    let cropped = Vec.filled(cw * ch, 0u8)
+    let cy: u64 = 0u64
+    while cy < ch {
+        let start = (mut_top + cy) * w + mut_left
+        let dest = cy * cw
+        let k: u64 = 0u64
+        while k < cw {
+            let src_at = start + k
+            if src_at < luma.len() {
+                cropped.items.set(dest + k, luma[src_at])
+            }
+            k += 1u64
+        }
+        cy += 1u64
+    }
+    .Some(CroppedLuma {
+        x: mut_left.to_u32(),
+        y: mut_top.to_u32(),
+        width: cw.to_u32(),
+        height: ch.to_u32(),
+        luma: cropped,
+    })
+}
+
+pub fn crop_and_pack_luma(luma: [u8], width: u32, height: u32) -> Option<Bitmap> {
+    match crop_ink_luma(luma, width, height) {
+        .Some(cropped) => {
+            let stride = (cropped.width.to_u64() + 7u64) / 8u64
+            let packed = pack_bitmap_luma(cropped.luma, cropped.width, cropped.height)
+            .Some(Bitmap {
+                stride: stride.to_u32(),
+                height: cropped.height,
+                bytes: packed,
+            })
+        },
+        .None => .None,
+    }
+}
+
+pub fn stamp_alignment_dot(src: [u8], stride: u32, height: u32) -> Vec<u8> {
+    let bytes = src.to_vec()
+    let s = stride.to_u64()
+    let h = height.to_u64()
+    let width = s * 8u64
+    let x: u64 = 0u64
+    while x < width {
+        let at = x >> 3u64
+        if at < bytes.len() {
+            let bit = (x & 7u64).to_u8()
+            let mask = 0xFFu8 ^ (0x80u8 >> bit)
+            bytes.items.set(at, bytes[at] & mask)
+        }
+        x += 1u64
+    }
+    let y: u64 = 0u64
+    while y < h {
+        let at = y * s
+        if at < bytes.len() {
+            bytes.items.set(at, bytes[at] & 0x7Fu8)
+        }
+        y += 1u64
+    }
+    bytes
+}
+
+pub fn stamp_placed(bitmap: PlacedBitmap) -> PlacedBitmap {
+    let stamped = stamp_alignment_dot(bitmap.bytes, bitmap.stride, bitmap.height)
+    PlacedBitmap {
+        x: bitmap.x,
+        y: bitmap.y,
+        stride: bitmap.stride,
+        height: bitmap.height,
+        bytes: stamped,
+    }
+}
+
+pub fn empty_alignment_bitmap(x: u32, y: u32) -> PlacedBitmap {
+    let bytes = Vec.filled(8u64, 255u8)
+    let stamped = stamp_alignment_dot(bytes, 1u32, 8u32)
+    PlacedBitmap {
+        x: x,
+        y: y,
+        stride: 1u32,
+        height: 8u32,
+        bytes: stamped,
+    }
+}
+
+pub fn unpack_bitmap(bitmap: Bitmap) -> Vec<u8> {
+    let width = bitmap.stride.to_u64() * 8u64
+    let height = bitmap.height.to_u64()
+    let stride = bitmap.stride.to_u64()
+    let pixels = Vec.filled(width * height * 4u64, 0u8)
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            let byte_at = y * stride + (x >> 3u64)
+            let bit = (x & 7u64).to_u8()
+            let white = byte_at < bitmap.bytes.len() && (bitmap.bytes[byte_at] & (0x80u8 >> bit)) != 0u8
+            let i = (y * width + x) * 4u64
+            let value: u8 = if white { 255u8 } else { 0u8 }
+            pixels.items.set(i, value)
+            pixels.items.set(i + 1u64, value)
+            pixels.items.set(i + 2u64, value)
+            pixels.items.set(i + 3u64, 255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pixels
+}
+
+pub fn unpack_bitmap_paper(bitmap: Bitmap) -> Vec<u8> {
+    let width = bitmap.stride.to_u64() * 8u64
+    let height = bitmap.height.to_u64()
+    let stride = bitmap.stride.to_u64()
+    let pixels = Vec.filled(width * height * 4u64, 0u8)
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            let byte_at = y * stride + (x >> 3u64)
+            let bit = (x & 7u64).to_u8()
+            let white = byte_at < bitmap.bytes.len() && (bitmap.bytes[byte_at] & (0x80u8 >> bit)) != 0u8
+            let i = (y * width + x) * 4u64
+            if white {
+                pixels.items.set(i, 255u8)
+                pixels.items.set(i + 1u64, 254u8)
+                pixels.items.set(i + 2u64, 251u8)
+            } else {
+                pixels.items.set(i, 0u8)
+                pixels.items.set(i + 1u64, 0u8)
+                pixels.items.set(i + 2u64, 0u8)
+            }
+            pixels.items.set(i + 3u64, 255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pixels
+}

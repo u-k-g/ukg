@@ -1,0 +1,814 @@
+namespace ttp.core
+
+@derive(Copy, Eq, Show)
+pub enum RegMode {
+    Current,
+    Gap,
+    Bline,
+    Continuous,
+}
+
+pub fn RegMode.to_code(mode: RegMode) -> u32 {
+    match mode {
+        .Current => 0u32,
+        .Gap => 1u32,
+        .Bline => 2u32,
+        .Continuous => 3u32,
+    }
+}
+
+pub fn RegMode.from_str(text: str) -> Option<RegMode> {
+    match text {
+        "current" => .Some(.Current),
+        "gap" => .Some(.Gap),
+        "bline" => .Some(.Bline),
+        "continuous" => .Some(.Continuous),
+        _ => .None,
+    }
+}
+
+pub fn RegMode.as_str(mode: RegMode) -> str {
+    match mode {
+        .Current => "current",
+        .Gap => "gap",
+        .Bline => "bline",
+        .Continuous => "continuous",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct JobOptions {
+    pub print_height: f64
+    pub gap: f64
+    pub copies: u32
+    pub density: u32
+    pub direction: u32
+    pub speed: u32
+    pub reg: u32
+}
+
+@derive(Eq, Show)
+pub enum TsplPart {
+    Text(str),
+    Bytes(Vec<u8>),
+}
+
+pub struct ParsedTspl {
+    pub has_print_height: bool
+    pub print_height: f64
+    pub has_gap: bool
+    pub gap: f64
+    pub reg: u8
+    pub has_copies: bool
+    pub copies: u16
+    pub has_speed: bool
+    pub speed: u8
+    pub has_density: bool
+    pub density: u16
+    pub has_direction: bool
+    pub direction: u8
+    pub bitmap: Option<PlacedBitmap>
+}
+
+// ---------------------------------------------------------------------------
+// Formatting and job construction
+// ---------------------------------------------------------------------------
+
+pub fn format_inches(n: f64) -> str {
+    let raw = std.text.fmt_f64_fixed_ties_even(n, 3u64)
+    let end = raw.len()
+    let mut_end = end
+    while mut_end > 0u64 && raw.byte(mut_end - 1u64) == 0x30u8 {
+        mut_end -= 1u64
+    }
+    if mut_end > 0u64 && raw.byte(mut_end - 1u64) == 0x2Eu8 {
+        mut_end -= 1u64
+    }
+    raw[0u64..mut_end].clone()
+}
+
+priv fn expand_scientific(s: str) -> str {
+    let n = s.len()
+    let e_pos = n
+    let i: u64 = 0u64
+    let found = false
+    while i < n {
+        let b = s.byte(i)
+        if b == 0x65u8 || b == 0x45u8 {
+            e_pos = i
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        return s.clone()
+    }
+    let negative = n > 0u64 && s.byte(0u64) == 0x2Du8
+    let m_start: u64 = if negative { 1u64 } else { 0u64 }
+    let mantissa = s[m_start..e_pos].clone()
+    let exp_text = s[e_pos + 1u64..n].clone()
+    let mut_exp_sign: i64 = 1i64
+    let mut_ep: u64 = 0u64
+    if mut_ep < exp_text.len() && exp_text.byte(mut_ep) == 0x2Bu8 {
+        mut_ep += 1u64
+    } else if mut_ep < exp_text.len() && exp_text.byte(mut_ep) == 0x2Du8 {
+        mut_exp_sign = -1i64
+        mut_ep += 1u64
+    }
+    let mut_exp: i64 = 0i64
+    while mut_ep < exp_text.len() {
+        let b = exp_text.byte(mut_ep)
+        if b >= 0x30u8 && b <= 0x39u8 {
+            mut_exp = mut_exp * 10i64 + (b.to_u32() - 0x30u32).to_i64()
+        }
+        mut_ep += 1u64
+    }
+    mut_exp = mut_exp * mut_exp_sign
+
+    let digits = std.text.with_capacity(mantissa.len())
+    let has_dot = false
+    let mut_before: i64 = mantissa.len().to_i64()
+    let j: u64 = 0u64
+    while j < mantissa.len() {
+        let b = mantissa.byte(j)
+        if b == 0x2Eu8 {
+            has_dot = true
+            mut_before = j.to_i64()
+        } else {
+            std.text.push_scalar(mut digits, b.to_u32())
+        }
+        j += 1u64
+    }
+    let _ = has_dot
+    let decimal_pos = mut_before + mut_exp
+    let out = std.text.with_capacity(n + 16u64)
+    if negative {
+        std.text.push(mut out, "-")
+    }
+    if decimal_pos <= 0i64 {
+        std.text.push(mut out, "0.")
+        let z: i64 = 0i64
+        while z < -decimal_pos {
+            std.text.push(mut out, "0")
+            z += 1i64
+        }
+        std.text.push(mut out, digits)
+    } else if decimal_pos >= digits.len().to_i64() {
+        std.text.push(mut out, digits)
+        let z = digits.len().to_i64()
+        while z < decimal_pos {
+            std.text.push(mut out, "0")
+            z += 1i64
+        }
+    } else {
+        let cut = decimal_pos.to_u64()
+        std.text.push(mut out, digits[0u64..cut].clone())
+        std.text.push(mut out, ".")
+        std.text.push(mut out, digits[cut..digits.len()].clone())
+    }
+    out
+}
+
+pub fn format_f64_rust(n: f64) -> str {
+    let s = ""
+    std.text.push_f64_shortest_compact(mut s, n)
+    expand_scientific(s)
+}
+
+pub fn job_parts(o: JobOptions, bitmap: Option<PlacedBitmap>) -> Vec<TsplPart> {
+    let header = ""
+    std.text.push(mut header, "SIZE 4.00,")
+    std.text.push(mut header, format_f64_rust(o.print_height))
+    if o.reg == 1u32 {
+        std.text.push(mut header, "\r\nGAP ")
+        std.text.push(mut header, format_inches(o.gap))
+        std.text.push(mut header, ",0")
+    } else if o.reg == 2u32 {
+        std.text.push(mut header, "\r\nBLINE ")
+        std.text.push(mut header, format_inches(o.gap))
+        std.text.push(mut header, ",0")
+    } else if o.reg == 3u32 {
+        std.text.push(mut header, "\r\nGAP 0,0")
+    }
+    let mirror = (o.direction >> 1u32) & 1u32
+    let direction = o.direction & 1u32
+    std.text.push(mut header, "\r\nSPEED ")
+    std.text.push_u64(mut header, o.speed.to_u64())
+    std.text.push(mut header, "\r\nDENSITY ")
+    std.text.push_u64(mut header, o.density.to_u64())
+    std.text.push(mut header, "\r\nDIRECTION ")
+    std.text.push_u64(mut header, direction.to_u64())
+    std.text.push(mut header, ",")
+    std.text.push_u64(mut header, mirror.to_u64())
+    std.text.push(mut header, "\r\nCLS\r\n")
+
+    let parts: Vec<TsplPart> = []
+    parts.push(TsplPart.Text(header))
+    match bitmap {
+        .Some(b) => {
+            let meta = ""
+            std.text.push(mut meta, "BITMAP ")
+            std.text.push_u64(mut meta, b.x.to_u64())
+            std.text.push(mut meta, ",")
+            std.text.push_u64(mut meta, b.y.to_u64())
+            std.text.push(mut meta, ",")
+            std.text.push_u64(mut meta, b.stride.to_u64())
+            std.text.push(mut meta, ",")
+            std.text.push_u64(mut meta, b.height.to_u64())
+            std.text.push(mut meta, ",0,")
+            parts.push(TsplPart.Text(meta))
+            parts.push(TsplPart.Bytes(b.bytes.clone()))
+            parts.push(TsplPart.Text("\r\n"))
+        },
+        .None => {},
+    }
+    let print = ""
+    std.text.push(mut print, "PRINT ")
+    std.text.push_u64(mut print, o.copies.to_u64())
+    std.text.push(mut print, ",1\r\n")
+    parts.push(TsplPart.Text(print))
+    parts
+}
+
+pub fn encode_parts(parts: [TsplPart]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(64u64)
+    out.push_u32_le(parts.len().to_u32())
+    for part in parts {
+        match part {
+            .Text(text) => {
+                let bytes = std.bytes.of_str(text)
+                out.push_u32_le(0u32)
+                out.push_u32_le(bytes.len().to_u32())
+                out.push_bytes(bytes)
+            },
+            .Bytes(bytes) => {
+                out.push_u32_le(1u32)
+                out.push_u32_le(bytes.len().to_u32())
+                out.push_bytes(bytes)
+            },
+        }
+    }
+    out
+}
+
+pub fn build_tspl(o: JobOptions, bitmap: Option<PlacedBitmap>) -> Vec<u8> {
+    let parts = job_parts(o, bitmap)
+    let out: Vec<u8> = Vec.with_capacity(128u64)
+    for part in parts {
+        match part {
+            .Text(text) => out.push_str(text),
+            .Bytes(bytes) => out.push_bytes(bytes),
+        }
+    }
+    out
+}
+
+pub fn format_tspl_preview(parts: [TsplPart]) -> str {
+    let out = std.text.with_capacity(128u64)
+    for part in parts {
+        match part {
+            .Text(text) => std.text.push(mut out, text),
+            .Bytes(bytes) => {
+                std.text.push(mut out, "<binary pixels: ")
+                std.text.push_u64(mut out, bytes.len())
+                std.text.push(mut out, " bytes>")
+            },
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Parsing imported TSPL
+// ---------------------------------------------------------------------------
+
+priv fn vec_contains_str(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_u_max(s: str, max: u64) -> Option<u64> {
+    if s.is_empty() {
+        return .None
+    }
+    let i: u64 = if s.byte(0u64) == 0x2Bu8 { 1u64 } else { 0u64 }
+    if i >= s.len() {
+        return .None
+    }
+    let value: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 0x30u8 || b > 0x39u8 {
+            return .None
+        }
+        let d = (b.to_u32() - 0x30u32).to_u64()
+        if value > (max - d) / 10u64 {
+            return .None
+        }
+        value = value * 10u64 + d
+        i += 1u64
+    }
+    .Some(value)
+}
+
+priv fn parse_f64_rust(s: str) -> Option<f64> {
+    if s.is_empty() {
+        return .None
+    }
+    let result: Result<f64, std.Malformed> = try { std.num.parse_f64(s)? }
+    match result {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn split_first_comma(s: str) -> Option<(str, str)> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 0x2Cu8 {
+            return .Some((s[0u64..i].clone(), s[i + 1u64..s.len()].clone()))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn first_word_unicode(s: str) -> str {
+    let out = std.text.with_capacity(16u64)
+    let started = false
+    for c: u32 in s.chars() {
+        if tu_is_rust_ws(c) {
+            if started {
+                break
+            }
+        } else {
+            started = true
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn strip_command(line: str, command: str) -> Option<str> {
+    let clen = command.len()
+    if line.len() < clen {
+        return .None
+    }
+    if !line.is_char_boundary(clen) {
+        return .None
+    }
+    if !tu_ascii_eq_ignore_case(line[0u64..clen].clone(), command) {
+        return .None
+    }
+    let rest = line[clen..line.len()].clone()
+    if rest.is_empty() {
+        return .None
+    }
+    let b = rest.byte(0u64)
+    if !((b >= 0x09u8 && b <= 0x0Du8) || b == 0x20u8) {
+        return .None
+    }
+    return .Some(tu_trim_rust(rest[1u64..rest.len()].clone()))
+}
+
+priv fn size_height(line: str) -> Option<f64> {
+    let rest = match strip_command(line, "SIZE") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let (width, height) = match split_first_comma(rest) {
+        .Some(pair) => pair,
+        .None => return .None,
+    }
+    let valid_width = width == "4"
+    if !valid_width && width.len() > 2u64 && width.byte(0u64) == 0x34u8 && width.byte(1u64) == 0x2Eu8 {
+        valid_width = true
+        let i: u64 = 2u64
+        while i < width.len() {
+            if width.byte(i) != 0x30u8 {
+                valid_width = false
+                break
+            }
+            i += 1u64
+        }
+    }
+    if !valid_width || height.is_empty() {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < height.len() {
+        let b = height.byte(i)
+        if !((b >= 0x30u8 && b <= 0x39u8) || b == 0x2Eu8) {
+            return .None
+        }
+        i += 1u64
+    }
+    parse_f64_rust(height)
+}
+
+priv fn gap_command(line: str) -> Option<(u8, f64)> {
+    match strip_command(line, "GAP") {
+        .Some(rest) => {
+            let pair = match split_first_comma(rest) {
+                .Some(p) => p,
+                .None => return .None,
+            }
+            if pair.1 != "0" {
+                return .None
+            }
+            return match parse_f64_rust(pair.0) {
+                .Some(v) => .Some((1u8, v)),
+                .None => .None,
+            }
+        },
+        .None => {},
+    }
+    match strip_command(line, "BLINE") {
+        .Some(rest) => {
+            let pair = match split_first_comma(rest) {
+                .Some(p) => p,
+                .None => return .None,
+            }
+            if pair.1 != "0" {
+                return .None
+            }
+            match parse_f64_rust(pair.0) {
+                .Some(v) => .Some((2u8, v)),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn speed_value(line: str) -> Option<u8> {
+    let rest = match strip_command(line, "SPEED") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    match rest {
+        "2" => .Some(2u8),
+        "3" => .Some(3u8),
+        "4" => .Some(4u8),
+        "5" => .Some(5u8),
+        _ => .None,
+    }
+}
+
+priv fn density_value(line: str) -> Option<u16> {
+    let rest = match strip_command(line, "DENSITY") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    match parse_u_max(rest, 65535u64) {
+        .Some(v) => {
+            if v <= 15u64 {
+                .Some(v.to_u16())
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn direction_value(line: str) -> Option<u8> {
+    let rest = match strip_command(line, "DIRECTION") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    match rest {
+        "0,0" => .Some(0u8),
+        "1,0" => .Some(1u8),
+        "0,1" => .Some(2u8),
+        "1,1" => .Some(3u8),
+        _ => .None,
+    }
+}
+
+priv fn print_copies(line: str) -> Option<u16> {
+    let rest = match strip_command(line, "PRINT") {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let (copies, one) = match split_first_comma(rest) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if one != "1" {
+        return .None
+    }
+    match parse_u_max(copies, 65535u64) {
+        .Some(v) => {
+            if v >= 1u64 && v <= 999u64 {
+                .Some(v.to_u16())
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+@derive(Copy)
+struct BitmapHeader {
+    x: u32,
+    y: u32,
+    stride: u32,
+    height: u32,
+    header_len: u64,
+}
+
+priv fn bitmap_header(prefix: str) -> Option<BitmapHeader> {
+    if prefix.len() < 6u64 || !prefix.is_char_boundary(6u64) {
+        return .None
+    }
+    if !tu_ascii_eq_ignore_case(prefix[0u64..6u64].clone(), "BITMAP") {
+        return .None
+    }
+    let after = tu_trim_start_rust(prefix[6u64..prefix.len()].clone())
+    let before_numbers = prefix.len() - after.len()
+    let (x_s, r1) = match split_first_comma(after.clone()) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let (y_s, r2) = match split_first_comma(r1) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let (stride_s, r3) = match split_first_comma(r2) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let (height_s, mode) = match split_first_comma(r3) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let x = match parse_u_max(x_s, 4294967295u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let y = match parse_u_max(y_s, 4294967295u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let stride = match parse_u_max(stride_s, 4294967295u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let height = match parse_u_max(height_s, 4294967295u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let mode_len = match split_first_comma(mode) {
+        .Some(p) => p.0.len(),
+        .None => return .None,
+    }
+    if mode[0u64..mode_len].clone() != "0" {
+        return .None
+    }
+    let consumed = after.len() - mode.len() + mode_len + 1u64
+    .Some(BitmapHeader {
+        x: x.to_u32(),
+        y: y.to_u32(),
+        stride: stride.to_u32(),
+        height: height.to_u32(),
+        header_len: before_numbers + consumed,
+    })
+}
+
+pub fn encode_parsed_tspl(p: ParsedTspl) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(64u64)
+    let mut_flags: u32 = 0u32
+    if p.has_print_height { mut_flags |= 1u32 }
+    if p.has_gap { mut_flags |= 2u32 }
+    if p.has_copies { mut_flags |= 4u32 }
+    if p.has_speed { mut_flags |= 8u32 }
+    if p.has_density { mut_flags |= 16u32 }
+    if p.has_direction { mut_flags |= 32u32 }
+    if p.bitmap.is_some() { mut_flags |= 64u32 }
+    out.push_u32_le(mut_flags)
+    out.push_byte(p.reg)
+    out.push_byte(if p.has_speed { p.speed } else { 0u8 })
+    out.push_u16_le(if p.has_copies { p.copies } else { 0u16 })
+    out.push_u16_le(if p.has_density { p.density } else { 0u16 })
+    out.push_u64_le(std.f64.to_bits(if p.has_print_height { p.print_height } else { 0.0 }))
+    out.push_u64_le(std.f64.to_bits(if p.has_gap { p.gap } else { 0.0 }))
+    out.push_byte(if p.has_direction { p.direction } else { 0u8 })
+    match p.bitmap {
+        .Some(bitmap) => {
+            out.push_u32_le(bitmap.x)
+            out.push_u32_le(bitmap.y)
+            out.push_u32_le(bitmap.stride)
+            out.push_u32_le(bitmap.height)
+            out.push_u32_le(bitmap.bytes.len().to_u32())
+            out.push_bytes(bitmap.bytes)
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn parse_tspl(bytes: [u8]) -> Result<ParsedTspl, str> {
+    if bytes.len() > 1048576u64 {
+        return .Err("TSPL file exceeds 1 MB.")
+    }
+    let seen: Vec<str> = []
+    let mut_bitmap: Option<PlacedBitmap> = .None
+    let pos: u64 = 0u64
+    let mut_print_height: Option<f64> = .None
+    let mut_gap: Option<f64> = .None
+    let mut_reg: u8 = 0u8
+    let mut_speed: Option<u8> = .None
+    let mut_density: Option<u16> = .None
+    let mut_direction: Option<u8> = .None
+    let mut_copies: Option<u16> = .None
+
+    while pos < bytes.len() {
+        let b0 = bytes[pos]
+        if b0 == 0x0Du8 || b0 == 0x0Au8 {
+            pos += 1u64
+            continue
+        }
+        if vec_contains_str(seen, "PRINT") {
+            return .Err("Only one print job can be imported.")
+        }
+        let prefix_end = if pos + 100u64 < bytes.len() { pos + 100u64 } else { bytes.len() }
+        let prefix = tu_ascii_from_bytes(bytes[pos..prefix_end])
+        let header_opt = bitmap_header(prefix)
+        match header_opt {
+            .Some(image) => {
+                if mut_bitmap.is_some() || !vec_contains_str(seen, "CLS") {
+                    return .Err("Expected one bitmap after CLS.")
+                }
+                if image.x > 65535u32 || image.y > 65535u32 || image.stride < 1u32 || image.stride > 102u32 || image.height < 1u32 || image.height > 4096u32 {
+                    return .Err("Bitmap dimensions or coordinates are outside the supported range.")
+                }
+                pos += image.header_len
+                let pixel_len = image.stride.to_u64() * image.height.to_u64()
+                let end = pos + pixel_len
+                if end > bytes.len() {
+                    return .Err("Bitmap pixel data is truncated.")
+                }
+                let pixels = bytes[pos..end].to_vec()
+                mut_bitmap = .Some(PlacedBitmap {
+                    x: image.x,
+                    y: image.y,
+                    stride: image.stride,
+                    height: image.height,
+                    bytes: pixels,
+                })
+                pos = end
+                let missing_ending = if pos >= bytes.len() {
+                    true
+                } else {
+                    bytes[pos] != 0x0Du8 && bytes[pos] != 0x0Au8
+                }
+                if missing_ending {
+                    return .Err("Missing line ending after bitmap pixels.")
+                }
+                continue
+            },
+            .None => {},
+        }
+
+        let line_end = find_line_end(bytes, pos)
+        let raw_line = tu_ascii_from_bytes(bytes[pos..line_end])
+        let line = tu_trim_rust(raw_line)
+        pos = line_end + 1u64
+        let command = tu_ascii_upper_str(first_word_unicode(line))
+        if vec_contains_str(seen, command) {
+            let msg = ""
+            std.text.push(mut msg, "Repeated command: ")
+            std.text.push(mut msg, command)
+            return .Err(msg)
+        }
+
+        let mut_matched = false
+        match size_height(line) {
+            .Some(height) => {
+                if !(height >= 0.01 && height <= 90.0) {
+                    return .Err("Invalid print height.")
+                }
+                mut_print_height = .Some(height)
+                mut_matched = true
+            },
+            .None => {},
+        }
+        if !mut_matched {
+            match gap_command(line) {
+                .Some(pair) => {
+                    if vec_contains_str(seen, "GAP") || vec_contains_str(seen, "BLINE") {
+                        return .Err("Conflicting registration commands.")
+                    }
+                    let value = pair.1
+                    if !(value >= 0.0 && value <= 1.0) {
+                        return .Err("Invalid gap.")
+                    }
+                    mut_reg = if pair.0 == 2u8 {
+                        2u8
+                    } else if value == 0.0 {
+                        3u8
+                    } else {
+                        1u8
+                    }
+                    mut_gap = .Some(value)
+                    mut_matched = true
+                },
+                .None => {},
+            }
+        }
+        if !mut_matched {
+            match speed_value(line) {
+                .Some(v) => {
+                    mut_speed = .Some(v)
+                    mut_matched = true
+                },
+                .None => {},
+            }
+        }
+        if !mut_matched {
+            match density_value(line) {
+                .Some(v) => {
+                    mut_density = .Some(v)
+                    mut_matched = true
+                },
+                .None => {},
+            }
+        }
+        if !mut_matched {
+            match direction_value(line) {
+                .Some(v) => {
+                    mut_direction = .Some(v)
+                    mut_matched = true
+                },
+                .None => {},
+            }
+        }
+        if !mut_matched {
+            if tu_ascii_eq_ignore_case(line.clone(), "CLS") {
+                if mut_bitmap.is_some() {
+                    return .Err("CLS after bitmap is not supported.")
+                }
+                mut_matched = true
+            }
+        }
+        if !mut_matched {
+            match print_copies(line) {
+                .Some(v) => {
+                    if !vec_contains_str(seen, "CLS") {
+                        return .Err("Missing CLS before PRINT.")
+                    }
+                    mut_copies = .Some(v)
+                    mut_matched = true
+                },
+                .None => {},
+            }
+        }
+        if !mut_matched {
+            let shown = tu_take_chars(line, 80u64)
+            let msg = ""
+            std.text.push(mut msg, "Unsupported TSPL command: ")
+            std.text.push(mut msg, shown)
+            std.text.push(mut msg, ". Import a file exported by this app.")
+            return .Err(msg)
+        }
+        seen.push(command)
+    }
+
+    if !vec_contains_str(seen, "SIZE") || !vec_contains_str(seen, "PRINT") {
+        return .Err("Missing SIZE or PRINT command.")
+    }
+    .Ok(ParsedTspl {
+        has_print_height: mut_print_height.is_some(),
+        print_height: match mut_print_height { .Some(v) => v, .None => 0.0 },
+        has_gap: mut_gap.is_some(),
+        gap: match mut_gap { .Some(v) => v, .None => 0.0 },
+        reg: mut_reg,
+        has_copies: mut_copies.is_some(),
+        copies: match mut_copies { .Some(v) => v, .None => 0u16 },
+        has_speed: mut_speed.is_some(),
+        speed: match mut_speed { .Some(v) => v, .None => 0u8 },
+        has_density: mut_density.is_some(),
+        density: match mut_density { .Some(v) => v, .None => 0u16 },
+        has_direction: mut_direction.is_some(),
+        direction: match mut_direction { .Some(v) => v, .None => 0u8 },
+        bitmap: mut_bitmap,
+    })
+}
+
+priv fn find_line_end(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() {
+        if bytes[i] == 0x0Au8 {
+            return i
+        }
+        i += 1u64
+    }
+    bytes.len()
+}

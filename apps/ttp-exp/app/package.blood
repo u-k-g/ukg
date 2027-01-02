@@ -1,0 +1,13 @@
+/// Browser UI island for the experimental TTP-247 stake printer (blood-web).
+Package {
+    name: "ttp.app"
+    src: "."
+    entry: "ttp.app.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "ttp.core" }
+        Dep { name: "web" }
+    ]
+}

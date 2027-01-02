@@ -1,0 +1,129 @@
+namespace ttp.core
+
+@derive(Eq, Show)
+pub struct ListEntry {
+    pub name: str
+    pub copies: u32
+    pub line: u32
+}
+
+@derive(Eq, Show)
+pub struct ListError {
+    pub line: u32
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct ParsedPlantList {
+    pub entries: Vec<ListEntry>
+    pub errors: Vec<ListError>
+    pub total: u32
+}
+
+const LIST_FORMAT_ERROR: str = "End the line with a whole-number quantity, separated by spaces or a tab."
+const LIST_QUANTITY_ERROR: str = "Quantity must be between 1 and 999."
+
+priv fn contains_ls_ps(s: str) -> bool {
+    for c: u32 in s.chars() {
+        if c == 0x2028u32 || c == 0x2029u32 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn trailing_digit_start(line: str) -> u64 {
+    let len = line.len()
+    let i = len
+    while i > 0u64 {
+        let b = line.byte(i - 1u64)
+        if b >= 0x30u8 && b <= 0x39u8 {
+            i -= 1u64
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn parse_plant_list(text: str) -> ParsedPlantList {
+    let entries: Vec<ListEntry> = []
+    let errors: Vec<ListError> = []
+    let total: u64 = 0u64
+    let bytes = std.bytes.of_str(text)
+    let len = bytes.len()
+    let i: u64 = 0u64
+    let line_no: u64 = 1u64
+    while true {
+        let start = i
+        while i < len && bytes[i] != 0x0Du8 && bytes[i] != 0x0Au8 {
+            i += 1u64
+        }
+        let raw = std.text.from_utf8_lossy(bytes[start..i])
+        let line = tu_trim_js(raw)
+        if !line.is_empty() {
+            let digit_start = trailing_digit_start(line)
+            let before_raw = line[0u64..digit_start].clone()
+            let before = tu_trim_end_js(before_raw)
+            let had_separator = before.len() < digit_start
+            let prefix = tu_trim_js(before)
+            if digit_start == line.len() || !had_separator || prefix.is_empty() || contains_ls_ps(prefix) {
+                errors.push(ListError { line: line_no.to_u32(), message: LIST_FORMAT_ERROR })
+            } else {
+                let mut_copies: u64 = 0u64
+                let overflow = false
+                let j = digit_start
+                while j < line.len() {
+                    let d = (line.byte(j).to_u32() - 0x30u32).to_u64()
+                    if mut_copies > 999u64 || mut_copies * 10u64 + d > 999u64 {
+                        overflow = true
+                    } else {
+                        mut_copies = mut_copies * 10u64 + d
+                    }
+                    j += 1u64
+                }
+                if overflow || mut_copies < 1u64 || mut_copies > 999u64 {
+                    errors.push(ListError { line: line_no.to_u32(), message: LIST_QUANTITY_ERROR })
+                } else {
+                    let name = tu_collapse_ws(prefix)
+                    entries.push(ListEntry {
+                        name: name,
+                        copies: mut_copies.to_u32(),
+                        line: line_no.to_u32(),
+                    })
+                    total += mut_copies
+                }
+            }
+        }
+        if i >= len {
+            break
+        }
+        if bytes[i] == 0x0Du8 && i + 1u64 < len && bytes[i + 1u64] == 0x0Au8 {
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+        line_no += 1u64
+        if i >= len {
+            break
+        }
+    }
+    let total_u32: u32 = if total > 4294967295u64 { 4294967295u32 } else { total.to_u32() }
+    ParsedPlantList { entries: entries, errors: errors, total: total_u32 }
+}
+
+pub fn list_options(base: PrintOptions, entry: ListEntry, subtext: str) -> PrintOptions {
+    PrintOptions {
+        name: entry.name.clone(),
+        line2: subtext.clone(),
+        copies: entry.copies,
+        print_height: base.print_height,
+        reg: base.reg.clone(),
+        gap: base.gap,
+        speed: base.speed.clone(),
+        direction: base.direction.clone(),
+        density: base.density,
+        offset_x: base.offset_x,
+        offset_y: base.offset_y,
+    }
+}

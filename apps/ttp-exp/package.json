@@ -1,0 +1,11 @@
+{
+  "name": "@ukg/ttp-exp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "thorn run ../uniden-r/project.js -- bun scripts/build.ts",
+    "check": "thorn run ../uniden-r/project.js -- bun scripts/check.ts",
+    "test": "thorn run ../uniden-r/project.js -- bun scripts/test.ts"
+  },
+  "packageManager": "bun@1.3.13"
+}

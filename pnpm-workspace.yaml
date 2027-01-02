@@ -3,6 +3,7 @@ packages:
   - "!apps/jadens-printer"
   - "!apps/hoa"
   - "!apps/uniden-r"
+  - "!apps/ttp-exp"
 
 allowBuilds:
   esbuild: true

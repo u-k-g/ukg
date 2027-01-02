@@ -61,6 +61,13 @@ jobs:
           bun run --cwd apps/uniden-r test
           bun run --cwd apps/uniden-r build
 
+      - name: Check experimental TTP-247 app (Blood + Thorn)
+        run: |
+          unset BLOOD_BIN BLOOD_CC BLOOD_WASM_LD BLOOD_TOOLCHAIN
+          bun run --cwd apps/ttp-exp check
+          bun run --cwd apps/ttp-exp test
+          bun run --cwd apps/ttp-exp build
+
       - name: Check site and resume (Blood + Thorn + Typst)
         run: |
           unset BLOOD_BIN BLOOD_CC BLOOD_WASM_LD BLOOD_TOOLCHAIN

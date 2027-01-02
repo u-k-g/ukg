@@ -1,0 +1,193 @@
+namespace ttp.app
+
+/// Encodes the BWC2 v1 command buffer for the tag preview canvas (#preview and
+/// list batch previews), matching `drawTag` in the old stake-printer UI.
+pub fn encode_tag_canvas(
+    o: ttp.core.PrintOptions,
+    bitmap: Option<ttp.core.PlacedBitmap>,
+    guides: bool,
+) -> Vec<u8> {
+    let c = web.Canvas2d.new()
+    c.size(1600.0, 390.0, 1.0)
+    c.clear_rect(0.0, 0.0, 1600.0, 390.0)
+    c.line_join(0u8)
+    tag_path(mut c)
+    c.fill_style("#FFFEFB")
+    c.fill()
+    c.stroke_style("#000000")
+    c.line_width(2.0)
+    c.stroke()
+    c.save()
+    tag_path(mut c)
+    c.clip()
+    if direction_is_zero(o.direction) {
+        c.translate(
+            (ttp.core.ix(0.0) + ttp.core.ix(ttp.core.TAG_W)).to_f32(),
+            (ttp.core.iy(0.0) + ttp.core.iy(ttp.core.TAG_H)).to_f32(),
+        )
+        c.scale(-1.0, -1.0)
+    }
+    match bitmap {
+        .Some(bmp) => {
+            let width = bmp.stride * 8u32
+            let rgba = ttp.core.unpack_bitmap_paper(ttp.core.Bitmap {
+                stride: bmp.stride,
+                height: bmp.height,
+                bytes: bmp.bytes.clone(),
+            })
+            c.offscreen_begin(1u32, width, bmp.height)
+            c.put_rgba(0u32, 0u32, width, bmp.height, rgba)
+            c.offscreen_end()
+            c.smoothing(false)
+            c.draw_offscreen(
+                1u32,
+                ttp.core.printer_x(bmp.x.to_f64()).to_f32(),
+                ttp.core.printer_y(bmp.y.to_f64()).to_f32(),
+                (width.to_f64() * ttp.core.SCALE / 203.0).to_f32(),
+                (bmp.height.to_f64() * ttp.core.SCALE / 203.0).to_f32(),
+            )
+        },
+        .None => {},
+    }
+    c.restore()
+    if guides {
+        c.save()
+        if direction_is_zero(o.direction) {
+            c.translate(
+                (ttp.core.ix(0.0) + ttp.core.ix(ttp.core.TAG_W)).to_f32(),
+                (ttp.core.iy(0.0) + ttp.core.iy(ttp.core.TAG_H)).to_f32(),
+            )
+            c.scale(-1.0, -1.0)
+        }
+        c.begin_path()
+        c.rect(
+            (ttp.core.printer_x(0.0) - 2.0).to_f32(),
+            (ttp.core.printer_y(0.0) - 2.0).to_f32(),
+            (ttp.core.ix(ttp.core.TAG_W) - ttp.core.printer_x(0.0) + 4.0).to_f32(),
+            (ttp.core.iy(ttp.core.TAG_H) - ttp.core.printer_y(0.0) + 4.0).to_f32(),
+        )
+        c.clip()
+        c.line_width(2.0)
+        c.stroke_style("#000000")
+        let segments = ttp.core.offset_segments(o.offset_x, o.offset_y)
+        draw_guide_segment(mut c, segments.0)
+        draw_guide_segment(mut c, segments.1)
+        c.restore()
+    }
+    c.to_vec()
+}
+
+/// Encodes the BWC2 v1 buffer for #wireBitmap (exact monochrome pixels sent over USB).
+pub fn encode_wire_bitmap_canvas(bitmap: Option<ttp.core.PlacedBitmap>) -> Vec<u8> {
+    let c = web.Canvas2d.new()
+    match bitmap {
+        .Some(bmp) => {
+            let width = bmp.stride * 8u32
+            c.size(width.to_u64().to_f32(), bmp.height.to_f64().to_f32(), 1.0)
+            let rgba = ttp.core.unpack_bitmap_paper(ttp.core.Bitmap {
+                stride: bmp.stride,
+                height: bmp.height,
+                bytes: bmp.bytes.clone(),
+            })
+            c.put_rgba(0u32, 0u32, width, bmp.height, rgba)
+        },
+        .None => {
+            c.size(1.0, 1.0, 1.0)
+            c.clear_rect(0.0, 0.0, 1.0, 1.0)
+        },
+    }
+    c.to_vec()
+}
+
+priv fn tag_path(mut c: web.Canvas2d) {
+    c.begin_path()
+    c.move_to(ttp.core.ix(0.0).to_f32(), ttp.core.iy(ttp.core.LEFT_INSET).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.LEFT_W).to_f32(), ttp.core.iy(ttp.core.LEFT_INSET).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.LEFT_W).to_f32(), ttp.core.iy(0.0).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.TAG_W).to_f32(), ttp.core.iy(0.0).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.TAG_W).to_f32(), ttp.core.iy(ttp.core.TAG_H).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.LEFT_W).to_f32(), ttp.core.iy(ttp.core.TAG_H).to_f32())
+    c.line_to(ttp.core.ix(ttp.core.LEFT_W).to_f32(), ttp.core.iy(ttp.core.TAG_H - ttp.core.LEFT_INSET).to_f32())
+    c.line_to(ttp.core.ix(0.0).to_f32(), ttp.core.iy(ttp.core.TAG_H - ttp.core.LEFT_INSET).to_f32())
+    c.close_path()
+}
+
+priv fn draw_guide_segment(mut c: web.Canvas2d, segment: ttp.core.OffsetSegment) {
+    c.begin_path()
+    c.move_to(segment.x1.to_f32(), segment.y1.to_f32())
+    c.line_to(segment.x2.to_f32(), segment.y2.to_f32())
+    c.stroke()
+}
+
+pub fn direction_is_zero(direction: str) -> bool {
+    let t = trim_ascii_left(direction)
+    if t.is_empty() { return false }
+    let n = t.len()
+    let i = 0u64
+    if t.byte(0u64) == 0x2Bu8 || t.byte(0u64) == 0x2Du8 {
+        i = 1u64
+    }
+    let saw_digit = false
+    let nonzero = false
+    while i < n && is_ascii_digit(t.byte(i)) {
+        saw_digit = true
+        if t.byte(i) != 0x30u8 { nonzero = true }
+        i += 1u64
+    }
+    if !saw_digit { return false }
+    if i < n && t.byte(i) == 0x2Eu8 {
+        i += 1u64
+        while i < n && is_ascii_digit(t.byte(i)) {
+            if t.byte(i) != 0x30u8 { nonzero = true }
+            i += 1u64
+        }
+    }
+    if i != n { return false }
+    !nonzero
+}
+
+pub fn parse_uint_prefix(text: str) -> u32 {
+    let trimmed = trim_ascii_left(text)
+    let n = trimmed.len()
+    let i = 0u64
+    while i < n && is_ascii_digit(trimmed.byte(i)) {
+        i += 1u64
+    }
+    if i == 0u64 {
+        return 0u32
+    }
+    let value: u64 = 0u64
+    let j = 0u64
+    while j < i {
+        let d = (trimmed.byte(j).to_u32() - 0x30u32).to_u64()
+        if value > 4294967295u64 / 10u64 {
+            return 4294967295u32
+        }
+        let next = value * 10u64 + d
+        if next > 4294967295u64 {
+            return 4294967295u32
+        }
+        value = next
+        j += 1u64
+    }
+    value.to_u32()
+}
+
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x39u8
+}
+
+priv fn trim_ascii_left(text: str) -> str {
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    text[i..n].clone()
+}
